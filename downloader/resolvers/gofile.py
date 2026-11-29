@@ -4,6 +4,7 @@ import concurrent.futures
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -781,37 +782,134 @@ class GofileResolver(BaseResolver):
                 if data.get("type") == "file":
                     items.insert(0, data)
 
-                selected_file = None
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    if (
-                        item.get("type") == "file"
-                        or item.get("link")
-                        or item.get("directLink")
-                    ):
-                        selected_file = item
-                        break
+                collected_files = []
+                seen_ids = set()
+                seen_urls = set()
 
-                if not selected_file:
+                def _collect_from_items(item_list, current_rel_path="", depth=0):
+                    if depth > 5 or len(collected_files) >= 500:
+                        return
+                    for it in item_list:
+                        if not isinstance(it, dict):
+                            continue
+                        itype = it.get("type")
+                        iname = it.get("name", "")
+                        dl_link = it.get("link") or it.get("directLink")
+                        item_id = it.get("id") or dl_link
+
+                        if itype == "file" or dl_link:
+                            if dl_link and iname and (item_id not in seen_ids) and (dl_link not in seen_urls):
+                                seen_ids.add(item_id)
+                                seen_urls.add(dl_link)
+                                file_rel = (
+                                    os.path.join(current_rel_path, iname)
+                                    if current_rel_path
+                                    else iname
+                                )
+                                collected_files.append({
+                                    "id": item_id,
+                                    "name": file_rel,
+                                    "filename": iname,
+                                    "url": dl_link,
+                                    "size": int(it.get("size") or 0),
+                                })
+                        elif itype == "folder":
+                            sub_children = it.get("children") or it.get("contents")
+                            sub_items = []
+                            if isinstance(sub_children, dict):
+                                sub_items = list(sub_children.values())
+                            elif isinstance(sub_children, list):
+                                sub_items = sub_children
+                            elif depth < 3 and it.get("id"):
+                                try:
+                                    sub_payload = _fetch_contents(it["id"], current_pwd)
+                                    if isinstance(sub_payload, dict) and sub_payload.get("status") == "ok":
+                                        sub_data = sub_payload.get("data", {})
+                                        sub_ch = sub_data.get("children") or sub_data.get("contents")
+                                        if isinstance(sub_ch, dict):
+                                            sub_items = list(sub_ch.values())
+                                        elif isinstance(sub_ch, list):
+                                            sub_items = sub_ch
+                                except Exception as sub_err:
+                                    logger.debug(f"GoFile 하위 폴더 {it.get('id')} 조회 실패: {sub_err}")
+
+                            if sub_items:
+                                next_rel = (
+                                    os.path.join(current_rel_path, iname)
+                                    if current_rel_path
+                                    else iname
+                                )
+                                _collect_from_items(sub_items, next_rel, depth + 1)
+
+                _collect_from_items(items)
+
+                if not collected_files:
                     raise FileNotFoundError(
                         "GoFile 공유 폴더에 다운로드 가능한 파일이 없습니다."
                     )
 
-                download_url = selected_file.get("link") or selected_file.get("directLink")
-                filename = selected_file.get("name", "")
+                first_file = collected_files[0]
+                download_url = first_file["url"]
+                filename = first_file["filename"]
 
-                return {
+                raw_folder_name = str(data.get("name") or "").strip()
+                folder_title = ""
+                if raw_folder_name and raw_folder_name != content_id:
+                    folder_title = raw_folder_name
+                else:
+                    file_stems = [
+                        re.sub(r"\.[a-zA-Z0-9]+$", "", f["filename"])
+                        for f in collected_files
+                        if f.get("filename")
+                    ]
+                    if file_stems:
+                        common_p = os.path.commonprefix(file_stems)
+                        common_p = re.sub(r"[\-_\.\s]+$", "", common_p).strip()
+                        if len(common_p) >= 3:
+                            folder_title = common_p
+                if not folder_title:
+                    folder_title = raw_folder_name or f"GoFile_{content_id}"
+
+                from ..engine import sanitize_folder_name
+                clean_subfolder = sanitize_folder_name(folder_title)
+
+                headers = {
+                    "User-Agent": GOFILE_USER_AGENT,
+                    "Referer": f"{GOFILE_ROOT}/",
+                }
+                cookie_val = f"accountToken={token}"
+                referer_url = f"{GOFILE_ROOT}/d/{content_id}"
+
+                result = {
                     "url": download_url,
                     "filename": filename,
-                    "headers": {
-                        "User-Agent": GOFILE_USER_AGENT,
-                        "Referer": f"{GOFILE_ROOT}/",
-                    },
-                    "cookies": f"accountToken={token}",
-                    "referer": f"{GOFILE_ROOT}/d/{content_id}",
+                    "file_size": first_file.get("size"),
+                    "headers": headers,
+                    "cookies": cookie_val,
+                    "referer": referer_url,
                     "source_service": "GoFile",
                 }
+
+                if len(collected_files) > 1:
+                    formatted_files = []
+                    for f in collected_files:
+                        formatted_files.append({
+                            "url": f["url"],
+                            "name": f["filename"],
+                            "size": f.get("size"),
+                            "headers": dict(headers),
+                            "cookies": cookie_val,
+                            "referer": referer_url,
+                        })
+                    result["files"] = formatted_files
+                    if clean_subfolder:
+                        result["subfolder"] = clean_subfolder
+                        result["article_title"] = clean_subfolder
+                    logger.info(
+                        f"GoFile 다중 파일 감지: 총 {len(formatted_files)}개 파일 (서브폴더: {clean_subfolder})"
+                    )
+
+                return result
 
         initial_proxy = configured_proxy or _auto_proxy_cache or ""
         try:

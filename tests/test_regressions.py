@@ -2429,6 +2429,65 @@ class GofilePasswordTests(unittest.TestCase):
             self.assertIn("요청 한도 초과", str(cm.exception))
             self.assertIn("Rate Limit", str(cm.exception))
 
+    def test_gofile_multi_file_folder_resolution(self):
+        """GoFile 공유 폴더에 복수의 파일이 있을 때 모든 파일이 files 목록에 담기고 공통 접두사로 subfolder가 지정되는지 검증."""
+        from downloader.resolvers.gofile import GofileResolver
+
+        resolver = GofileResolver()
+        url = "https://gofile.io/d/e5BFgLsj"
+
+        fake_session = MagicMock()
+        fake_session.__enter__.return_value = fake_session
+        resp_ok = MagicMock()
+        resp_ok.status_code = 200
+        resp_ok.json.return_value = {
+            "status": "ok",
+            "data": {
+                "id": "e5BFgLsj",
+                "name": "e5BFgLsj",
+                "type": "folder",
+                "children": {
+                    "id1": {
+                        "id": "id1",
+                        "name": "SpiderManTrilogy-data.nx2apak",
+                        "type": "file",
+                        "size": 16622271960,
+                        "link": "https://store1.gofile.io/download/web/id1/SpiderManTrilogy-data.nx2apak",
+                    },
+                    "id2": {
+                        "id": "id2",
+                        "name": "SpiderManTrilogy.apk",
+                        "type": "file",
+                        "size": 71164810,
+                        "link": "https://file-na-lax-1.gofile.io/download/web/id2/SpiderManTrilogy.apk",
+                    },
+                },
+            },
+        }
+        fake_session.get.return_value = resp_ok
+
+        with (
+            patch("downloader.resolvers.gofile.requests.Session", return_value=fake_session),
+            patch("downloader.resolvers.gofile.get_guest_token", return_value="token123"),
+            patch("downloader.resolvers.gofile.get_gofile_secret", return_value="sec_123"),
+        ):
+            res = resolver.resolve(url)
+            self.assertEqual(res["filename"], "SpiderManTrilogy-data.nx2apak")
+            self.assertEqual(
+                res["url"],
+                "https://store1.gofile.io/download/web/id1/SpiderManTrilogy-data.nx2apak",
+            )
+            self.assertEqual(res["subfolder"], "SpiderManTrilogy")
+            self.assertIn("files", res)
+            self.assertEqual(len(res["files"]), 2)
+            self.assertEqual(res["files"][0]["name"], "SpiderManTrilogy-data.nx2apak")
+            self.assertEqual(res["files"][1]["name"], "SpiderManTrilogy.apk")
+            self.assertEqual(
+                res["files"][1]["url"],
+                "https://file-na-lax-1.gofile.io/download/web/id2/SpiderManTrilogy.apk",
+            )
+            self.assertEqual(res["files"][1]["size"], 71164810)
+
     def test_gofile_token_persistence(self):
         """GoFile 게스트 토큰의 디스크 저장, 로드, 삭제가 정상 작동하는지 검증."""
         import tempfile

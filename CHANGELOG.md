@@ -4,6 +4,17 @@
 
 ---
 
+## [v0.1.72] - 2026-11-30
+- **✨ 주요 기능 및 버그 수정**:
+  - **GoFile 다중 파일 공유 폴더 다운로드 지원 (`downloader/resolvers/gofile.py`)**:
+    - `gofile.io/d/{id}` 공유 링크에 복수의 파일이나 하위 폴더가 포함된 경우 모든 파일을 재귀 탐색하여 `files` 큐로 수집.
+    - 폴더명 또는 파일명들의 공통 접두사를 산출하여 통합 서브폴더를 자동 생성하고 동일 폴더 내에 순차적으로 다운로드되도록 개선.
+  - **Google Drive 인증 쿠키 분할 입력 지원 (`templates/index.html`, `static/js/app.js`, `downloader/resolvers/gdrive.py`, `config.py`)**:
+    - 브라우저 확장 프로그램 등에서 쉽게 추출할 수 있도록 Google 계정 쿠키(`SID`, `HSID`, `SSID`)를 개별 필드로 입력할 수 있는 UI 제공.
+    - 단일 전체 쿠키 문자열 또는 개별 필드 입력 모두 지원하며, 다운로드 시 안전하게 결합하여 인증 요청 수행.
+
+---
+
 ## [v0.1.71] - 2026-11-27
 - **✨ 주요 기능 및 버그 수정**:
   - **AkiraBox 파일 호스팅 다운로드 지원 및 파일명 정밀 추출 (`downloader/resolvers/akirabox.py`, `downloader/addons/services/akirabox.py`)**:
