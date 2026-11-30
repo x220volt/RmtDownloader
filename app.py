@@ -1282,36 +1282,51 @@ def update_extension():
         )
 
     # 5. [보안 안전장치 2 & 3] Zip Slip 방어 및 파일 확장자 화이트리스트 검사 후 압축 해제 및 파일 맵 추출
-    target_dirs = _get_all_target_extension_dirs(ext_id=ext_id)
+    forwarded_for = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    client_ip = forwarded_for or (request.remote_addr or "")
+    is_local_client = client_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
     updated_dirs: list[str] = []
     count = 0
     try:
         files_map = _extract_extension_files_map(zip_resp.content)
-        count = _safe_extract_extension_zip(zip_resp.content, target_dirs[0])
-        updated_dirs.append(str(target_dirs[0]))
+        count = len(files_map)
+        if is_local_client:
+            target_dirs = _get_all_target_extension_dirs(ext_id=ext_id)
+            count = _safe_extract_extension_zip(zip_resp.content, target_dirs[0])
+            updated_dirs.append(str(target_dirs[0]))
+            for extra_dir in target_dirs[1:]:
+                try:
+                    _safe_extract_extension_zip(zip_resp.content, extra_dir)
+                    updated_dirs.append(str(extra_dir))
+                except Exception as extra_err:
+                    logger.warning(f"추가 확장 프로그램 폴더 동기화 건너뜀 ({extra_dir}): {extra_err}")
     except ValueError as ve:
         return jsonify({"status": "error", "success": False, "error": str(ve)}), 400
     except Exception as e:
         return jsonify({"status": "error", "success": False, "error": f"확장 프로그램 갱신 중 오류: {e}"}), 500
 
-    for extra_dir in target_dirs[1:]:
-        try:
-            _safe_extract_extension_zip(zip_resp.content, extra_dir)
-            updated_dirs.append(str(extra_dir))
-        except Exception as extra_err:
-            logger.warning(f"추가 확장 프로그램 폴더 동기화 건너뜀 ({extra_dir}): {extra_err}")
-
-    logger.info(
-        f"크롬 확장 프로그램이 GitHub 릴리즈({resolved_tag})로 성공적으로 업데이트되었습니다. ({count}개 파일 갱신, 경로: {', '.join(updated_dirs)})"
-    )
+    if is_local_client:
+        logger.info(
+            f"크롬 확장 프로그램이 GitHub 릴리즈({resolved_tag})로 성공적으로 업데이트되었습니다. ({count}개 파일 갱신, 경로: {', '.join(updated_dirs)})"
+        )
+    else:
+        logger.info(
+            f"원격 클라이언트({client_ip})로 크롬 확장 프로그램({resolved_tag}) 업데이트 패키지를 전달했습니다. ({count}개 파일)"
+        )
     return jsonify(
         {
             "status": "ok",
             "success": True,
-            "message": f"확장 프로그램이 {resolved_tag} 버전으로 안전하게 업데이트되었습니다.",
+            "is_local_client": is_local_client,
+            "message": (
+                f"확장 프로그램이 {resolved_tag} 버전으로 안전하게 업데이트되었습니다."
+                if is_local_client
+                else f"원격 PC 적용용 {resolved_tag} 확장 프로그램 패키지를 준비했습니다."
+            ),
             "version": resolved_tag,
             "updated_files": count,
-            "target_dir": updated_dirs[0],
+            "target_dir": updated_dirs[0] if updated_dirs else "",
             "updated_dirs": updated_dirs,
             "files": files_map,
         }

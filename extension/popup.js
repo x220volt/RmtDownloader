@@ -123,6 +123,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   const openSettingsParam = params.get("openSettings") === "1";
 
   if (isStandaloneUpdate) {
+    try {
+      const stored = await chrome.storage.local.get(["pendingRemoteExtUpdate"]);
+      const cached = stored && stored.pendingRemoteExtUpdate;
+      if (cached && cached.data && Date.now() - (cached.savedAt || 0) < 5 * 60 * 1000) {
+        pendingServerUpdateData = cached.data;
+      }
+      await chrome.storage.local.remove(["pendingRemoteExtUpdate"]);
+    } catch (e) {}
     await checkForExtensionUpdate(true);
     await openRemoteUpdateModal();
     return;
@@ -3129,7 +3137,7 @@ async function applyExtensionUpdate() {
           headers: getAuthHeaders(),
           body: JSON.stringify(payload),
         },
-        2500
+        25000
       );
       const parsed = await res.json().catch(() => null);
       if (res.ok && parsed && parsed.status === "ok") {
@@ -3149,14 +3157,16 @@ async function applyExtensionUpdate() {
     "";
 
   // 1. 로컬 서버가 내 PC의 현재 확장 폴더를 실제로 덮어썼는지 디스크 manifest.json으로 직접 검증
-  const diskVer = await getDiskManifestVersion();
-  if (
-    diskVer &&
-    diskVer !== currentVersion &&
-    (!targetVer || !isNewerVersion(diskVer, targetVer))
-  ) {
-    finalizeExtensionReload(targetVer || `v${diskVer}`);
-    return;
+  if (!serverData || serverData.is_local_client !== false) {
+    const diskVer = await getDiskManifestVersion();
+    if (
+      diskVer &&
+      diskVer !== currentVersion &&
+      (!targetVer || !isNewerVersion(diskVer, targetVer))
+    ) {
+      finalizeExtensionReload(targetVer || `v${diskVer}`);
+      return;
+    }
   }
 
   // 2. 원격 서버이거나 경로 불일치로 로컬 디스크가 갱신되지 않은 경우: 저장된 폴더 핸들로 무인 갱신 시도
@@ -3184,6 +3194,11 @@ async function applyExtensionUpdate() {
 
   if (!isStandaloneUpdate) {
     try {
+      if (pendingServerUpdateData) {
+        await chrome.storage.local.set({
+          pendingRemoteExtUpdate: { savedAt: Date.now(), data: pendingServerUpdateData },
+        });
+      }
       await chrome.windows.create({
         url: chrome.runtime.getURL("popup.html?standaloneUpdate=1"),
         type: "popup",
