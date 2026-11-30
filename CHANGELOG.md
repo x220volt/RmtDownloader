@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.1.74] - 2026-12-01
+- **🐛 버그 수정 및 개선**:
+  - **전 호스트·플랫폼 자동 서브폴더 생성 일관화 (`downloader/manager.py`)**:
+    - `Pixeldrain`, `1Fichier`, `MegaUp`, `VikingFile`, `Transfer.it`, `TeraBox`, `Direct` 및 `Google Drive`/`GoFile`/`MEGA`/`GigaFile` 단일 파일 등 리졸버가 `subfolder`·`article_title`을 반환하지 않는 경우에도 `auto_subfolder` 기본 규칙(`package_or_title`)이 정상 동작하도록 4단계 폴백(`subfolder` → `article_title` → `source_title` → 파일명 기반 스템)을 추가.
+    - `.part01.rar`, `.7z.001`, `.zip.001`, `.tar.gz`, `.r00`, `.z01` 등 분할 압축 접미사를 자동 제거하여 동일 분할 파일들이 하나의 폴더로 모이도록 처리 (`Torrent` 이중 폴더 및 임시 파일명 자동 제외).
+
+---
+
 ## [v0.1.73] - 2026-12-01
 - **🐛 버그 수정 및 개선**:
   - **원격 PC 크롬 확장 프로그램 독립 업데이트 수정 (`app.py`, `extension/popup.js`)**:

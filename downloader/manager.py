@@ -1225,6 +1225,31 @@ class DownloadManager:
 
         return on_status
 
+    @staticmethod
+    def _derive_subfolder_from_filename(filename: str) -> str:
+        """파일명에서 분할압축·일반 확장자를 제거해 안정적인 자동 서브폴더명을 추출합니다."""
+        raw = fix_mojibake(str(filename or "")).strip()
+        if not raw:
+            return ""
+        base = os.path.basename(raw.replace("\\", "/")).strip()
+        if not base:
+            return ""
+        # 분할 압축(.part01.rar, .7z.001, .zip.001, .tar.gz, .r00, .z01 등) 및 일반 확장자 제거
+        stem = re.sub(
+            r"(?i)(?:\.part\d+\.(?:rar|zip|7z)|(?:\.tar)?\.(?:gz|bz2|xz|zst)|\.(?:7z|zip|rar)\.\d{3,}|\.(?:r|z)\d{2,}|\.[a-z0-9]{1,8})$",
+            "",
+            base,
+        ).strip(" ._-")
+        if not stem or len(stem) < 2:
+            return ""
+        low = stem.lower()
+        if low in {
+            "download", "file", "index", "unknown", "attachment", "untitled",
+            "bin", "tmp", "temp", "data", "archive", "output",
+        } or re.fullmatch(r"(?:download|file|mega|gdrive|gofile|pixeldrain|terabox)_[0-9a-f_-]{4,}", low):
+            return ""
+        return sanitize_folder_name(stem)
+
     def _apply_subfolder_and_capture(
         self, job: DownloadJob, resolved: dict, settings: dict
     ) -> None:
@@ -1237,14 +1262,22 @@ class DownloadManager:
 
             if user_subfolder:
                 target_subfolder = sanitize_folder_name(user_subfolder)
-            elif (
-                auto_subfolder
-                and rule == "package_or_title"
-                and (resolved.get("subfolder") or resolved.get("article_title"))
-            ):
-                target_subfolder = sanitize_folder_name(
-                    resolved.get("subfolder") or resolved.get("article_title") or ""
-                )
+            elif auto_subfolder and rule == "package_or_title":
+                raw_title = (
+                    resolved.get("subfolder")
+                    or resolved.get("article_title")
+                    or ""
+                ).strip()
+                if not raw_title:
+                    src_title = str(job.source_title or "").strip()
+                    if src_title and not src_title.lower().startswith(("http://", "https://", "magnet:")):
+                        raw_title = src_title
+                if raw_title:
+                    target_subfolder = sanitize_folder_name(raw_title)
+                elif str(resolved.get("source_service") or "").lower() != "torrent":
+                    target_subfolder = self._derive_subfolder_from_filename(
+                        resolved.get("filename") or job.filename or ""
+                    )
             elif auto_subfolder and rule == "date":
                 target_subfolder = datetime.now().strftime("%Y-%m-%d")
             elif auto_subfolder and rule == "service":
