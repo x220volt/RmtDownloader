@@ -64,6 +64,24 @@ def extract_gdrive_id(url: str) -> str:
     return ""
 
 
+def extract_gdrive_resourcekey(url: str) -> str:
+    """Google Drive URL에서 구형 공유 파일/폴더용 resourcekey 파라미터를 추출합니다."""
+    if not url:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+        qs = urllib.parse.parse_qs(parsed.query)
+        for key in ("resourcekey", "resourceKey"):
+            if key in qs and qs[key]:
+                val = qs[key][0].strip()
+                if val:
+                    return val
+    except Exception:
+        pass
+    m = re.search(r"[?&]resourcekey=([a-zA-Z0-9_-]+)", url, re.I)
+    return m.group(1) if m else ""
+
+
 class GoogleDriveResolver(BaseResolver):
     """Google Drive 파일 공유 링크 리졸버 (소용량 및 대용량 바이러스 검사 경고 자동 통과 지원)."""
 
@@ -100,6 +118,7 @@ class GoogleDriveResolver(BaseResolver):
         file_id = extract_gdrive_id(url)
         if not file_id:
             raise ValueError(f"Google Drive 링크에서 파일 ID를 찾을 수 없습니다: {url}")
+        resource_key = extract_gdrive_resourcekey(url)
 
         cookie_val = str(
             (options or {}).get("cookies")
@@ -159,6 +178,8 @@ class GoogleDriveResolver(BaseResolver):
             # 1. View 페이지 메타데이터(og:title, title)에서 파일명 추출 시도
             try:
                 view_url = f"https://drive.google.com/file/d/{file_id}/view"
+                if resource_key:
+                    view_url += f"?resourcekey={urllib.parse.quote(resource_key)}"
                 resp_view = session.get(view_url, timeout=10)
                 if resp_view.status_code == 200:
                     soup = BeautifulSoup(resp_view.text, "html.parser")
@@ -180,6 +201,8 @@ class GoogleDriveResolver(BaseResolver):
 
             # 2. 직링크 요청
             dl_url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download"
+            if resource_key:
+                dl_url += f"&resourcekey={urllib.parse.quote(resource_key)}"
             logger.info(f"[GoogleDriveResolver] 다운로드 엔드포인트 요청: {dl_url}")
             with session.get(
                 dl_url, stream=True, allow_redirects=True, timeout=15
@@ -268,6 +291,8 @@ class GoogleDriveResolver(BaseResolver):
                             val = inp.get("value")
                             if name and val is not None:
                                 params[str(name)] = str(val)
+                        if resource_key and "resourcekey" not in params:
+                            params["resourcekey"] = resource_key
                         if params:
                             final_url = (
                                 action
@@ -475,11 +500,15 @@ class GoogleDriveResolver(BaseResolver):
                 headers["Cookie"] = cookie_val
             session.headers.update(headers)
 
+            resource_key = extract_gdrive_resourcekey(url)
             folder_url = (
                 f"https://drive.google.com/drive/folders/{folder_id}"
                 if folder_id
                 else url
             )
+            if resource_key and "resourcekey=" not in folder_url.lower():
+                sep = "&" if "?" in folder_url else "?"
+                folder_url += f"{sep}resourcekey={urllib.parse.quote(resource_key)}"
             logger.info(f"[GoogleDriveResolver] 폴더 페이지 요청: {folder_url}")
             resp = session.get(folder_url, timeout=15)
             if resp.status_code == 404:

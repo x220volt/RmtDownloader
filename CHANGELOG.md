@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.1.76] - 2026-12-01
+- **🐛 버그 수정**:
+  - **Google Drive 구형 공유 링크 `resourcekey` 파라미터 유지 지원 (`downloader/resolvers/gdrive.py`)**:
+    - `0B...` 등 구형 Google Drive 공유 파일·폴더 URL에 포함된 `resourcekey` 파라미터를 추출해 `view`, `download`, 대용량 확인 폼, 폴더 요청 모두에 유지·전달하도록 수정하여 접근 거부(로그인 페이지 리다이렉트) 오류를 해결.
+
+---
+
 ## [v0.1.75] - 2026-12-01
 - **🐛 버그 수정 및 개선**:
   - **도메인·원격 브라우저 크롬 확장 GitHub 직접 업데이트 개선 (`extension/popup.js`)**:
