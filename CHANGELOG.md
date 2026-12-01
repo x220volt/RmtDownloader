@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.1.79] - 2026-12-01
+- **🐛 버그 수정 및 개선**:
+  - **크롬 확장 프로그램 원클릭 셀프 업데이트 멈춤 현상 수정 (`extension/popup.js`)**:
+    - 원격 PC에서 `⚡ 원클릭 업데이트` 클릭 시 팝업 내부에서 IndexedDB·권한·네트워크 대기로 `"⏳ GitHub 업데이트 중..."` 상태에 고착되던 문제를 해결하고, 즉시 전용 업데이트 탭(`popup.html?standaloneUpdate=1`)을 열도록 수정(로컬 PC는 서버 `/api/extension/update` 고속 경로 우선 시도 후 폴백).
+    - IndexedDB(`openUpdaterDb`/`getSavedExtDirHandle`), `queryPermission`, `fetch`+`arrayBuffer`(20초), 파일별 쓰기(15초)에 모두 타임아웃과 `onblocked`/`onabort` 예외 처리를 추가하고, GitHub 다운로드 실패 시 연결된 서버(`/api/extension/download`) 폴백 복구.
+    - 기존 파일 덮어쓰기 시 `getFileHandle(name, { create: false })`를 우선 사용하고, 다운로드/파일 쓰기 오류(`AbortError` 포함)가 `"폴더 선택이 취소되었습니다."`로 숨겨지지 않도록 단계별 진행률(`1/4`~`4/4`)과 실제 오류 메시지를 정확히 표시하도록 개선.
+
+---
+
 ## [v0.1.78] - 2026-12-01
 - **🐛 버그 수정**:
   - **macOS NFD 한글 및 UTF-8 파일명 깨짐 복원·NFC 정규화 (`downloader/engine.py`, `downloader/resolvers/gdrive.py`, `teeteetee.py`, `terabox.py`, `tistory.py`)**:

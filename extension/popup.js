@@ -136,7 +136,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   if (isStandaloneUpdate) {
     document.body.classList.add("standalone-update-page");
-    await openRemoteUpdateModal();
+    await openRemoteUpdateModal(true);
     checkForExtensionUpdate(true)
       .then(() => {
         if (!isClientFolderUpdating) {
@@ -480,12 +480,19 @@ function setupEventListeners() {
   }
   if (closeRemoteUpdateModal && remoteUpdateModal) {
     closeRemoteUpdateModal.addEventListener("click", () => {
+      if (new URLSearchParams(window.location.search).get("standaloneUpdate") === "1") {
+        window.close();
+        return;
+      }
       remoteUpdateModal.classList.remove("show");
     });
   }
   if (remoteUpdateModal) {
     remoteUpdateModal.addEventListener("click", (e) => {
       if (e.target === remoteUpdateModal) {
+        if (new URLSearchParams(window.location.search).get("standaloneUpdate") === "1") {
+          return;
+        }
         remoteUpdateModal.classList.remove("show");
       }
     });
@@ -2767,30 +2774,74 @@ function getLatestExtensionZipUrl() {
   return "https://github.com/x220volt/RmtDownloader/releases/latest/download/RemoteDownloader-Extension.zip";
 }
 
-function openUpdaterDb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open("rd_ext_updater_db", 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains("handles")) {
-        db.createObjectStore("handles");
+function withTimeout(promise, ms, fallbackValue = null, rejectOnTimeout = false) {
+  let timer = null;
+  const timeoutPromise = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      if (rejectOnTimeout) {
+        reject(new Error(`작업 시간 초과 (${Math.round(ms / 1000)}초)`));
+      } else {
+        resolve(fallbackValue);
       }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("IndexedDB 열기 실패"));
+    }, ms);
   });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function openUpdaterDb() {
+  return withTimeout(
+    new Promise((resolve, reject) => {
+      try {
+        const req = indexedDB.open("rd_ext_updater_db", 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("handles")) {
+            db.createObjectStore("handles");
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error("IndexedDB 열기 실패"));
+        req.onblocked = () => reject(new Error("IndexedDB 잠금 상태"));
+      } catch (e) {
+        reject(e);
+      }
+    }),
+    2000,
+    null,
+    true
+  );
 }
 
 async function getSavedExtDirHandle() {
   try {
     const db = await openUpdaterDb();
-    return await new Promise((resolve) => {
-      const tx = db.transaction("handles", "readonly");
-      const req = tx.objectStore("handles").get("extDirHandle");
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => resolve(null);
-      tx.oncomplete = () => db.close();
-    });
+    return await withTimeout(
+      new Promise((resolve) => {
+        let settled = false;
+        const done = (val) => {
+          if (settled) return;
+          settled = true;
+          try {
+            db.close();
+          } catch (e) {}
+          resolve(val);
+        };
+        try {
+          const tx = db.transaction("handles", "readonly");
+          const req = tx.objectStore("handles").get("extDirHandle");
+          req.onsuccess = () => done(req.result || null);
+          req.onerror = () => done(null);
+          tx.onabort = () => done(null);
+          tx.onerror = () => done(null);
+        } catch (e) {
+          done(null);
+        }
+      }),
+      2000,
+      null
+    );
   } catch (e) {
     return null;
   }
@@ -2799,18 +2850,31 @@ async function getSavedExtDirHandle() {
 async function saveExtDirHandle(handle) {
   try {
     const db = await openUpdaterDb();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction("handles", "readwrite");
-      tx.objectStore("handles").put(handle, "extDirHandle");
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error);
-      };
-    });
+    await withTimeout(
+      new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (err) => {
+          if (settled) return;
+          settled = true;
+          try {
+            db.close();
+          } catch (e) {}
+          if (err) reject(err);
+          else resolve();
+        };
+        try {
+          const tx = db.transaction("handles", "readwrite");
+          tx.objectStore("handles").put(handle, "extDirHandle");
+          tx.oncomplete = () => finish(null);
+          tx.onerror = () => finish(tx.error || new Error("핸들 저장 실패"));
+          tx.onabort = () => finish(tx.error || new Error("핸들 저장 중단"));
+        } catch (e) {
+          finish(e);
+        }
+      }),
+      2500,
+      null
+    );
   } catch (e) {
     console.warn("확장 폴더 핸들 저장 실패:", e);
   }
@@ -2819,18 +2883,30 @@ async function saveExtDirHandle(handle) {
 async function clearSavedExtDirHandle() {
   try {
     const db = await openUpdaterDb();
-    await new Promise((resolve) => {
-      const tx = db.transaction("handles", "readwrite");
-      tx.objectStore("handles").delete("extDirHandle");
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
-    });
+    await withTimeout(
+      new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          try {
+            db.close();
+          } catch (e) {}
+          resolve();
+        };
+        try {
+          const tx = db.transaction("handles", "readwrite");
+          tx.objectStore("handles").delete("extDirHandle");
+          tx.oncomplete = done;
+          tx.onerror = done;
+          tx.onabort = done;
+        } catch (e) {
+          done();
+        }
+      }),
+      2000,
+      null
+    );
   } catch (e) {}
 }
 
@@ -2951,32 +3027,64 @@ function setRemoteUpdateStatus(message, type = "info") {
   }`;
 }
 
-async function fetchLatestExtensionFilesMapFromGitHub() {
+async function fetchArrayBufferWithTimeout(url, options = {}, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.arrayBuffer();
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error(`다운로드 시간 초과 (${Math.round(timeoutMs / 1000)}초)`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchLatestExtensionFilesMapFromGitHub(onStatus = null) {
   const candidates = [];
   const primaryUrl = getLatestExtensionZipUrl();
-  if (primaryUrl) candidates.push(primaryUrl);
+  if (primaryUrl) {
+    candidates.push({ url: primaryUrl, label: "GitHub 릴리즈", options: { cache: "no-store", credentials: "omit", redirect: "follow" } });
+  }
   const fallbackLatestUrl =
     "https://github.com/x220volt/RmtDownloader/releases/latest/download/RemoteDownloader-Extension.zip";
-  if (!candidates.includes(fallbackLatestUrl)) {
-    candidates.push(fallbackLatestUrl);
+  if (!candidates.some((c) => c.url === fallbackLatestUrl)) {
+    candidates.push({ url: fallbackLatestUrl, label: "GitHub 최신 링크", options: { cache: "no-store", credentials: "omit", redirect: "follow" } });
+  }
+
+  const serverUrl = normalizeServerUrl(serverUrlInput && serverUrlInput.value);
+  if (serverUrl) {
+    candidates.push({
+      url: `${serverUrl}/api/extension/download`,
+      label: "원격 서버 폴백",
+      options: { cache: "no-store", credentials: "omit", headers: getAuthHeaders(false) },
+    });
   }
 
   let lastErr = null;
-  for (const downloadUrl of candidates) {
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
     try {
-      const res = await fetchWithTimeout(
-        downloadUrl,
-        { cache: "no-store", credentials: "omit", redirect: "follow" },
-        30000
-      );
-      if (!res.ok) {
-        lastErr = new Error(`GitHub ZIP 다운로드 실패 (HTTP ${res.status})`);
-        continue;
+      if (typeof onStatus === "function") {
+        onStatus(
+          i === 0
+            ? "1/4 GitHub에서 최신 확장 프로그램 ZIP을 다운로드하는 중..."
+            : `1/4 ${cand.label}에서 최신 ZIP 다운로드를 재시도하는 중...`
+        );
       }
-      const arrayBuffer = await res.arrayBuffer();
+      const arrayBuffer = await fetchArrayBufferWithTimeout(cand.url, cand.options, 20000);
+      if (typeof onStatus === "function") {
+        onStatus("2/4 다운로드한 ZIP 압축을 해제하는 중...");
+      }
       const filesMap = await extractZipArrayBuffer(arrayBuffer);
       if (!filesMap["manifest.json"]) {
-        lastErr = new Error("다운로드된 GitHub ZIP에 manifest.json이 없습니다.");
+        lastErr = new Error("다운로드된 ZIP에 manifest.json이 없습니다.");
         continue;
       }
       let zipVersion = "";
@@ -2987,12 +3095,12 @@ async function fetchLatestExtensionFilesMapFromGitHub() {
       return { filesMap, zipVersion };
     } catch (e) {
       lastErr = e;
-      console.warn("GitHub ZIP 다운로드 시도 실패:", downloadUrl, e);
+      console.warn(`확장 ZIP 다운로드 시도 실패 (${cand.label}):`, cand.url, e);
     }
   }
 
   throw new Error(
-    `GitHub에서 최신 확장 프로그램 ZIP을 다운로드하지 못했습니다: ${
+    `최신 확장 프로그램 ZIP을 다운로드하지 못했습니다: ${
       lastErr && lastErr.message ? lastErr.message : "네트워크 오류"
     }`
   );
@@ -3041,29 +3149,53 @@ async function readManifestVersionFromHandle(dirHandle) {
   }
 }
 
-async function writeFilesToDirectoryHandle(rootDirHandle, filesMap) {
+async function writeFilesToDirectoryHandle(rootDirHandle, filesMap, onProgress = null) {
   const targetHandle = await resolveExtensionTargetHandle(rootDirHandle);
+  const entries = Object.entries(filesMap);
 
-  for (const [relPath, contentBytes] of Object.entries(filesMap)) {
-    const parts = relPath.split("/").filter(Boolean);
-    let dir = targetHandle;
-    for (let i = 0; i < parts.length - 1; i++) {
-      dir = await dir.getDirectoryHandle(parts[i], { create: true });
+  for (let idx = 0; idx < entries.length; idx++) {
+    const [relPath, contentBytes] = entries[idx];
+    if (typeof onProgress === "function") {
+      onProgress(idx + 1, entries.length, relPath);
     }
-    const fileHandle = await dir.getFileHandle(parts[parts.length - 1], { create: true });
-    const writable = await fileHandle.createWritable();
-    await writable.write(contentBytes);
-    await writable.close();
+    try {
+      const parts = relPath.split("/").filter(Boolean);
+      let dir = targetHandle;
+      for (let i = 0; i < parts.length - 1; i++) {
+        dir = await dir.getDirectoryHandle(parts[i], { create: true });
+      }
+      const fileName = parts[parts.length - 1];
+      let fileHandle = null;
+      try {
+        // 기존 파일은 create: false로 먼저 열어 일부 브라우저의 신규 생성 확장자 제한을 회피
+        fileHandle = await dir.getFileHandle(fileName, { create: false });
+      } catch (openErr) {
+        if (openErr && openErr.name === "NotFoundError") {
+          fileHandle = await dir.getFileHandle(fileName, { create: true });
+        } else {
+          throw openErr;
+        }
+      }
+      const writable = await withTimeout(fileHandle.createWritable(), 15000, null, true);
+      await withTimeout(writable.write(contentBytes), 15000, null, true);
+      await withTimeout(writable.close(), 15000, null, true);
+    } catch (fileErr) {
+      const errName = fileErr && fileErr.name ? fileErr.name : "Error";
+      const errMsg = fileErr && fileErr.message ? fileErr.message : String(fileErr);
+      throw new Error(`파일 쓰기 실패 (${relPath} - ${errName}): ${errMsg}`);
+    }
   }
 
   return targetHandle;
 }
 
 function finalizeExtensionReload(versionLabel) {
-  const msg = `✅ GitHub 최신 버전(${versionLabel || "최신"}) 파일 덮어쓰기 완료! 확장 프로그램을 재로드합니다...`;
+  const msg = `✅ 최신 버전(${versionLabel || "최신"}) 파일 덮어쓰기 완료! 확장 프로그램을 재로드합니다...`;
   setRemoteUpdateStatus(msg, "success");
   showPopupToast(msg);
-  chrome.storage.local.remove(["lastUpdateCheckTime", "cachedReleaseInfo"]).catch(() => {});
+  try {
+    chrome.storage.local.remove(["lastUpdateCheckTime", "cachedReleaseInfo"]).catch(() => {});
+  } catch (e) {}
   setTimeout(() => {
     try {
       chrome.runtime.reload();
@@ -3079,13 +3211,11 @@ function updateRemoteModalText() {
   const targetTag =
     (latestReleaseData && latestReleaseData.tag_name) || "최신 버전";
   remoteUpdateDesc.textContent = cachedExtDirHandle
-    ? `서버와 무관하게 GitHub에서 ${targetTag} (현재 v${currentVersion})을 직접 내려받아 '${cachedExtDirHandle.name}' 폴더에 덮어씁니다.`
-    : `서버와 무관하게 GitHub에서 ${targetTag} (현재 v${currentVersion})을 직접 내려받습니다. 현재 PC의 RemoteDownloader-Extension 폴더를 선택해 주세요.`;
+    ? `GitHub에서 ${targetTag} (현재 v${currentVersion})을 직접 내려받아 '${cachedExtDirHandle.name}' 폴더에 덮어씁니다.`
+    : `GitHub에서 ${targetTag} (현재 v${currentVersion})을 직접 내려받습니다. 현재 PC에 크롬으로 로드된 RemoteDownloader-Extension 폴더를 선택해 주세요.`;
 }
 
-async function openRemoteUpdateModal() {
-  if (!remoteUpdateModal) return;
-  cachedExtDirHandle = await getSavedExtDirHandle();
+function refreshRemoteModalButtons() {
   if (selectExtFolderUpdateBtn) {
     selectExtFolderUpdateBtn.disabled = false;
     selectExtFolderUpdateBtn.textContent = cachedExtDirHandle
@@ -3097,23 +3227,67 @@ async function openRemoteUpdateModal() {
     reselectExtFolderBtn.classList.toggle("hidden", !cachedExtDirHandle);
   }
   updateRemoteModalText();
+}
+
+async function openRemoteUpdateModal(autoRunIfGranted = false) {
+  if (!remoteUpdateModal) return;
+  cachedExtDirHandle = await getSavedExtDirHandle();
+  refreshRemoteModalButtons();
   setRemoteUpdateStatus("");
   remoteUpdateModal.classList.add("show");
+
+  // 전용 탭 진입 시 저장된 폴더의 쓰기 권한이 이미 유지되어 있으면 화면에 진행 상태를 표시하며 자동 실행
+  if (autoRunIfGranted && cachedExtDirHandle && !isClientFolderUpdating) {
+    try {
+      const perm = await withTimeout(
+        cachedExtDirHandle.queryPermission({ mode: "readwrite" }),
+        1500,
+        "prompt"
+      );
+      if (perm === "granted") {
+        isClientFolderUpdating = true;
+        if (selectExtFolderUpdateBtn) {
+          selectExtFolderUpdateBtn.disabled = true;
+          selectExtFolderUpdateBtn.textContent = "⏳ GitHub에서 다운로드 및 덮어쓰기 중...";
+        }
+        if (reselectExtFolderBtn) {
+          reselectExtFolderBtn.disabled = true;
+        }
+        try {
+          await performClientFolderUpdate(cachedExtDirHandle, true);
+          return;
+        } catch (autoErr) {
+          isClientFolderUpdating = false;
+          const errMsg = autoErr && autoErr.message ? autoErr.message : "자동 업데이트 실패";
+          setRemoteUpdateStatus(`❌ ${errMsg}`, "error");
+          refreshRemoteModalButtons();
+        }
+      }
+    } catch (e) {
+      console.warn("저장된 폴더 권한 자동 확인 실패:", e);
+    }
+  }
 }
 
 async function performClientFolderUpdate(dirHandle, isInteractive = true) {
-  setRemoteUpdateStatus("1/3 GitHub에서 최신 확장 프로그램 ZIP을 다운로드하는 중...", "info");
-  const { filesMap, zipVersion } = await fetchLatestExtensionFilesMapFromGitHub();
-  const fileCount = Object.keys(filesMap).length;
+  const { filesMap, zipVersion } = await fetchLatestExtensionFilesMapFromGitHub((msg) => {
+    setRemoteUpdateStatus(msg, "info");
+  });
 
-  setRemoteUpdateStatus(
-    `2/3 선택한 폴더에 ${fileCount}개 파일(v${zipVersion || "최신"})을 덮어쓰는 중...`,
-    "info"
+  const resolvedHandle = await writeFilesToDirectoryHandle(
+    dirHandle,
+    filesMap,
+    (done, total, relPath) => {
+      setRemoteUpdateStatus(
+        `3/4 선택한 폴더에 파일 덮어쓰는 중 (${done}/${total}): ${relPath}`,
+        "info"
+      );
+    }
   );
-  const resolvedHandle = await writeFilesToDirectoryHandle(dirHandle, filesMap);
   cachedExtDirHandle = resolvedHandle;
   await saveExtDirHandle(resolvedHandle);
 
+  setRemoteUpdateStatus("4/4 기록된 manifest.json 버전을 검증하는 중...", "info");
   // 크롬 메모리 캐시(chrome.runtime.getURL)가 아닌 실제 디스크 핸들에서 기록된 manifest.json을 직접 검증
   const writtenVer = await readManifestVersionFromHandle(resolvedHandle);
   if (!writtenVer || (zipVersion && writtenVer !== zipVersion)) {
@@ -3148,28 +3322,34 @@ async function handleSelectFolderUpdateClick(forcePicker = false) {
     if (useSaved) {
       pickerPromise = cachedExtDirHandle.requestPermission({ mode: "readwrite" });
     } else {
-      pickerPromise = window.showDirectoryPicker({
-        id: "rd_ext_dir",
-        mode: "readwrite",
-      });
+      try {
+        pickerPromise = window.showDirectoryPicker({
+          id: "rd_ext_dir",
+          mode: "readwrite",
+        });
+      } catch (optErr) {
+        pickerPromise = window.showDirectoryPicker({ mode: "readwrite" });
+      }
     }
   } catch (syncErr) {
-    const msg = `폴더 선택 창을 열지 못했습니다: ${syncErr && syncErr.message ? syncErr.message : syncErr}`;
+    const msg = `폴더 선택 창을 열지 못했습니다 (${syncErr && syncErr.name ? syncErr.name : "Error"}): ${
+      syncErr && syncErr.message ? syncErr.message : syncErr
+    }`;
     setRemoteUpdateStatus(msg, "error");
     showPopupToast(msg, true);
     return;
   }
 
   isClientFolderUpdating = true;
-  const originalText = selectExtFolderUpdateBtn ? selectExtFolderUpdateBtn.textContent : "";
   if (selectExtFolderUpdateBtn) {
     selectExtFolderUpdateBtn.disabled = true;
-    selectExtFolderUpdateBtn.textContent = "⏳ GitHub에서 다운로드 및 덮어쓰기 중...";
+    selectExtFolderUpdateBtn.textContent = "⏳ 폴더 권한 확인 중...";
   }
   if (reselectExtFolderBtn) {
     reselectExtFolderBtn.disabled = true;
   }
 
+  // 1단계: 폴더 선택 / 쓰기 권한 획득 (취소 AbortError는 이 단계에서만 취소로 처리)
   try {
     if (useSaved) {
       const perm = await pickerPromise;
@@ -3182,85 +3362,149 @@ async function handleSelectFolderUpdateClick(forcePicker = false) {
     } else {
       dirHandle = await pickerPromise;
     }
-
-    await performClientFolderUpdate(dirHandle, true);
-  } catch (err) {
+  } catch (pickerErr) {
     isClientFolderUpdating = false;
-    if (err && err.name === "AbortError") {
+    if (pickerErr && pickerErr.name === "AbortError") {
       setRemoteUpdateStatus("폴더 선택이 취소되었습니다.", "info");
       showPopupToast("폴더 선택이 취소되었습니다.");
     } else {
-      console.error("GitHub 직접 폴더 업데이트 오류:", err);
-      const errMsg = err && err.message ? err.message : "폴더 업데이트 실패";
-      if (errMsg.includes("manifest.json")) {
+      console.error("폴더 선택/권한 오류:", pickerErr);
+      const errName = pickerErr && pickerErr.name ? pickerErr.name : "Error";
+      const errMsg = pickerErr && pickerErr.message ? pickerErr.message : "폴더 권한 획득 실패";
+      if (useSaved && ["NotFoundError", "InvalidStateError", "TypeError"].includes(errName)) {
         cachedExtDirHandle = null;
         await clearSavedExtDirHandle();
-        if (reselectExtFolderBtn) reselectExtFolderBtn.classList.add("hidden");
       }
-      setRemoteUpdateStatus(`❌ ${errMsg}`, "error");
+      setRemoteUpdateStatus(`❌ 폴더 접근 실패 (${errName}): ${errMsg}`, "error");
       showPopupToast(errMsg, true);
     }
-    if (selectExtFolderUpdateBtn) {
-      selectExtFolderUpdateBtn.disabled = false;
-      selectExtFolderUpdateBtn.textContent =
-        cachedExtDirHandle
-          ? `⚡ 저장된 폴더(${cachedExtDirHandle.name})로 GitHub 업데이트`
-          : originalText || "📁 확장 폴더 선택 후 GitHub 업데이트";
+    refreshRemoteModalButtons();
+    return;
+  }
+
+  // 2단계: GitHub ZIP 다운로드, 압축 해제, 파일 덮어쓰기 및 검증
+  if (selectExtFolderUpdateBtn) {
+    selectExtFolderUpdateBtn.textContent = "⏳ GitHub에서 다운로드 및 덮어쓰기 중...";
+  }
+
+  try {
+    await performClientFolderUpdate(dirHandle, true);
+  } catch (err) {
+    isClientFolderUpdating = false;
+    console.error("GitHub 직접 폴더 업데이트 오류:", err);
+    const errMsg = err && err.message ? err.message : "폴더 업데이트 실패";
+    if (errMsg.includes("manifest.json")) {
+      cachedExtDirHandle = null;
+      await clearSavedExtDirHandle();
     }
-    if (reselectExtFolderBtn) {
-      reselectExtFolderBtn.disabled = false;
-    }
+    setRemoteUpdateStatus(`❌ ${errMsg}`, "error");
+    showPopupToast(errMsg, true);
+    refreshRemoteModalButtons();
   }
 }
 
+function openStandaloneUpdateTab() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (opened) => {
+      if (settled) return;
+      settled = true;
+      resolve(opened);
+    };
+    const timer = setTimeout(() => finish(false), 1500);
+    try {
+      const targetUrl = chrome.runtime.getURL("popup.html?standaloneUpdate=1");
+      chrome.tabs.create({ url: targetUrl, active: true }, (tab) => {
+        clearTimeout(timer);
+        if (chrome.runtime.lastError || !tab) {
+          finish(false);
+          return;
+        }
+        finish(true);
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      finish(false);
+    }
+  });
+}
+
 /**
- * 서버와 무관하게 GitHub 최신 릴리즈 ZIP을 직접 다운로드하여 현재 PC의 확장 폴더를 셀프 업데이트
+ * 확장 프로그램 원클릭 업데이트
+ * - 로컬 서버(localhost/127.0.0.1) 연결 시: 서버 API(/api/extension/update)로 즉시 무인 갱신 시도
+ * - 원격 PC 또는 서버 미연결 시: 팝업 블로킹 없이 즉시 전용 업데이트 탭을 열어 GitHub 직접 셀프 업데이트 진행
  */
 async function applyExtensionUpdate() {
   if (!applyUpdateBtn) return;
 
+  const params = new URLSearchParams(window.location.search);
+  const isStandaloneUpdate = params.get("standaloneUpdate") === "1";
+
+  // 이미 전용 업데이트 탭이라면 모달만 즉시 표시
+  if (isStandaloneUpdate) {
+    await openRemoteUpdateModal(true);
+    return;
+  }
+
+  const serverUrl = normalizeServerUrl(serverUrlInput && serverUrlInput.value);
   const originalHtml = applyUpdateBtn.innerHTML;
-  applyUpdateBtn.disabled = true;
-  applyUpdateBtn.innerHTML = "<span>⏳ GitHub 업데이트 중...</span>";
 
-  try {
-    // 1. 이미 저장된 확장 폴더 핸들에 쓰기 권한이 유지되어 있으면 즉시 무인 GitHub 업데이트 실행
+  // 1. 원격 PC(비-localhost)는 팝업 내에서 IndexedDB/네트워크 대기로 멈추지 않도록 즉시 전용 업데이트 탭으로 전환
+  if (!isLocalServerUrl(serverUrl)) {
+    applyUpdateBtn.disabled = true;
+    applyUpdateBtn.innerHTML = "<span>⏳ 업데이트 창 여는 중...</span>";
     try {
-      const savedHandle = await getSavedExtDirHandle();
-      if (savedHandle) {
-        const perm = await savedHandle.queryPermission({ mode: "readwrite" });
-        if (perm === "granted") {
-          showPopupToast("GitHub에서 최신 확장 프로그램을 다운로드 및 적용 중입니다...");
-          const updated = await performClientFolderUpdate(savedHandle, false);
-          if (updated) {
-            return;
-          }
-        }
-      }
-    } catch (e) {
-      console.warn("저장된 폴더 핸들 자동 GitHub 업데이트 실패, 수동 권한 모달로 전환:", e);
-    }
-
-    // 2. 폴더 선택/권한 허용이 필요한 경우: 툴바 팝업은 포커스를 잃으면 닫히므로 전용 브라우저 탭으로 전환
-    const params = new URLSearchParams(window.location.search);
-    const isStandaloneUpdate = params.get("standaloneUpdate") === "1";
-
-    if (!isStandaloneUpdate) {
-      try {
-        await chrome.tabs.create({
-          url: chrome.runtime.getURL("popup.html?standaloneUpdate=1"),
-          active: true,
-        });
+      const opened = await openStandaloneUpdateTab();
+      if (opened) {
         window.close();
         return;
-      } catch (tabErr) {
-        console.warn("전용 업데이트 탭 열기 실패, 현재 화면에서 모달 표시:", tabErr);
       }
+      await openRemoteUpdateModal(true);
+    } finally {
+      applyUpdateBtn.disabled = false;
+      applyUpdateBtn.innerHTML = originalHtml;
+    }
+    return;
+  }
+
+  // 2. 로컬 PC(localhost/127.0.0.1)는 서버 API로 폴더 선택 없이 즉시 갱신 시도 후 실패 시 전용 업데이트 탭으로 폴백
+  applyUpdateBtn.disabled = true;
+  applyUpdateBtn.innerHTML = "<span>⏳ 업데이트 중...</span>";
+
+  try {
+    try {
+      const res = await fetchWithTimeout(
+        `${serverUrl}/api/extension/update`,
+        {
+          method: "POST",
+          credentials: "omit",
+          headers: getAuthHeaders(true),
+          body: JSON.stringify({
+            tag: latestReleaseData && latestReleaseData.tag_name ? latestReleaseData.tag_name : "",
+            extension_id: chrome.runtime.id || "",
+          }),
+        },
+        15000
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.status === "ok" && data.is_local_client) {
+          finalizeExtensionReload(data.version || (latestReleaseData && latestReleaseData.tag_name) || "최신");
+          return;
+        }
+      }
+    } catch (localErr) {
+      console.warn("로컬 서버 확장 업데이트 실패, GitHub 직접 업데이트 탭으로 전환:", localErr);
     }
 
-    await openRemoteUpdateModal();
+    const opened = await openStandaloneUpdateTab();
+    if (opened) {
+      window.close();
+      return;
+    }
+    await openRemoteUpdateModal(true);
   } catch (err) {
-    console.error("GitHub 확장 업데이트 처리 오류:", err);
+    console.error("확장 업데이트 처리 오류:", err);
     showPopupToast(`업데이트 오류: ${err && err.message ? err.message : "알 수 없는 오류"}`, true);
   } finally {
     applyUpdateBtn.disabled = false;
