@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.1.78] - 2026-12-01
+- **🐛 버그 수정**:
+  - **macOS NFD 한글 및 UTF-8 파일명 깨짐 복원·NFC 정규화 (`downloader/engine.py`, `downloader/resolvers/gdrive.py`, `teeteetee.py`, `terabox.py`, `tistory.py`)**:
+    - `fix_mojibake()`가 NFC 한글 선행 바이트(`ê`~`í`)만 검사해 macOS NFD 자소 분리 한글(`0xE1` = `á`)·한자/일본어(`0xE4`~`0xE9`) 등이 깨지던 문제를 해결하고, 모든 UTF-8 멀티바이트 모지바케 복원 및 공백 치환으로 훼손된 `\x85`(NEL) 바이트 복원을 지원.
+    - 복원된 파일명과 정상 NFD 한글 파일명 모두 `unicodedata.normalize("NFC", ...)`로 정규화해 Windows에서 자소가 분리되지 않고 정상 파일명으로 저장되도록 개선.
+    - `extract_filename_from_headers()`에서 RFC 5987 `filename*=` 우선 파싱 및 `\x85`/`\xa0` 바이트 잘림 방지 처리를 적용하고, Google Drive·TeeTeeTee·TeraBox·Tistory 리졸버의 `Content-Disposition` 파싱을 공통 함수로 통일.
+
+---
+
 ## [v0.1.77] - 2026-12-01
 - **🐛 버그 수정 및 개선**:
   - **크롬 확장 프로그램 서버 무관 GitHub 직접 셀프 업데이트 전면 개편 (`extension/popup.js`, `extension/popup.html`, `extension/popup.css`)**:

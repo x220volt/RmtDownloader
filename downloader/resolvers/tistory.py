@@ -10,7 +10,7 @@ import requests
 from bs4 import BeautifulSoup
 from bs4.element import NavigableString
 
-from ..engine import _MIME_MAP, DEFAULT_USER_AGENT
+from ..engine import _MIME_MAP, DEFAULT_USER_AGENT, extract_filename_from_headers
 from .base import BaseResolver
 
 logger = logging.getLogger(__name__)
@@ -221,23 +221,11 @@ class TistoryResolver(BaseResolver):
                                 stream=True,
                             )
                         try:
-                            cd = head_resp.headers.get("Content-Disposition", "")
-                            if "filename=" in cd or "filename*=" in cd:
-                                m_star = re.search(
-                                    r"filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)", cd
-                                )
-                                if m_star:
-                                    filename = unquote(
-                                        m_star.group(1).strip().strip("\"'")
-                                    )
-                                else:
-                                    m_std = re.search(
-                                        r'filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)',
-                                        cd,
-                                    )
-                                    if m_std:
-                                        raw_fn = m_std.group(1) or m_std.group(2)
-                                        filename = unquote(raw_fn.strip().strip("\"'"))
+                            extracted_cd_fn = extract_filename_from_headers(
+                                head_resp.headers, None
+                            )
+                            if extracted_cd_fn:
+                                filename = extracted_cd_fn
 
                             # Content-Disposition이 없으면 Content-Type을 통해 확장자 보완
                             if not filename or "." not in filename:

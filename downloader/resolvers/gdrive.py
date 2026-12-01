@@ -222,13 +222,9 @@ class GoogleDriveResolver(BaseResolver):
 
                 # Content-Disposition 헤더에서 파일명 파싱
                 if content_disp:
-                    m_fn = re.search(
-                        r"filename\*?=(?:UTF-8\'\')?\"?([^;\r\n\"]+)\"?", content_disp
-                    )
-                    if m_fn:
-                        extracted_fn = urllib.parse.unquote(m_fn.group(1).strip("\"'"))
-                        if extracted_fn:
-                            filename = extracted_fn
+                    extracted_fn = extract_filename_from_headers(resp.headers, None)
+                    if extracted_fn:
+                        filename = extracted_fn
 
                 # 3. HTML 응답인 경우: 대용량 파일 바이러스 검사 경고 페이지 또는 에러 페이지 분석
                 if "text/html" in content_type:

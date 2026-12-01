@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
-from ..engine import format_bytes, sanitize_filename
+from ..engine import extract_filename_from_headers, format_bytes, sanitize_filename
 from .base import BaseResolver
 
 logger = logging.getLogger(__name__)
@@ -209,14 +209,7 @@ class TeraBoxResolver(BaseResolver):
                     "text/plain",
                 )
             ):
-                filename = ""
-                cd = resp.headers.get("Content-Disposition", "")
-                if "filename=" in cd:
-                    m_fn = re.search(
-                        r"filename\*?=['\"]?(?:UTF-8'')?([^;'\"]+)", cd, re.I
-                    )
-                    if m_fn:
-                        filename = unquote(m_fn.group(1))
+                filename = extract_filename_from_headers(resp.headers, None)
                 total_sz = int(resp.headers.get("Content-Length", 0))
                 return {
                     "url": resp.url,

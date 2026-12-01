@@ -3354,6 +3354,99 @@ class GigaFileBundleResolverTests(unittest.TestCase):
                 "0.1.64",
             )
 
+    def test_nfd_hangul_and_utf8_mojibake_filename_recovery(self):
+        import unicodedata
+
+        from downloader.engine import (
+            extract_filename_from_headers,
+            fix_mojibake,
+            sanitize_filename,
+        )
+        from downloader.resolvers.gdrive import GoogleDriveResolver
+
+        expected = "과학닌자대갓챠맨_한글패치_v0.10.zip"
+        nfd_name = unicodedata.normalize("NFD", expected)
+        nfd_latin1_mojibake = nfd_name.encode("utf-8").decode("latin1")
+
+        # 1. macOS NFD 한글(UTF-8 선행 바이트 0xE1 'á')이 latin-1로 깨진 경우 NFC로 복원
+        self.assertEqual(fix_mojibake(nfd_latin1_mojibake), expected)
+        self.assertEqual(sanitize_filename(nfd_latin1_mojibake), expected)
+
+        # 2. 이미 \x85(NEL) 바이트가 공백으로 치환된 깨진 NFD 문자열도 복원
+        mangled_nel = nfd_latin1_mojibake.replace("\x85", " ")
+        self.assertEqual(fix_mojibake(mangled_nel), expected)
+        self.assertEqual(sanitize_filename(mangled_nel), expected)
+
+        # 3. 정상 UTF-8 NFD 문자열도 Windows 호환 NFC로 정규화
+        self.assertEqual(sanitize_filename(nfd_name), expected)
+
+        # 4. 일본어/한자 및 악센트 라틴 문자 UTF-8 모지바케 복원
+        cjk = "東方紅魔郷_日本語.zip"
+        self.assertEqual(fix_mojibake(cjk.encode("utf-8").decode("latin1")), cjk)
+        accented = "Pokémon_Café.zip"
+        self.assertEqual(
+            fix_mojibake(accented.encode("utf-8").decode("latin1")), accented
+        )
+
+        # 5. 정상 유럽어 Latin-1 파일명은 오탐 없이 보존
+        for valid_latin in (
+            "Pokémon.zip",
+            "Crème_Brûlée.zip",
+            "Señor_Über.zip",
+            "está ¿bien?.zip",
+        ):
+            self.assertEqual(fix_mojibake(valid_latin), valid_latin)
+
+        # 6. Content-Disposition 헤더 파싱 (raw NFD UTF-8 bytes, 비따옴표, filename*= 우선)
+        cd_raw = f'attachment; filename="{nfd_latin1_mojibake}"'
+        self.assertEqual(
+            extract_filename_from_headers({"Content-Disposition": cd_raw}, None),
+            expected,
+        )
+        cd_unquoted = f"attachment; filename={nfd_latin1_mojibake}"
+        self.assertEqual(
+            extract_filename_from_headers({"Content-Disposition": cd_unquoted}, None),
+            expected,
+        )
+        cd_both = (
+            'attachment; filename="fallback.zip"; '
+            "filename*=UTF-8''%EA%B3%BC%ED%95%99%EB%8B%8C%EC%9E%90.zip"
+        )
+        self.assertEqual(
+            extract_filename_from_headers({"Content-Disposition": cd_both}, None),
+            "과학닌자.zip",
+        )
+
+        # 7. GoogleDriveResolver가 raw NFD Content-Disposition을 정상 NFC 파일명으로 해석
+        view_resp = Mock(
+            status_code=200,
+            text=f'<html><head><meta property="og:title" content="{nfd_name}"></head></html>',
+        )
+        dl_resp = MagicMock()
+        dl_resp.__enter__.return_value = dl_resp
+        dl_resp.__exit__.return_value = None
+        dl_resp.status_code = 200
+        dl_resp.url = "https://drive.usercontent.google.com/download?id=abc123&export=download"
+        dl_resp.headers = {
+            "Content-Type": "application/zip",
+            "Content-Disposition": cd_raw,
+            "Content-Length": "180651",
+        }
+
+        mock_session = MagicMock()
+        mock_session.__enter__.return_value = mock_session
+        mock_session.__exit__.return_value = None
+        mock_session.headers = {}
+        mock_session.cookies.get_dict.return_value = {}
+        mock_session.get.side_effect = [view_resp, dl_resp]
+
+        with patch("downloader.resolvers.gdrive.requests.Session", return_value=mock_session):
+            resolved = GoogleDriveResolver().resolve(
+                "https://drive.google.com/file/d/abc123/view"
+            )
+            self.assertEqual(resolved["filename"], expected)
+            self.assertEqual(resolved["filename"], unicodedata.normalize("NFC", resolved["filename"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -52,18 +53,52 @@ _MIME_MAP = {
 
 
 def fix_mojibake(text: str) -> str:
-    """ISO-8859-1(latin-1)로 잘못 디코딩되어 깨진 UTF-8 한글 문자열을 원본 한글로 복원합니다."""
+    """ISO-8859-1(latin-1)로 잘못 디코딩되어 깨진 UTF-8 문자열을 원본으로 복원하고 NFC로 정규화합니다."""
     if not text:
         return ""
-    try:
-        if any(
-            c in text for c in ("ê", "ë", "ì", "í", "î", "ï", "ð", "ñ", "ò", "ó", "ã")
+
+    result = text
+    # latin-1 범위(U+0000~U+00FF) 내의 문자들로만 구성되고, UTF-8 멀티바이트 선행 바이트(0xC2~0xF4)를 포함하는 경우 복원 시도
+    if all(ord(c) <= 0xFF for c in text) and any(0xC2 <= ord(c) <= 0xF4 for c in text):
+        candidate: str | None = None
+        try:
+            decoded = text.encode("latin1").decode("utf-8")
+            if decoded != text:
+                candidate = decoded
+        except UnicodeDecodeError:
+            # 공백 치환(\s+ -> ' ')으로 인해 0x85(NEL) 바이트가 공백(0x20)으로 바뀐 깨진 UTF-8 문자열 복원 시도
+            # (예: NFD 한글 모음 0xE1 0x85 0xA0~BF, 호환 자모 0xE3 0x85 0x80~BF, 3번째 바이트 0x85 등)
+            if any(0x80 <= ord(c) <= 0x9F for c in text):
+                repaired = re.sub(r"([\xe0-\xef]) ([\x80-\xbf])", "\\1\x85\\2", text)
+                repaired = re.sub(
+                    r"([\xe0-\xef][\x80-\xbf]) (?=[\x00-\x7f\xc2-\xf4]|$)",
+                    "\\1\x85",
+                    repaired,
+                )
+            elif "ã " in text:
+                repaired = re.sub(r"ã ([\x80-\xbf])", "ã\x85\\1", text)
+            else:
+                repaired = text
+
+            if repaired != text:
+                try:
+                    decoded = repaired.encode("latin1").decode("utf-8")
+                    if decoded != text:
+                        candidate = decoded
+                except UnicodeDecodeError:
+                    pass
+
+        # 순수 2바이트 오탐 방지:
+        # 원문에 C1 제어문자(0x80~0x9F)가 있거나, 복원 결과에 U+0800+ 문자(한글/한자/일본어/기호/이모지 등)가 있거나,
+        # Latin-1 UTF-8 2바이트 모지바케 선행 문자(Â/Ã)가 포함된 경우에만 복원 결과를 채택
+        if candidate is not None and (
+            any(0x80 <= ord(c) <= 0x9F for c in text)
+            or any(ord(c) >= 0x0800 for c in candidate)
+            or any(c in text for c in ("Â", "Ã"))
         ):
-            restored = re.sub(r"ã ([\x80-\xbf])", "ã\x85\\1", text)
-            return restored.encode("latin1").decode("utf-8")
-    except Exception:
-        pass
-    return text
+            result = candidate
+
+    return unicodedata.normalize("NFC", result)
 
 
 def sanitize_filename(name: str) -> str:
@@ -105,25 +140,32 @@ def extract_filename_from_headers(
             "content-disposition", ""
         )
         if cd:
-            # RFC 5987/6266: filename*=UTF-8''...
-            star_match = re.search(r"filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)", cd)
+            # RFC 5987/6266: filename*=UTF-8''... (언어 태그 포함 허용)
+            star_match = re.search(
+                r"filename\*\s*=\s*utf-8'[^']*'([^;\r\n]+)", cd, re.IGNORECASE
+            )
             if star_match:
                 try:
-                    return fix_mojibake(unquote(star_match.group(1).strip().strip("\"'")))
+                    return fix_mojibake(
+                        unquote(star_match.group(1).strip(" \t\r\n\"'"))
+                    ).strip()
                 except Exception:
                     pass
 
-            # filename="..." or filename=...
+            # filename="..." or filename=... (비따옴표 값에서 \x85/\xa0 UTF-8 바이트가 \s로 잘리지 않도록 보호)
             name_match = re.search(
-                r'filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)', cd
+                r'filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)',
+                cd,
+                re.IGNORECASE,
             )
             if name_match:
                 raw = name_match.group(1) or name_match.group(2)
                 if raw:
+                    cleaned_raw = raw.strip(" \t\r\n\"'")
                     try:
-                        return fix_mojibake(unquote(raw.strip().strip("\"'")))
+                        return fix_mojibake(unquote(cleaned_raw)).strip()
                     except Exception:
-                        return fix_mojibake(raw.strip().strip("\"'"))
+                        return fix_mojibake(cleaned_raw).strip()
 
     if fallback_url:
         parsed = urlparse(fallback_url)

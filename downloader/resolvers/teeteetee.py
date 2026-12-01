@@ -8,7 +8,11 @@ from typing import Any
 import requests
 from bs4 import BeautifulSoup
 
-from ..engine import sanitize_filename, sanitize_folder_name
+from ..engine import (
+    extract_filename_from_headers,
+    sanitize_filename,
+    sanitize_folder_name,
+)
 from .base import BaseResolver
 
 logger = logging.getLogger(__name__)
@@ -42,10 +46,7 @@ def _extract_filename_from_cd(cd_header: str) -> str:
     """Content-Disposition 헤더에서 파일명을 추출합니다."""
     if not cd_header:
         return ""
-    m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^;\r\n"]+)"?', cd_header)
-    if m:
-        return urllib.parse.unquote(m.group(1).strip("\"'"))
-    return ""
+    return extract_filename_from_headers({"Content-Disposition": cd_header}, None)
 
 
 class TeeTeeTeeResolver(BaseResolver):
