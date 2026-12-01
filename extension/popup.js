@@ -68,6 +68,7 @@ const applyUpdateBtn = document.getElementById("applyUpdateBtn");
 const remoteUpdateModal = document.getElementById("remoteUpdateModal");
 const closeRemoteUpdateModal = document.getElementById("closeRemoteUpdateModal");
 const remoteUpdateDesc = document.getElementById("remoteUpdateDesc");
+const remoteUpdateStatus = document.getElementById("remoteUpdateStatus");
 const selectExtFolderUpdateBtn = document.getElementById("selectExtFolderUpdateBtn");
 const reselectExtFolderBtn = document.getElementById("reselectExtFolderBtn");
 const downloadExtZipBtn = document.getElementById("downloadExtZipBtn");
@@ -88,7 +89,8 @@ let isFetching = false;
 let isServerConnected = false;
 let toastTimer = null;
 let latestReleaseData = null;
-let pendingServerUpdateData = null;
+let cachedExtDirHandle = null;
+let isClientFolderUpdating = false;
 let autoFilledClipboardRawText = "";
 const UPDATE_CHECK_CACHE_MS = 3 * 60 * 1000; // 3분 캐시
 
@@ -133,16 +135,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   const openSettingsParam = params.get("openSettings") === "1";
 
   if (isStandaloneUpdate) {
-    try {
-      const stored = await chrome.storage.local.get(["pendingRemoteExtUpdate"]);
-      const cached = stored && stored.pendingRemoteExtUpdate;
-      if (cached && cached.data && Date.now() - (cached.savedAt || 0) < 5 * 60 * 1000) {
-        pendingServerUpdateData = cached.data;
-      }
-      await chrome.storage.local.remove(["pendingRemoteExtUpdate"]);
-    } catch (e) {}
+    document.body.classList.add("standalone-update-page");
     await openRemoteUpdateModal();
-    checkForExtensionUpdate(true).then(() => openRemoteUpdateModal()).catch(() => {});
+    checkForExtensionUpdate(true)
+      .then(() => {
+        if (!isClientFolderUpdating) {
+          updateRemoteModalText();
+        }
+      })
+      .catch(() => {});
     return;
   }
 
@@ -2937,63 +2938,107 @@ async function extractZipArrayBuffer(arrayBuffer) {
   return filesMap;
 }
 
-async function fetchLatestExtensionFilesMap(serverUpdateData) {
-  if (serverUpdateData && serverUpdateData.files && typeof serverUpdateData.files === "object") {
-    const entries = Object.entries(serverUpdateData.files);
-    if (entries.length > 0) {
-      const map = {};
-      for (const [relPath, b64Content] of entries) {
-        const safeRel = validateExtRelPath(relPath);
-        map[safeRel] = base64ToUint8Array(b64Content);
+function setRemoteUpdateStatus(message, type = "info") {
+  if (!remoteUpdateStatus) return;
+  if (!message) {
+    remoteUpdateStatus.textContent = "";
+    remoteUpdateStatus.className = "remote-update-status hidden";
+    return;
+  }
+  remoteUpdateStatus.textContent = message;
+  remoteUpdateStatus.className = `remote-update-status${
+    type === "error" ? " is-error" : type === "success" ? " is-success" : ""
+  }`;
+}
+
+async function fetchLatestExtensionFilesMapFromGitHub() {
+  const candidates = [];
+  const primaryUrl = getLatestExtensionZipUrl();
+  if (primaryUrl) candidates.push(primaryUrl);
+  const fallbackLatestUrl =
+    "https://github.com/x220volt/RmtDownloader/releases/latest/download/RemoteDownloader-Extension.zip";
+  if (!candidates.includes(fallbackLatestUrl)) {
+    candidates.push(fallbackLatestUrl);
+  }
+
+  let lastErr = null;
+  for (const downloadUrl of candidates) {
+    try {
+      const res = await fetchWithTimeout(
+        downloadUrl,
+        { cache: "no-store", credentials: "omit", redirect: "follow" },
+        30000
+      );
+      if (!res.ok) {
+        lastErr = new Error(`GitHub ZIP 다운로드 실패 (HTTP ${res.status})`);
+        continue;
       }
-      return map;
-    }
-  }
-
-  const downloadUrl = getLatestExtensionZipUrl();
-  try {
-    const res = await fetchWithTimeout(downloadUrl, { cache: "no-store" }, 25000);
-    if (res.ok) {
       const arrayBuffer = await res.arrayBuffer();
-      return await extractZipArrayBuffer(arrayBuffer);
+      const filesMap = await extractZipArrayBuffer(arrayBuffer);
+      if (!filesMap["manifest.json"]) {
+        lastErr = new Error("다운로드된 GitHub ZIP에 manifest.json이 없습니다.");
+        continue;
+      }
+      let zipVersion = "";
+      try {
+        const parsed = JSON.parse(new TextDecoder("utf-8").decode(filesMap["manifest.json"]));
+        zipVersion = String(parsed.version || "").trim();
+      } catch (e) {}
+      return { filesMap, zipVersion };
+    } catch (e) {
+      lastErr = e;
+      console.warn("GitHub ZIP 다운로드 시도 실패:", downloadUrl, e);
     }
+  }
+
+  throw new Error(
+    `GitHub에서 최신 확장 프로그램 ZIP을 다운로드하지 못했습니다: ${
+      lastErr && lastErr.message ? lastErr.message : "네트워크 오류"
+    }`
+  );
+}
+
+async function isRemoteDownloaderDirHandle(dirHandle) {
+  try {
+    const manifestHandle = await dirHandle.getFileHandle("manifest.json");
+    const file = await manifestHandle.getFile();
+    const text = await file.text();
+    const data = JSON.parse(text);
+    const name = String(data.name || "").toLowerCase();
+    return name.includes("원격 다운로더") || name.includes("remote downloader");
   } catch (e) {
-    console.warn("GitHub 직접 다운로드 실패, 서버 ZIP 폴백 시도:", e);
+    return false;
   }
-
-  const serverUrl = normalizeServerUrl(serverUrlInput && serverUrlInput.value);
-  if (serverUrl) {
-    const fallbackRes = await fetchWithTimeout(
-      `${serverUrl}/api/extension/download`,
-      { cache: "no-store", credentials: "omit", headers: getAuthHeaders() },
-      25000
-    );
-    if (fallbackRes.ok) {
-      const arrayBuffer = await fallbackRes.arrayBuffer();
-      return await extractZipArrayBuffer(arrayBuffer);
-    }
-  }
-
-  throw new Error("GitHub 및 서버에서 최신 확장 프로그램 ZIP을 다운로드하지 못했습니다.");
 }
 
 async function resolveExtensionTargetHandle(rootDirHandle) {
-  try {
-    await rootDirHandle.getFileHandle("manifest.json");
+  if (await isRemoteDownloaderDirHandle(rootDirHandle)) {
     return rootDirHandle;
-  } catch (e) {}
+  }
 
   for (const subName of ["RemoteDownloader-Extension", "extension"]) {
     try {
       const subHandle = await rootDirHandle.getDirectoryHandle(subName);
-      await subHandle.getFileHandle("manifest.json");
-      return subHandle;
+      if (await isRemoteDownloaderDirHandle(subHandle)) {
+        return subHandle;
+      }
     } catch (e) {}
   }
 
   throw new Error(
-    "선택한 폴더에서 manifest.json을 찾을 수 없습니다. 크롬에 로드된 RemoteDownloader-Extension 폴더를 선택해 주세요."
+    "선택한 폴더에서 '원격 다운로더' manifest.json을 찾을 수 없습니다. 크롬에 로드된 RemoteDownloader-Extension 폴더를 선택해 주세요."
   );
+}
+
+async function readManifestVersionFromHandle(dirHandle) {
+  try {
+    const manifestHandle = await dirHandle.getFileHandle("manifest.json");
+    const file = await manifestHandle.getFile();
+    const data = JSON.parse(await file.text());
+    return String(data.version || "").trim();
+  } catch (e) {
+    return "";
+  }
 }
 
 async function writeFilesToDirectoryHandle(rootDirHandle, filesMap) {
@@ -3015,7 +3060,9 @@ async function writeFilesToDirectoryHandle(rootDirHandle, filesMap) {
 }
 
 function finalizeExtensionReload(versionLabel) {
-  showPopupToast(`✅ 확장 프로그램(${versionLabel || "최신"}) 파일 갱신 완료! 재로드합니다...`);
+  const msg = `✅ GitHub 최신 버전(${versionLabel || "최신"}) 파일 덮어쓰기 완료! 확장 프로그램을 재로드합니다...`;
+  setRemoteUpdateStatus(msg, "success");
+  showPopupToast(msg);
   chrome.storage.local.remove(["lastUpdateCheckTime", "cachedReleaseInfo"]).catch(() => {});
   setTimeout(() => {
     try {
@@ -3023,111 +3070,142 @@ function finalizeExtensionReload(versionLabel) {
     } catch (e) {
       window.location.reload();
     }
-  }, 900);
+  }, 1100);
+}
+
+function updateRemoteModalText() {
+  if (!remoteUpdateDesc) return;
+  const currentVersion = (chrome.runtime.getManifest().version || "0.0.0").trim();
+  const targetTag =
+    (latestReleaseData && latestReleaseData.tag_name) || "최신 버전";
+  remoteUpdateDesc.textContent = cachedExtDirHandle
+    ? `서버와 무관하게 GitHub에서 ${targetTag} (현재 v${currentVersion})을 직접 내려받아 '${cachedExtDirHandle.name}' 폴더에 덮어씁니다.`
+    : `서버와 무관하게 GitHub에서 ${targetTag} (현재 v${currentVersion})을 직접 내려받습니다. 현재 PC의 RemoteDownloader-Extension 폴더를 선택해 주세요.`;
 }
 
 async function openRemoteUpdateModal() {
   if (!remoteUpdateModal) return;
-  const savedHandle = await getSavedExtDirHandle();
+  cachedExtDirHandle = await getSavedExtDirHandle();
   if (selectExtFolderUpdateBtn) {
     selectExtFolderUpdateBtn.disabled = false;
-    selectExtFolderUpdateBtn.textContent = savedHandle
-      ? `⚡ 저장된 폴더(${savedHandle.name})로 즉시 업데이트`
-      : "📁 확장 폴더 선택 후 즉시 업데이트";
+    selectExtFolderUpdateBtn.textContent = cachedExtDirHandle
+      ? `⚡ 저장된 폴더(${cachedExtDirHandle.name})로 GitHub 업데이트`
+      : "📁 확장 폴더 선택 후 GitHub 업데이트";
   }
   if (reselectExtFolderBtn) {
-    reselectExtFolderBtn.classList.toggle("hidden", !savedHandle);
+    reselectExtFolderBtn.disabled = false;
+    reselectExtFolderBtn.classList.toggle("hidden", !cachedExtDirHandle);
   }
-  if (remoteUpdateDesc) {
-    const targetTag =
-      (pendingServerUpdateData && pendingServerUpdateData.version) ||
-      (latestReleaseData && latestReleaseData.tag_name) ||
-      "최신 버전";
-    remoteUpdateDesc.textContent = savedHandle
-      ? `원격 서버 환경에서 ${targetTag} 업데이트를 적용하려면 이전에 선택한 '${savedHandle.name}' 폴더 쓰기 권한을 허용해 주세요.`
-      : `원격 서버에 연결되어 있거나 브라우저 확장 폴더가 자동 갱신되지 않았습니다. 내 PC의 확장 폴더를 선택하면 ${targetTag} 파일을 직접 덮어쓰고 재로드합니다.`;
-  }
+  updateRemoteModalText();
+  setRemoteUpdateStatus("");
   remoteUpdateModal.classList.add("show");
 }
 
 async function performClientFolderUpdate(dirHandle, isInteractive = true) {
-  const filesMap = await fetchLatestExtensionFilesMap(pendingServerUpdateData);
+  setRemoteUpdateStatus("1/3 GitHub에서 최신 확장 프로그램 ZIP을 다운로드하는 중...", "info");
+  const { filesMap, zipVersion } = await fetchLatestExtensionFilesMapFromGitHub();
+  const fileCount = Object.keys(filesMap).length;
+
+  setRemoteUpdateStatus(
+    `2/3 선택한 폴더에 ${fileCount}개 파일(v${zipVersion || "최신"})을 덮어쓰는 중...`,
+    "info"
+  );
   const resolvedHandle = await writeFilesToDirectoryHandle(dirHandle, filesMap);
+  cachedExtDirHandle = resolvedHandle;
   await saveExtDirHandle(resolvedHandle);
 
-  const currentVersion = (chrome.runtime.getManifest().version || "0.0.0").trim();
-  const diskVer = await getDiskManifestVersion();
-  const targetVer =
-    (pendingServerUpdateData && pendingServerUpdateData.version) ||
-    (latestReleaseData && latestReleaseData.tag_name) ||
-    "";
-
-  if (
-    diskVer &&
-    (diskVer !== currentVersion || (targetVer && !isNewerVersion(diskVer, targetVer)))
-  ) {
-    if (remoteUpdateModal) remoteUpdateModal.classList.remove("show");
-    finalizeExtensionReload(targetVer || `v${diskVer}`);
-    return true;
+  // 크롬 메모리 캐시(chrome.runtime.getURL)가 아닌 실제 디스크 핸들에서 기록된 manifest.json을 직접 검증
+  const writtenVer = await readManifestVersionFromHandle(resolvedHandle);
+  if (!writtenVer || (zipVersion && writtenVer !== zipVersion)) {
+    if (isInteractive) {
+      throw new Error(
+        `파일 쓰기 검증에 실패했습니다 (기대: v${zipVersion}, 실제: v${writtenVer || "없음"}).`
+      );
+    }
+    return false;
   }
 
-  if (isInteractive) {
-    throw new Error(
-      "선택한 폴더에 파일은 복사되었으나 현재 크롬에 로드된 확장 폴더(manifest.json)가 바뀌지 않았습니다. chrome://extensions 에서 실제 경로를 확인해 주세요."
-    );
-  }
-  return false;
+  const label = `v${writtenVer}`;
+  finalizeExtensionReload(label);
+  return true;
 }
 
 async function handleSelectFolderUpdateClick(forcePicker = false) {
   if (!window.showDirectoryPicker) {
-    showPopupToast("현재 브라우저에서 폴더 직접 쓰기를 지원하지 않습니다. ZIP 다운로드를 이용해 주세요.", true);
+    const msg =
+      "현재 브라우저에서 폴더 직접 쓰기를 지원하지 않습니다. 아래 'GitHub 최신 ZIP 수동 다운로드'를 이용해 주세요.";
+    setRemoteUpdateStatus(msg, "error");
+    showPopupToast(msg, true);
     return;
   }
 
+  // 중요: Chrome User Activation(클릭 제스처)을 유지하기 위해 첫 번째 await 이전에 권한/폴더 피커를 즉시 호출
+  let dirHandle = null;
+  let pickerPromise = null;
+  const useSaved = !forcePicker && Boolean(cachedExtDirHandle);
+
+  try {
+    if (useSaved) {
+      pickerPromise = cachedExtDirHandle.requestPermission({ mode: "readwrite" });
+    } else {
+      pickerPromise = window.showDirectoryPicker({
+        id: "rd_ext_dir",
+        mode: "readwrite",
+      });
+    }
+  } catch (syncErr) {
+    const msg = `폴더 선택 창을 열지 못했습니다: ${syncErr && syncErr.message ? syncErr.message : syncErr}`;
+    setRemoteUpdateStatus(msg, "error");
+    showPopupToast(msg, true);
+    return;
+  }
+
+  isClientFolderUpdating = true;
   const originalText = selectExtFolderUpdateBtn ? selectExtFolderUpdateBtn.textContent : "";
   if (selectExtFolderUpdateBtn) {
     selectExtFolderUpdateBtn.disabled = true;
-    selectExtFolderUpdateBtn.textContent = "⏳ 최신 파일 다운로드 및 덮어쓰기 중...";
+    selectExtFolderUpdateBtn.textContent = "⏳ GitHub에서 다운로드 및 덮어쓰기 중...";
   }
   if (reselectExtFolderBtn) {
     reselectExtFolderBtn.disabled = true;
   }
 
   try {
-    let dirHandle = null;
-    if (!forcePicker) {
-      const saved = await getSavedExtDirHandle();
-      if (saved) {
-        const perm = await saved.requestPermission({ mode: "readwrite" });
-        if (perm === "granted") {
-          dirHandle = saved;
-        }
+    if (useSaved) {
+      const perm = await pickerPromise;
+      if (perm !== "granted") {
+        throw new Error(
+          "폴더 쓰기 권한이 허용되지 않았습니다. 권한을 허용하거나 '🔄 다른 확장 폴더 다시 선택'을 눌러 주세요."
+        );
       }
-    }
-
-    if (!dirHandle) {
-      dirHandle = await window.showDirectoryPicker({
-        id: "rd_ext_dir",
-        mode: "readwrite",
-      });
+      dirHandle = cachedExtDirHandle;
+    } else {
+      dirHandle = await pickerPromise;
     }
 
     await performClientFolderUpdate(dirHandle, true);
   } catch (err) {
+    isClientFolderUpdating = false;
     if (err && err.name === "AbortError") {
+      setRemoteUpdateStatus("폴더 선택이 취소되었습니다.", "info");
       showPopupToast("폴더 선택이 취소되었습니다.");
     } else {
-      console.error("클라이언트 폴더 직접 업데이트 오류:", err);
+      console.error("GitHub 직접 폴더 업데이트 오류:", err);
       const errMsg = err && err.message ? err.message : "폴더 업데이트 실패";
       if (errMsg.includes("manifest.json")) {
+        cachedExtDirHandle = null;
         await clearSavedExtDirHandle();
+        if (reselectExtFolderBtn) reselectExtFolderBtn.classList.add("hidden");
       }
+      setRemoteUpdateStatus(`❌ ${errMsg}`, "error");
       showPopupToast(errMsg, true);
     }
     if (selectExtFolderUpdateBtn) {
       selectExtFolderUpdateBtn.disabled = false;
-      selectExtFolderUpdateBtn.textContent = originalText || "📁 확장 폴더 선택 후 즉시 업데이트";
+      selectExtFolderUpdateBtn.textContent =
+        cachedExtDirHandle
+          ? `⚡ 저장된 폴더(${cachedExtDirHandle.name})로 GitHub 업데이트`
+          : originalText || "📁 확장 폴더 선택 후 GitHub 업데이트";
     }
     if (reselectExtFolderBtn) {
       reselectExtFolderBtn.disabled = false;
@@ -3136,77 +3214,23 @@ async function handleSelectFolderUpdateClick(forcePicker = false) {
 }
 
 /**
- * 로컬 파이썬 서버(/api/extension/update) 및 클라이언트 폴더 직접 갱신을 통한 원클릭 업데이트 실행
+ * 서버와 무관하게 GitHub 최신 릴리즈 ZIP을 직접 다운로드하여 현재 PC의 확장 폴더를 셀프 업데이트
  */
 async function applyExtensionUpdate() {
-  const serverUrl = normalizeServerUrl(serverUrlInput.value);
   if (!applyUpdateBtn) return;
 
   const originalHtml = applyUpdateBtn.innerHTML;
   applyUpdateBtn.disabled = true;
-  applyUpdateBtn.innerHTML = "<span>⏳ 업데이트 중...</span>";
+  applyUpdateBtn.innerHTML = "<span>⏳ GitHub 업데이트 중...</span>";
 
   try {
-    const currentVersion = (chrome.runtime.getManifest().version || "0.0.0").trim();
-    const payload = { extension_id: chrome.runtime.id };
-    if (latestReleaseData && latestReleaseData.tag_name) {
-      payload.tag_name = latestReleaseData.tag_name;
-    }
-
-    let serverData = null;
-    const isLocal = isLocalServerUrl(serverUrl);
-    const hasPassword = Boolean(passwordInput && passwordInput.value.trim());
-
-    // 로컬 PC 서버에 연결된 경우에만 서버 API를 통해 디스크 직접 갱신 시도
-    if (isLocal && serverUrl && isServerConnected && hasPassword) {
-      try {
-        showPopupToast("로컬 서버를 통해 최신 확장 프로그램을 갱신 중입니다...");
-        const res = await fetchWithTimeout(
-          `${serverUrl}/api/extension/update`,
-          {
-            method: "POST",
-            credentials: "omit",
-            headers: getAuthHeaders(),
-            body: JSON.stringify(payload),
-          },
-          25000
-        );
-        const parsed = await res.json().catch(() => null);
-        if (res.ok && parsed && parsed.status === "ok") {
-          serverData = parsed;
-        }
-      } catch (err) {
-        console.warn("로컬 서버 확장 업데이트 API 호출 건너뜀(클라이언트 직접 갱신 시도):", err);
-      }
-    } else {
-      showPopupToast("GitHub에서 최신 확장 프로그램 직접 업데이트를 준비 중입니다...");
-    }
-
-    pendingServerUpdateData = serverData;
-    const targetVer =
-      (serverData && serverData.version) ||
-      (latestReleaseData && latestReleaseData.tag_name) ||
-      "";
-
-    // 1. 로컬 서버가 내 PC의 현재 확장 폴더를 실제로 덮어썼는지 디스크 manifest.json으로 직접 검증
-    if (isLocal && (!serverData || serverData.is_local_client !== false)) {
-      const diskVer = await getDiskManifestVersion();
-      if (
-        diskVer &&
-        diskVer !== currentVersion &&
-        (!targetVer || !isNewerVersion(diskVer, targetVer))
-      ) {
-        finalizeExtensionReload(targetVer || `v${diskVer}`);
-        return;
-      }
-    }
-
-    // 2. 원격 PC이거나 경로 불일치로 로컬 디스크가 갱신되지 않은 경우: 저장된 폴더 핸들로 무인 갱신 시도
+    // 1. 이미 저장된 확장 폴더 핸들에 쓰기 권한이 유지되어 있으면 즉시 무인 GitHub 업데이트 실행
     try {
       const savedHandle = await getSavedExtDirHandle();
       if (savedHandle) {
         const perm = await savedHandle.queryPermission({ mode: "readwrite" });
         if (perm === "granted") {
+          showPopupToast("GitHub에서 최신 확장 프로그램을 다운로드 및 적용 중입니다...");
           const updated = await performClientFolderUpdate(savedHandle, false);
           if (updated) {
             return;
@@ -3214,36 +3238,29 @@ async function applyExtensionUpdate() {
         }
       }
     } catch (e) {
-      console.warn("저장된 폴더 핸들 자동 업데이트 실패:", e);
+      console.warn("저장된 폴더 핸들 자동 GitHub 업데이트 실패, 수동 권한 모달로 전환:", e);
     }
 
-    // 3. 사용자 폴더 선택/권한 허용 UI 필요 (툴바 팝업에서는 창이 닫히므로 독립 창으로 전환)
+    // 2. 폴더 선택/권한 허용이 필요한 경우: 툴바 팝업은 포커스를 잃으면 닫히므로 전용 브라우저 탭으로 전환
     const params = new URLSearchParams(window.location.search);
     const isStandaloneUpdate = params.get("standaloneUpdate") === "1";
 
     if (!isStandaloneUpdate) {
       try {
-        if (pendingServerUpdateData) {
-          await chrome.storage.local.set({
-            pendingRemoteExtUpdate: { savedAt: Date.now(), data: pendingServerUpdateData },
-          });
-        }
-        await chrome.windows.create({
+        await chrome.tabs.create({
           url: chrome.runtime.getURL("popup.html?standaloneUpdate=1"),
-          type: "popup",
-          width: 420,
-          height: 560,
+          active: true,
         });
         window.close();
         return;
-      } catch (winErr) {
-        console.warn("독립 업데이트 창 열기 실패, 현재 팝업에서 모달 표시:", winErr);
+      } catch (tabErr) {
+        console.warn("전용 업데이트 탭 열기 실패, 현재 화면에서 모달 표시:", tabErr);
       }
     }
 
     await openRemoteUpdateModal();
   } catch (err) {
-    console.error("확장 업데이트 처리 오류:", err);
+    console.error("GitHub 확장 업데이트 처리 오류:", err);
     showPopupToast(`업데이트 오류: ${err && err.message ? err.message : "알 수 없는 오류"}`, true);
   } finally {
     applyUpdateBtn.disabled = false;

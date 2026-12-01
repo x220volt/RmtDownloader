@@ -4,6 +4,16 @@
 
 ---
 
+## [v0.1.77] - 2026-12-01
+- **🐛 버그 수정 및 개선**:
+  - **크롬 확장 프로그램 서버 무관 GitHub 직접 셀프 업데이트 전면 개편 (`extension/popup.js`, `extension/popup.html`, `extension/popup.css`)**:
+    - 서버 `/api/extension/update` 의존성을 완전히 제거하고, 모든 PC(로컬·원격·오프라인 서버)에서 브라우저가 직접 GitHub 최신 릴리즈 ZIP을 다운로드·압축 해제하여 해당 PC의 확장 폴더에 덮어쓰도록 개편.
+    - 클릭 제스처(User Activation) 만료로 폴더 선택 창이 열리지 않던 문제를 해결하기 위해 저장된 폴더 핸들을 사전 로드하고 클릭 직후 첫 `await` 이전에 `requestPermission()` / `showDirectoryPicker()`를 동기 호출하도록 수정.
+    - 크롬 메모리 캐시(`chrome.runtime.getURL("manifest.json")`) 대신 실제 디스크 핸들에서 기록된 `manifest.json` 버전을 직접 검증한 뒤 `chrome.runtime.reload()`를 실행하도록 수정.
+    - 전용 업데이트 브라우저 탭(`chrome.tabs.create`) 및 모달 내 실시간 단계별 진행·오류 상태 표시 UI 추가.
+
+---
+
 ## [v0.1.76] - 2026-12-01
 - **🐛 버그 수정**:
   - **Google Drive 구형 공유 링크 `resourcekey` 파라미터 유지 지원 (`downloader/resolvers/gdrive.py`)**:
