@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.1.80] - 2026-12-03
+- **🐛 버그 수정**:
+  - **원본 페이지 캡처(`PageCapture`)가 바이너리 직링크를 크롬으로 열어 4회 중복 다운로드하던 문제 수정 (`downloader/manager.py`, `downloader/browser_solver.py`)**:
+    - `capture_target_url` 우선순위에 `job.source_url`과 `resolved["headers"]["Referer"]`를 추가해 Kone.gg 게시글이나 GitHub 릴리즈 태그 페이지를 정상 캡처하도록 수정(`capture_title`에 `job.source_title` 반영).
+    - `is_direct_download_url()`을 추가해 `/releases/download/` 및 `.nsp`, `.zip`, `.7z`, `.xci` 등 직접 파일 다운로드 URL은 브라우저 실행 전 즉시 페이지 캡처를 생략하도록 차단.
+    - 캡처·HTML 조회용 브라우저 세션에 CDP `Browser.setDownloadBehavior(behavior="deny")`와 `page.get(..., retry=0)`을 적용해 크롬 기본 다운로드 폴더로의 중복 다운로드 및 4회 자동 재시도를 원천 방지.
+
+---
+
 ## [v0.1.79] - 2026-12-01
 - **🐛 버그 수정 및 개선**:
   - **크롬 확장 프로그램 원클릭 셀프 업데이트 멈춤 현상 수정 (`extension/popup.js`)**:

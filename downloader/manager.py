@@ -1298,15 +1298,24 @@ class DownloadManager:
         )
         if should_capture and not job.options.get("_page_captured"):
             job.options["_page_captured"] = True
+            resolved_dl_url = str(resolved.get("url") or "").strip()
+            resolved_referer = str(
+                (resolved.get("headers") or {}).get("Referer")
+                or (resolved.get("headers") or {}).get("referer")
+                or ""
+            ).strip()
             capture_target_url = str(
                 resolved.get("source_page_url")
+                or job.source_url
                 or (job.options or {}).get("referer")
+                or resolved_referer
                 or job.original_url
                 or ""
             ).strip()
             capture_title = fix_mojibake(
                 str(
                     resolved.get("article_title")
+                    or job.source_title
                     or resolved.get("subfolder")
                     or target_subfolder
                     or os.path.splitext(
@@ -1315,14 +1324,33 @@ class DownloadManager:
                 ).strip()
             )
             if capture_target_url.lower().startswith(("http://", "https://")):
-                from .browser_solver import capture_full_page_screenshot
+                from .browser_solver import (
+                    capture_full_page_screenshot,
+                    is_direct_download_url,
+                )
 
-                threading.Thread(
-                    target=capture_full_page_screenshot,
-                    args=(capture_target_url, job.download_dir, capture_title),
-                    name=f"PageCapture-{job.id[:8]}",
-                    daemon=True,
-                ).start()
+                explicit_page_urls = {
+                    str(resolved.get("source_page_url") or "").strip(),
+                    str(job.source_url or "").strip(),
+                }
+                is_raw_download_target = (
+                    bool(resolved_dl_url)
+                    and capture_target_url == resolved_dl_url
+                    and capture_target_url not in explicit_page_urls
+                ) or is_direct_download_url(capture_target_url)
+
+                if is_raw_download_target:
+                    logger.info(
+                        "직접 파일 다운로드 URL(%s)은 원본 페이지 캡처를 생략합니다.",
+                        capture_target_url,
+                    )
+                else:
+                    threading.Thread(
+                        target=capture_full_page_screenshot,
+                        args=(capture_target_url, job.download_dir, capture_title),
+                        name=f"PageCapture-{job.id[:8]}",
+                        daemon=True,
+                    ).start()
 
         should_save_url_link = (
             bool(job.options.get("save_url_link"))
@@ -1331,10 +1359,16 @@ class DownloadManager:
         )
         if should_save_url_link and not job.options.get("_url_link_saved"):
             job.options["_url_link_saved"] = True
+            resolved_referer = str(
+                (resolved.get("headers") or {}).get("Referer")
+                or (resolved.get("headers") or {}).get("referer")
+                or ""
+            ).strip()
             src_page = str(
                 resolved.get("source_page_url")
                 or job.source_url
                 or (job.options or {}).get("referer")
+                or resolved_referer
                 or ""
             ).strip()
             dl_link = str(job.original_url or resolved.get("url") or "").strip()

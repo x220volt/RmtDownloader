@@ -13,8 +13,112 @@ import tempfile
 import time
 from contextlib import contextmanager
 from typing import Any, Generator, Optional
+from urllib.parse import unquote, urlparse
 
 logger = logging.getLogger(__name__)
+
+_DIRECT_DOWNLOAD_EXTENSIONS = frozenset(
+    {
+        ".nsp",
+        ".xci",
+        ".nsz",
+        ".xcz",
+        ".zip",
+        ".rar",
+        ".7z",
+        ".tar",
+        ".gz",
+        ".tgz",
+        ".bz2",
+        ".xz",
+        ".iso",
+        ".bin",
+        ".img",
+        ".exe",
+        ".msi",
+        ".apk",
+        ".xapk",
+        ".ipa",
+        ".dmg",
+        ".pkg",
+        ".deb",
+        ".rpm",
+        ".cia",
+        ".3ds",
+        ".nds",
+        ".gba",
+        ".gbc",
+        ".gb",
+        ".sfc",
+        ".smc",
+        ".nes",
+        ".n64",
+        ".z64",
+        ".v64",
+        ".chd",
+        ".rvz",
+        ".wbfs",
+        ".cso",
+        ".pbp",
+        ".vpk",
+        ".nro",
+        ".xdelta",
+        ".ips",
+        ".bps",
+        ".ups",
+        ".ppf",
+        ".mp4",
+        ".mkv",
+        ".avi",
+        ".mov",
+        ".mp3",
+        ".flac",
+        ".wav",
+        ".ogg",
+        ".pdf",
+        ".torrent",
+        ".dat",
+        ".nup",
+        ".wotvpack",
+        ".elf",
+        ".dll",
+        ".so",
+        ".part",
+        ".001",
+        ".r00",
+        ".z01",
+    }
+)
+
+
+def is_direct_download_url(url: str) -> bool:
+    """웹페이지가 아닌 직접 파일 다운로드 URL인지 판별합니다."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url.strip())
+        if parsed.scheme not in ("http", "https"):
+            return False
+        path = unquote(parsed.path or "").lower()
+        if "/releases/download/" in path:
+            return True
+        leaf = path.rsplit("/", 1)[-1]
+        if not leaf or "." not in leaf:
+            return False
+        _, ext = os.path.splitext(leaf)
+        return ext in _DIRECT_DOWNLOAD_EXTENSIONS
+    except Exception:
+        return False
+
+
+def _deny_browser_downloads(page: Any) -> None:
+    """캡처/HTML 조회용 브라우저 세션에서 파일 자동 다운로드를 원천 차단합니다."""
+    for cmd in ("Browser.setDownloadBehavior", "Page.setDownloadBehavior"):
+        try:
+            page.run_cdp(cmd, behavior="deny")
+            return
+        except Exception:
+            continue
 
 
 def find_browser_path() -> Optional[str]:
@@ -98,6 +202,10 @@ def capture_full_page_screenshot(
     if not url or not url.lower().startswith(("http://", "https://")):
         return None
 
+    if is_direct_download_url(url):
+        logger.info("직접 파일 다운로드 URL이므로 페이지 캡처를 생략합니다: %s", url)
+        return None
+
     from .engine import fix_mojibake
 
     clean_hint = fix_mojibake(title_hint or "")
@@ -119,7 +227,25 @@ def capture_full_page_screenshot(
         with stealth_browser_session(
             prefix="page_capture_", window_size="1280,1080"
         ) as page:
-            page.get(url)
+            # 브라우저 기본 다운로드 폴더(Downloads)로 파일이 중복 다운로드되지 않도록 차단
+            _deny_browser_downloads(page)
+
+            # retry=0: 다운로드 응답 등으로 네비게이션이 중단되었을 때 DrissionPage의 4회 자동 재시도 방지
+            nav_ok = page.get(url, retry=0)
+            if nav_ok is False:
+                logger.info("페이지 탐색이 중단되어 캡처를 생략합니다: %s", url)
+                return None
+
+            current_url = getattr(page, "url", "")
+            if isinstance(current_url, str) and current_url.startswith(
+                ("about:blank", "chrome-error://")
+            ):
+                logger.info(
+                    "빈 페이지/오류 페이지(%s)이므로 캡처를 생략합니다: %s",
+                    current_url,
+                    url,
+                )
+                return None
 
             # Cloudflare Turnstile / 로딩 대기 (최대 10초)
             for _ in range(10):
@@ -136,7 +262,7 @@ def capture_full_page_screenshot(
                 if frame_el:
                     frame_src = frame_el.attr("src")
                     if frame_src:
-                        page.get(frame_src)
+                        page.get(frame_src, retry=0)
                         time.sleep(1.5)
             except Exception:
                 pass
@@ -197,7 +323,8 @@ class StealthBrowserSolver:
         with stealth_browser_session(
             prefix="webpage_solver_", window_size="1280,900"
         ) as page:
-            page.get(url)
+            _deny_browser_downloads(page)
+            page.get(url, retry=0)
             for _ in range(12):
                 title = (page.title or "").lower()
                 if "just a moment" not in title and "잠시만" not in title:

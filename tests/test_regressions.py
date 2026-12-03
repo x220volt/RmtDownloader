@@ -3447,6 +3447,149 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             self.assertEqual(resolved["filename"], expected)
             self.assertEqual(resolved["filename"], unicodedata.normalize("NFC", resolved["filename"]))
 
+    def test_page_capture_skips_direct_download_and_uses_source_url(self):
+        import tempfile
+        from contextlib import contextmanager
+
+        from downloader.browser_solver import (
+            capture_full_page_screenshot,
+            is_direct_download_url,
+        )
+        from downloader.manager import DownloadJob, DownloadManager
+
+        direct_gh_asset = (
+            "https://github.com/PlayerHJ/release-channel/releases/download/v1.8.0/app.nsp"
+        )
+        gh_tag_page = "https://github.com/PlayerHJ/release-channel/releases/tag/v1.8.0"
+        kone_post = "https://kone.gg/s/retrogame/aa5FUI28jANZ5WDzaXoQib"
+
+        self.assertTrue(is_direct_download_url(direct_gh_asset))
+        self.assertTrue(is_direct_download_url("https://example.com/files/game.zip"))
+        self.assertFalse(is_direct_download_url(gh_tag_page))
+        self.assertFalse(is_direct_download_url(kone_post))
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # 1. 직접 파일 다운로드 URL은 브라우저를 띄우지 않고 즉시 캡처 생략
+            with patch("downloader.browser_solver.stealth_browser_session") as mock_ctx:
+                res = capture_full_page_screenshot(
+                    direct_gh_asset, tmp_dir, title_hint="release-channel v1.8.0"
+                )
+                self.assertIsNone(res)
+                mock_ctx.assert_not_called()
+
+            # 2. 정상 웹페이지 캡처 시 다운로드 차단 CDP 및 retry=0 적용 검증
+            fake_page = MagicMock()
+            fake_page.title = "Release v1.8.0"
+            fake_page.url = gh_tag_page
+            fake_page.ele.return_value = None
+
+            def fake_shot(path=None, name=None, full_page=False):
+                out_f = Path(str(path or "")) / str(name or "")
+                out_f.write_bytes(b"\x89PNG\r\n\x1a\nmock")
+                return str(out_f)
+
+            fake_page.get_screenshot.side_effect = fake_shot
+
+            @contextmanager
+            def fake_browser_ctx(*args, **kwargs):
+                yield fake_page
+
+            with (
+                patch(
+                    "downloader.browser_solver.stealth_browser_session",
+                    side_effect=fake_browser_ctx,
+                ),
+                patch("downloader.browser_solver.time.sleep"),
+            ):
+                saved = capture_full_page_screenshot(
+                    gh_tag_page, tmp_dir, title_hint="release-channel v1.8.0"
+                )
+                self.assertIsNotNone(saved)
+                fake_page.run_cdp.assert_any_call(
+                    "Browser.setDownloadBehavior", behavior="deny"
+                )
+                fake_page.get.assert_called_once_with(gh_tag_page, retry=0)
+
+            # 3. DownloadManager._apply_subfolder_and_capture 대상 URL 우선순위 검증
+            dm = DownloadManager(
+                settings_getter=lambda: dict(
+                    config.DEFAULT_SETTINGS,
+                    download_dir=tmp_dir,
+                    capture_source_page=True,
+                ),
+                jobs_file=Path(tmp_dir) / "jobs.json",
+            )
+            try:
+                captured_calls: list[tuple[str, str, str]] = []
+
+                def fake_thread(target=None, args=(), **kwargs):
+                    captured_calls.append(args)
+                    m = MagicMock()
+                    return m
+
+                with patch("downloader.manager.threading.Thread", side_effect=fake_thread):
+                    # Case A: Kone 게시글(source_url)에서 유입된 GitHub 직링크 -> Kone 게시글 캡처
+                    job_kone = DownloadJob(
+                        direct_gh_asset,
+                        tmp_dir,
+                        options={"capture_page": True, "source_url": kone_post},
+                    )
+                    job_kone.source_url = kone_post
+                    job_kone.source_title = "TeraBox NV 1.8.0"
+                    dm._apply_subfolder_and_capture(
+                        job_kone,
+                        {
+                            "url": direct_gh_asset,
+                            "filename": "app.nsp",
+                            "headers": {"Referer": gh_tag_page},
+                            "source_service": "GitHub",
+                        },
+                        dict(config.DEFAULT_SETTINGS, capture_source_page=True),
+                    )
+                    self.assertEqual(len(captured_calls), 1)
+                    self.assertEqual(captured_calls[0][0], kone_post)
+
+                    # Case B: source_url 없이 GitHub 직링크 직접 추가 -> Referer(릴리즈 태그 페이지) 캡처
+                    captured_calls.clear()
+                    job_direct_gh = DownloadJob(
+                        direct_gh_asset,
+                        tmp_dir,
+                        options={"capture_page": True},
+                    )
+                    dm._apply_subfolder_and_capture(
+                        job_direct_gh,
+                        {
+                            "url": direct_gh_asset,
+                            "filename": "app.nsp",
+                            "headers": {"Referer": gh_tag_page},
+                            "source_service": "GitHub",
+                        },
+                        dict(config.DEFAULT_SETTINGS, capture_source_page=True),
+                    )
+                    self.assertEqual(len(captured_calls), 1)
+                    self.assertEqual(captured_calls[0][0], gh_tag_page)
+
+                    # Case C: source_url도 Referer도 없는 순수 바이너리 직링크 -> 캡처 스레드 생성 안 함
+                    captured_calls.clear()
+                    job_raw = DownloadJob(
+                        "https://example.com/files/game.nsp",
+                        tmp_dir,
+                        options={"capture_page": True},
+                    )
+                    dm._apply_subfolder_and_capture(
+                        job_raw,
+                        {
+                            "url": "https://example.com/files/game.nsp",
+                            "filename": "game.nsp",
+                            "headers": {},
+                            "source_service": "Direct Link",
+                        },
+                        dict(config.DEFAULT_SETTINGS, capture_source_page=True),
+                    )
+                    self.assertEqual(len(captured_calls), 0)
+            finally:
+                dm.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
