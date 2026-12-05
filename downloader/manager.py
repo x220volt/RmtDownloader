@@ -10,6 +10,7 @@ import threading
 import time
 import socket
 import sys
+import urllib.parse
 import uuid
 import requests
 from datetime import datetime
@@ -1525,6 +1526,23 @@ class DownloadManager:
                 if self.jobs.get(job_id) is not job or job.status != "downloading":
                     break
                 extra_opts = dict(job.options)
+                # 부모 작업에 종속된 전송 전용 키가 다른 호스트 후속 작업으로 누수되지 않도록 정리
+                for transient_key in (
+                    "gdrive_temp_copy_id",
+                    "method",
+                    "post_data",
+                    "_pre_resolved",
+                ):
+                    extra_opts.pop(transient_key, None)
+                parent_host = (
+                    urllib.parse.urlparse(job.resolved_url or job.original_url).hostname
+                    or ""
+                ).lower()
+                child_host = (urllib.parse.urlparse(extra_url).hostname or "").lower()
+                if parent_host and child_host and parent_host != child_host:
+                    extra_opts.pop("cookies", None)
+                    extra_opts.pop("cookie", None)
+                    extra_opts.pop("headers", None)
                 extra_opts.update(extra.get("options", {}))
                 extra_opts["subfolder_applied"] = True
                 extra_opts["group_id"] = group_id

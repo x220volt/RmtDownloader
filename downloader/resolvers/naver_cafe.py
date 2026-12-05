@@ -327,10 +327,15 @@ class NaverCafeResolver(BaseResolver):
                     try:
                         from .webpage import WebPageResolver
 
+                        wp_opts = {
+                            k: v
+                            for k, v in (options or {}).items()
+                            if k not in ("cookies", "cookie", "headers")
+                        }
                         wp_res = WebPageResolver().resolve_from_html(
                             f"<h1>{subject}</h1><article>{content_html}</article>",
                             url,
-                            options=options,
+                            options=wp_opts,
                         )
                         wp_res["article_title"] = subject
                         wp_res["subfolder"] = clean_subfolder
@@ -348,6 +353,69 @@ class NaverCafeResolver(BaseResolver):
                 f"네이버 카페 게시글에서 {len(file_items)}개의 첨부파일을 발견했습니다."
             )
 
+            # 첨부파일이 있더라도 본문(contentHtml)에 외부 클라우드/다운로드 링크(예: Google Drive)가
+            # 함께 포함된 경우 누락하지 않고 extra_jobs로 큐에 등록합니다.
+            extra_jobs = []
+            content_html = article.get("contentHtml") or ""
+            if content_html:
+                try:
+                    from .webpage import WebPageResolver
+                    from ..url_helper import canonical_url_key
+
+                    wp_opts = {
+                        k: v
+                        for k, v in (options or {}).items()
+                        if k not in ("cookies", "cookie", "headers")
+                    }
+                    _wp_title, body_candidates = WebPageResolver().extract_candidates_from_html(
+                        f"<h1>{subject}</h1><article>{content_html}</article>",
+                        url,
+                        options=wp_opts,
+                    )
+                    seen_keys = {
+                        canonical_url_key(url) or url,
+                    }
+                    for fi in file_items:
+                        fu = str(fi.get("url") or "").strip()
+                        if fu:
+                            seen_keys.add(canonical_url_key(fu) or fu)
+                            seen_keys.add(fu)
+
+                    for cand in body_candidates:
+                        cand_url = str(cand.get("url") or "").strip()
+                        if not cand_url:
+                            continue
+                        cand_host = (urlparse(cand_url).hostname or "").lower()
+                        if cand_host == "downapi.cafe.naver.com":
+                            continue
+                        cand_key = canonical_url_key(cand_url) or cand_url
+                        if cand_key in seen_keys or cand_url in seen_keys:
+                            continue
+                        seen_keys.add(cand_key)
+                        seen_keys.add(cand_url)
+                        cand_opts = dict(cand.get("options") or {})
+                        cand_opts["source_page_url"] = url
+                        cand_opts["source_url"] = url
+                        cand_opts["source_title"] = subject
+                        cand_opts["article_title"] = subject
+                        cand_opts["subfolder"] = clean_subfolder
+                        extra_jobs.append(
+                            {
+                                "url": cand_url,
+                                "filename": cand.get("name", ""),
+                                "options": cand_opts,
+                            }
+                        )
+                    if extra_jobs:
+                        logger.info(
+                            f"네이버 카페 게시글 본문에서 추가 외부 다운로드 링크 {len(extra_jobs)}개 감지: "
+                            f"{[ej['url'] for ej in extra_jobs]}"
+                        )
+                except Exception as body_err:
+                    logger.debug(
+                        f"[Naver Cafe] 첨부파일 외 본문 추가 링크 탐색 중 예외 (무시): {body_err}"
+                    )
+
             first_file = file_items[0]
 
             headers = {
@@ -360,7 +428,7 @@ class NaverCafeResolver(BaseResolver):
                 headers["Cookie"] = cookie_val
 
             # 단일 또는 다중 파일 결과 반환
-            return {
+            res_dict = {
                 "url": first_file["url"],
                 "filename": first_file["name"],
                 "headers": headers,
@@ -372,3 +440,6 @@ class NaverCafeResolver(BaseResolver):
                 "article_title": subject,
                 "subfolder": clean_subfolder,
             }
+            if extra_jobs:
+                res_dict["extra_jobs"] = extra_jobs
+            return res_dict

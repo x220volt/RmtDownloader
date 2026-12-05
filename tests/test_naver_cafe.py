@@ -147,6 +147,89 @@ class TestNaverCafeResolver(unittest.TestCase):
         self.assertEqual(res["cookies"], "NID_AUT=mock_cookie")
         self.assertEqual(res["headers"]["Cookie"], "NID_AUT=mock_cookie")
 
+    @patch("requests.Session")
+    def test_resolve_includes_body_external_links_alongside_attachments(self, mock_session_cls):
+        """네이버 카페 게시글에 첨부파일과 본문 외부 링크(Google Drive 등)가 공존할 때 둘 다 추출되고 쿠키가 누수되지 않아야 합니다."""
+        import tempfile
+        from pathlib import Path
+        import config
+        from downloader.manager import DownloadJob, DownloadManager
+
+        mock_session = MagicMock()
+        mock_session_cls.return_value.__enter__.return_value = mock_session
+
+        attach_url = "https://downapi.cafe.naver.com/v1.0/cafes/article/file/c8e7ee29/download"
+        gdrive_url = "https://drive.google.com/file/d/1rYRowmDop5LHXunBcDfAe_terc0DyQwn/view?usp=drivesdk"
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "result": {
+                "article": {
+                    "subject": "[PSP] 엑스맨 레전드 II: 아포칼립스의 부활 V12 세이브 복구",
+                    "contentHtml": (
+                        f'<p>본문 링크</p>'
+                        f'<a href="{gdrive_url}">Google Drive</a>'
+                        f'<a href="{attach_url}">첨부파일</a>'
+                    ),
+                },
+                "attaches": [
+                    {
+                        "type": "F",
+                        "fullName": "XMen2_PSP_V12_StateRecovery_R2.zip",
+                        "name": "XMen2_PSP_V12_StateRecovery_R2.zip",
+                        "url": attach_url,
+                        "size": 403196,
+                    }
+                ],
+            }
+        }
+        mock_session.get.return_value = mock_resp
+
+        res = self.resolver.resolve(
+            "https://cafe.naver.com/ca-fe/cafes/12345/articles/14613",
+            options={"cookies": "NID_AUT=naver_secret"},
+        )
+        self.assertEqual(res["url"], attach_url)
+        self.assertEqual(res["filename"], "XMen2_PSP_V12_StateRecovery_R2.zip")
+        extra_jobs = res.get("extra_jobs") or []
+        self.assertEqual(len(extra_jobs), 1)
+        self.assertEqual(extra_jobs[0]["url"], gdrive_url)
+
+        # DownloadManager._enqueue_extra_items가 Naver Cafe 쿠키를 Google Drive 후속 작업으로 누수하지 않는지 검증
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.object(DownloadManager, "_start_workers"):
+                dm = DownloadManager(
+                    settings_getter=lambda: dict(
+                        config.DEFAULT_SETTINGS,
+                        download_dir=tmp_dir,
+                        max_concurrent_downloads=1,
+                    ),
+                    jobs_file=Path(tmp_dir) / "jobs.json",
+                )
+            try:
+                parent_job = DownloadJob(
+                    url="https://cafe.naver.com/ca-fe/cafes/12345/articles/14613",
+                    download_dir=tmp_dir,
+                    options={
+                        "cookies": "NID_AUT=naver_secret",
+                        "headers": {"Cookie": "NID_AUT=naver_secret"},
+                        "group_id": "grp_cafe_14613",
+                    },
+                )
+                parent_job.status = "downloading"
+                parent_job.resolved_url = attach_url
+                dm.jobs[parent_job.id] = parent_job
+                dm._enqueue_extra_items(parent_job.id, parent_job, res)
+
+                self.assertEqual(len(dm.jobs), 2)
+                child = next(j for j in dm.jobs.values() if j.id != parent_job.id)
+                self.assertEqual(child.original_url, gdrive_url)
+                self.assertEqual(child.options.get("group_id"), "grp_cafe_14613")
+                self.assertNotIn("cookies", child.options)
+                self.assertNotIn("headers", child.options)
+            finally:
+                dm.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

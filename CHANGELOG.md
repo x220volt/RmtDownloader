@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.1.84] - 2026-12-05
+- **🐛 버그 수정**:
+  - **네이버 카페 게시글에 직접 첨부파일과 본문 외부 링크(Google Drive 등)가 함께 있을 때 본문 링크가 누락되던 문제 수정 (`downloader/resolvers/naver_cafe.py`, `downloader/manager.py`)**:
+    - 직접 첨부파일이 존재하더라도 게시글 본문(`contentHtml`)을 함께 스캔해 중복을 제외한 외부 클라우드/다운로드 링크를 `extra_jobs`로 같은 그룹·폴더에 자동 등록하도록 개선.
+    - 본문 외부 링크 탐색 및 `_enqueue_extra_items()` 단계에서 부모 작업(네이버 카페 등)의 `cookies`/`headers`/`gdrive_temp_copy_id`가 다른 호스트의 후속 작업으로 누수되지 않도록 차단.
+
+---
+
 ## [v0.1.83] - 2026-12-05
 - **✨ 신규 기능 및 개선**:
   - **Google Drive 공식 API v3 (OAuth 2.0) 연동 및 할당량 초과 시 자동 사본 다운로드 (`downloader/gdrive_api.py`, `downloader/resolvers/gdrive.py`, `downloader/manager.py`, `app.py`, `templates/index.html`, `static/js/app.js`)**:
