@@ -2829,3 +2829,169 @@ body {
 .app-update-banner.hidden {
   display: none !important;
 }
+
+/* ============================================================
+   다중 파일 다운로드 그룹 카드 (한 번의 다운로드 내 여러 파일 묶음)
+   ============================================================ */
+.job-group-card {
+  border-color: rgba(99, 102, 241, 0.25);
+}
+
+.job-group-count-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.16);
+  color: #c7d2fe;
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.job-group-count-badge:hover {
+  background: rgba(99, 102, 241, 0.28);
+  border-color: rgba(129, 140, 248, 0.6);
+}
+
+.job-group-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btn-group-toggle {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.btn-group-toggle:hover,
+.btn-group-toggle.expanded {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(99, 102, 241, 0.45);
+  color: #e0e7ff;
+}
+
+.job-group-children {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
+.job-group-children.show {
+  display: flex;
+}
+
+.job-group-child {
+  background: rgba(15, 23, 42, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.job-group-child-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.job-group-child-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.job-group-child-name {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-group-child-extlink {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
+.job-group-child-extlink:hover {
+  color: #93c5fd;
+}
+
+.job-group-child-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.job-group-child-actions .action-btn {
+  width: 26px;
+  height: 26px;
+  padding: 4px;
+}
+
+.progress-bar-container.compact {
+  height: 4px;
+}
+
+.job-group-child-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.76rem;
+}
+
+.job-group-child-meta-left,
+.job-group-child-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.job-status-badge.compact {
+  font-size: 0.7rem;
+  padding: 1px 6px;
+}
+
+.job-bytes.compact {
+  font-size: 0.75rem;
+}
+
+.job-group-child-error {
+  font-size: 0.76rem;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  border-radius: 4px;
+  padding: 4px 8px;
+  word-break: break-word;
+}

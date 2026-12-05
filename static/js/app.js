@@ -248,7 +248,7 @@ function formatJobTime(dateStr) {
         return `${dp[1]}-${dp[2]} ${tp[0]}:${tp[1]}`;
       }
     }
-  } catch (e) {}
+  } catch (e) { }
   return dateStr;
 }
 
@@ -271,6 +271,172 @@ function getRelativeTime(dateStr) {
   } catch (e) {
     return formatJobTime(dateStr);
   }
+}
+
+const expandedGroups = new Set();
+
+function formatEtaFromSeconds(seconds) {
+  if (!seconds || !isFinite(seconds) || seconds <= 0) return '';
+  const sec = Math.max(1, Math.round(seconds));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function extractSubfolderLabel(job) {
+  if (!job) return '';
+  if (job.download_dir && serverInfo && serverInfo.download_dir) {
+    const normJobDir = job.download_dir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const normBaseDir = serverInfo.download_dir.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (normJobDir.startsWith(normBaseDir) && normJobDir.length > normBaseDir.length) {
+      return normJobDir.slice(normBaseDir.length).replace(/^\/+/, '');
+    }
+  }
+  return job.subfolder || '';
+}
+
+function computeGroupTitle(items, primary) {
+  const sf = extractSubfolderLabel(primary);
+  if (sf) return sf;
+  if (primary && primary.source_title) return primary.source_title;
+  const names = items.map((j) => j.filename || '').filter(Boolean);
+  if (names.length > 0) {
+    const stripped = names.map((n) =>
+      n.replace(/(?:\.part\d+)?\.(?:zip|rar|7z|z\d+|r\d+|\d{3}|tar\.gz|tgz)$/i, '')
+    );
+    const first = stripped[0];
+    if (first && stripped.every((s) => s === first)) {
+      return first;
+    }
+    return names[0];
+  }
+  return '다중 파일 다운로드';
+}
+
+function buildJobGroups(jobs) {
+  const byGroup = new Map();
+  jobs.forEach((job) => {
+    const gid = job.group_id || job.id;
+    if (!byGroup.has(gid)) {
+      byGroup.set(gid, []);
+    }
+    byGroup.get(gid).push(job);
+  });
+
+  const groups = [];
+  byGroup.forEach((rawItems, gid) => {
+    const items = rawItems.slice().sort((a, b) =>
+      (a.filename || '').localeCompare(b.filename || '', undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      })
+    );
+    const primary = items.find((j) => j.id === gid) || items[0];
+
+    let completedCount = 0;
+    let failedCount = 0;
+    let cancelledCount = 0;
+    let downloadingCount = 0;
+    let resolvingCount = 0;
+    let queuedCount = 0;
+    let pausedCount = 0;
+    let downloadedBytes = 0;
+    let totalBytes = 0;
+    let hasUnknownTotal = false;
+    let speedBps = 0;
+    let progressSum = 0;
+    let earliestCreated = '';
+    let latestCompleted = '';
+
+    items.forEach((j) => {
+      if (j.status === 'completed') completedCount++;
+      else if (j.status === 'failed') failedCount++;
+      else if (j.status === 'cancelled') cancelledCount++;
+      else if (j.status === 'downloading') downloadingCount++;
+      else if (j.status === 'resolving') resolvingCount++;
+      else if (j.status === 'queued') queuedCount++;
+      else if (j.status === 'paused') pausedCount++;
+
+      const dlB = Number(j.downloaded_bytes || 0);
+      const totB = Number(j.total_bytes || 0);
+      if (j.status === 'completed') {
+        const eff = totB > 0 ? totB : dlB;
+        downloadedBytes += eff;
+        totalBytes += eff;
+        progressSum += 100;
+      } else {
+        downloadedBytes += dlB;
+        if (totB > 0) {
+          totalBytes += totB;
+        } else {
+          hasUnknownTotal = true;
+        }
+        progressSum += Number(j.progress || 0);
+      }
+
+      if (j.status === 'downloading') {
+        speedBps += Number(j.speed_bps || 0);
+      }
+
+      const cAt = j.created_at || '';
+      if (cAt && (!earliestCreated || cAt < earliestCreated)) {
+        earliestCreated = cAt;
+      }
+      const finAt = j.completed_at || j.created_at || '';
+      if (finAt && (!latestCompleted || finAt > latestCompleted)) {
+        latestCompleted = finAt;
+      }
+    });
+
+    let status = 'queued';
+    if (downloadingCount > 0) status = 'downloading';
+    else if (resolvingCount > 0) status = 'resolving';
+    else if (queuedCount > 0) status = 'queued';
+    else if (pausedCount > 0) status = 'paused';
+    else if (completedCount === items.length) status = 'completed';
+    else if (failedCount > 0) status = 'failed';
+    else if (cancelledCount > 0) status = 'cancelled';
+
+    let progress = 0;
+    if (status === 'completed') {
+      progress = 100;
+    } else if (totalBytes > 0 && !hasUnknownTotal) {
+      progress = Math.min(100, Math.round((downloadedBytes / totalBytes) * 1000) / 10);
+    } else if (items.length > 0) {
+      progress = Math.min(100, Math.round((progressSum / items.length) * 10) / 10);
+    }
+
+    const etaStr =
+      status === 'downloading' && speedBps > 0 && totalBytes > downloadedBytes
+        ? formatEtaFromSeconds((totalBytes - downloadedBytes) / speedBps)
+        : '';
+
+    groups.push({
+      id: gid,
+      isGroup: items.length > 1,
+      items,
+      primary,
+      status,
+      completedCount,
+      failedCount,
+      cancelledCount,
+      activeCount: downloadingCount + resolvingCount + queuedCount + pausedCount,
+      totalCount: items.length,
+      downloadedBytes,
+      totalBytes,
+      hasUnknownTotal,
+      progress,
+      speedBps,
+      etaStr,
+      created_at: earliestCreated || primary.created_at || '',
+      completed_at: latestCompleted || primary.completed_at || '',
+      displayTitle: items.length > 1 ? computeGroupTitle(items, primary) : (primary.filename || '파일'),
+    });
+  });
+
+  return groups;
 }
 
 function renderJobs() {
@@ -296,8 +462,12 @@ function renderJobs() {
     const endIndex = Math.min(startIndex + pageSize, totalItems);
     const pageItems = filtered.slice(startIndex, endIndex);
 
-    pageItems.forEach((job) => {
-      jobsList.appendChild(createJobCard(job));
+    pageItems.forEach((group) => {
+      if (group.isGroup) {
+        jobsList.appendChild(createGroupJobCard(group));
+      } else {
+        jobsList.appendChild(createJobCard(group.primary));
+      }
     });
   }
 
@@ -441,11 +611,11 @@ function setPage(page) {
 }
 
 function getFilteredJobs() {
-  const jobs = Array.from(jobsMap.values());
+  const groups = buildJobGroups(Array.from(jobsMap.values()));
   let filtered = [];
 
   if (currentTab === 'active') {
-    filtered = jobs.filter((j) => ['queued', 'resolving', 'downloading', 'paused'].includes(j.status));
+    filtered = groups.filter((g) => ['queued', 'resolving', 'downloading', 'paused'].includes(g.status));
     const statusWeight = { downloading: 1, resolving: 2, queued: 3, paused: 4 };
     filtered.sort((a, b) => {
       const wa = statusWeight[a.status] || 99;
@@ -457,7 +627,7 @@ function getFilteredJobs() {
       return (a.created_at || '').localeCompare(b.created_at || '');
     });
   } else if (currentTab === 'completed') {
-    filtered = jobs.filter((j) => j.status === 'completed');
+    filtered = groups.filter((g) => g.status === 'completed');
     // 완료 목록: 가장 최근에 완료된 작업이 최상단에 오도록 완료 시각 역순 정렬
     filtered.sort((a, b) => {
       const timeA = a.completed_at || a.created_at || '';
@@ -465,7 +635,7 @@ function getFilteredJobs() {
       return timeB.localeCompare(timeA);
     });
   } else if (currentTab === 'failed') {
-    filtered = jobs.filter((j) => ['failed', 'cancelled'].includes(j.status));
+    filtered = groups.filter((g) => ['failed', 'cancelled'].includes(g.status));
     // 실패/취소 목록: 가장 최근 발생한 작업이 최상단에 오도록 역순 정렬
     filtered.sort((a, b) => {
       const timeA = a.completed_at || a.created_at || '';
@@ -475,7 +645,7 @@ function getFilteredJobs() {
   } else {
     // 'all' 전체 탭: 진행 중인 작업을 상단에 두고, 완료/실패 작업은 최신순으로 정렬
     const statusWeight = { downloading: 1, resolving: 2, queued: 3, paused: 4, completed: 5, failed: 6, cancelled: 7 };
-    filtered = jobs.slice().sort((a, b) => {
+    filtered = groups.slice().sort((a, b) => {
       const wa = statusWeight[a.status] || 99;
       const wb = statusWeight[b.status] || 99;
       const isAActive = wa <= 4;
@@ -694,6 +864,203 @@ function createJobCard(job) {
   return card;
 }
 
+function renderGroupActionButtons(group) {
+  const gid = escapeJsString(group.id);
+  let btns = '';
+  const hasDownloading = group.items.some((j) => j.status === 'downloading');
+  const hasPaused = group.items.some((j) => j.status === 'paused');
+  const hasFailed = group.items.some((j) => ['failed', 'cancelled'].includes(j.status));
+  const hasActive = group.items.some((j) => ['downloading', 'queued', 'resolving', 'paused'].includes(j.status));
+
+  if (hasDownloading) {
+    btns += `<button class="action-btn" onclick="pauseGroup('${gid}')" title="그룹 전체 일시정지">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+    </button>`;
+  } else if (hasPaused) {
+    btns += `<button class="action-btn" onclick="resumeGroup('${gid}')" title="그룹 전체 재개">
+      <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+    </button>`;
+  }
+
+  if (hasFailed) {
+    btns += `<button class="action-btn" onclick="retryGroup('${gid}')" title="실패 항목 다시 시도">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+    </button>`;
+  } else if (group.status === 'completed') {
+    btns += `<button class="action-btn" onclick="retryGroup('${gid}')" title="그룹 전체 다시 다운로드">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+    </button>`;
+  }
+
+  if (hasActive) {
+    btns += `<button class="action-btn" onclick="cancelGroup('${gid}')" title="그룹 전체 취소">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+    </button>`;
+  }
+
+  btns += `<button class="action-btn delete" onclick="deleteGroup('${gid}')" title="그룹 전체 목록에서 삭제">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+  </button>`;
+
+  return btns;
+}
+
+function createGroupJobCard(group) {
+  const primary = group.primary;
+  const card = document.createElement('div');
+  card.className = `job-item job-group-card status-${group.status}`;
+  card.id = `group-${group.id}`;
+  card.dataset.groupId = group.id;
+
+  const isExpanded = expandedGroups.has(group.id);
+  const isCloud = (primary.service_name || '').includes('클라우드') || (primary.file_path || '').startsWith('내 테라박스');
+  const serviceTagClass = getServiceTagClass(primary.service_name);
+  const statusBadge = getStatusBadge(group.status, isCloud);
+  const isResolving = group.status === 'resolving';
+  const subfolderName = extractSubfolderLabel(primary);
+  const displaySource = primary.source_title || (primary.source_url ? getDomainFromUrl(primary.source_url) : '');
+  const sourceHref = safeLinkUrl(primary.source_url || primary.referer || '');
+
+  const groupPillText =
+    group.failedCount + group.cancelledCount > 0
+      ? `📦 ${group.completedCount}/${group.totalCount} 완료 · ${group.failedCount + group.cancelledCount} 실패`
+      : group.status === 'completed'
+        ? `📦 ${group.totalCount}개 파일`
+        : `📦 ${group.completedCount}/${group.totalCount} 완료`;
+
+  const statusText =
+    group.status === 'completed'
+      ? `${statusBadge.text} (${group.totalCount}개 파일)`
+      : group.failedCount > 0 && group.completedCount > 0 && group.activeCount === 0
+        ? `일부 실패 (${group.completedCount}/${group.totalCount})`
+        : `${statusBadge.text} (${group.completedCount}/${group.totalCount})`;
+
+  const bytesText =
+    group.totalBytes > 0
+      ? `${formatBytes(group.downloadedBytes)} / ${formatBytes(group.totalBytes)}${group.hasUnknownTotal ? '+' : ''}`
+      : `${formatBytes(group.downloadedBytes)} / 알 수 없음`;
+
+  let timeLabel = '';
+  let fullTimeTooltip = '';
+  if (group.status === 'completed') {
+    const t = group.completed_at || group.created_at;
+    timeLabel = `완료: ${getRelativeTime(t)}`;
+    fullTimeTooltip = `완료 시각: ${t || '알 수 없음'}`;
+  } else if (['failed', 'cancelled'].includes(group.status)) {
+    const t = group.completed_at || group.created_at;
+    timeLabel = `${group.status === 'cancelled' ? '취소' : '실패'}: ${getRelativeTime(t)}`;
+    fullTimeTooltip = `종료 시각: ${t || '알 수 없음'}`;
+  } else {
+    const t = group.created_at;
+    timeLabel = `등록: ${getRelativeTime(t)}`;
+    fullTimeTooltip = `등록 시각: ${t || '알 수 없음'}`;
+  }
+
+  const gidEsc = escapeJsString(group.id);
+  const childrenHtml = group.items
+    .map((child) => {
+      const cBadge = getStatusBadge(child.status, isCloud);
+      const cProg = child.status === 'completed' ? 100 : (child.progress || 0);
+      const cSafeUrl = safeLinkUrl(child.original_url);
+      const cBytes = `${child.downloaded_str || '0 B'} / ${child.total_str || '알 수 없음'}`;
+      const showChildErr =
+        child.error_message &&
+        child.status !== 'downloading' &&
+        (['failed', 'cancelled'].includes(child.status) ||
+          (child.status === 'queued' && child.error_message.includes('재시도')));
+      return `
+        <div class="job-group-child status-${child.status}" id="job-${child.id}">
+          <div class="job-group-child-top">
+            <div class="job-group-child-title-wrap">
+              <span class="job-group-child-name" title="${escapeHtml(child.filename)}">${escapeHtml(child.filename)}</span>
+              ${child.original_url ? `
+                <button type="button" class="btn-copy-url" data-copy-url="${escapeHtml(child.original_url)}" title="개별 링크 복사">📋</button>
+                ${cSafeUrl ? `<a href="${escapeHtml(cSafeUrl)}" target="_blank" rel="noopener noreferrer" class="job-group-child-extlink" title="${escapeHtml(child.original_url)}">↗</a>` : ''}
+              ` : ''}
+            </div>
+            <div class="job-group-child-actions">
+              ${renderActionButtons(child)}
+            </div>
+          </div>
+          <div class="progress-bar-container compact ${child.status === 'completed' ? 'completed' : ''}">
+            <div class="progress-bar-fill ${child.status === 'resolving' ? 'indeterminate' : ''} ${child.status}"
+                 id="prog-fill-${child.id}" style="width: ${cProg}%"></div>
+          </div>
+          <div class="job-group-child-meta">
+            <div class="job-group-child-meta-left">
+              <span class="job-status-badge compact ${cBadge.className}" id="status-badge-${child.id}">${cBadge.text}</span>
+              <span class="job-bytes compact" id="bytes-${child.id}">${escapeHtml(cBytes)}</span>
+            </div>
+            <div class="job-group-child-meta-right">
+              ${child.status === 'downloading' ? `<span class="job-speed" id="speed-${child.id}">${escapeHtml(child.speed_str || '')}</span>` : ''}
+              ${child.status === 'downloading' && child.eta_str ? `<span class="job-eta" id="eta-${child.id}">남음: ${escapeHtml(child.eta_str)}</span>` : ''}
+            </div>
+          </div>
+          ${showChildErr ? `<div class="job-group-child-error">${escapeHtml(child.error_message)}</div>` : ''}
+        </div>
+      `;
+    })
+    .join('');
+
+  card.innerHTML = `
+    <div class="job-header-row">
+      <div class="job-badges-group">
+        <span class="job-service-tag ${serviceTagClass}">${escapeHtml(primary.service_name || 'Direct')}</span>
+        ${primary.is_auto ? `<span class="job-mode-tag auto" title="자동 수집(감시) 다운로드">🤖 자동</span>` : `<span class="job-mode-tag manual" title="사용자 수동 추가 다운로드">👤 수동</span>`}
+        ${!isCloud && subfolderName ? `<span class="job-folder-tag" title="저장 폴더: ${escapeHtml(subfolderName)}">📁 ${escapeHtml(subfolderName)}</span>` : ''}
+        <span class="job-group-count-badge" id="group-badge-${group.id}" onclick="toggleJobGroup('${gidEsc}')" title="클릭하여 포함된 파일 목록 펼치기/접기">${escapeHtml(groupPillText)}</span>
+      </div>
+      <div class="job-actions">
+        ${renderGroupActionButtons(group)}
+      </div>
+    </div>
+    ${displaySource ? `
+      <div class="job-source-row">
+        <span class="job-source-tag" title="출처: ${escapeHtml(displaySource)}">
+          ${sourceHref ? `<a href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer">📝 ${escapeHtml(displaySource)} ↗</a>` : `📝 ${escapeHtml(displaySource)}`}
+        </span>
+      </div>
+    ` : ''}
+
+    <div class="job-title-row job-group-title-row">
+      <span class="job-filename" title="${escapeHtml(group.displayTitle)}">${escapeHtml(group.displayTitle)}</span>
+      <button type="button" class="btn-group-toggle ${isExpanded ? 'expanded' : ''}" onclick="toggleJobGroup('${gidEsc}')">
+        <span>${isExpanded ? `📂 파일 ${group.totalCount}개 접기 ▲` : `📂 파일 ${group.totalCount}개 보기 ▼`}</span>
+      </button>
+    </div>
+
+    <div class="progress-bar-container ${group.status === 'completed' ? 'completed' : ''}">
+      <div class="progress-bar-fill ${isResolving ? 'indeterminate' : ''} ${group.status}"
+           id="group-prog-fill-${group.id}"
+           style="width: ${group.progress}%"></div>
+    </div>
+
+    <div class="job-meta">
+      <div class="job-meta-left">
+        <span class="job-status-badge ${statusBadge.className}" id="group-status-badge-${group.id}">${escapeHtml(statusText)}</span>
+        <span class="job-bytes" id="group-bytes-${group.id}">${escapeHtml(bytesText)}</span>
+      </div>
+      <div class="job-meta-right">
+        ${group.status === 'downloading' ? `<span class="job-speed" id="group-speed-${group.id}">${formatBytes(group.speedBps)}/s</span>` : ''}
+        ${group.status === 'downloading' && group.etaStr ? `<span class="job-eta" id="group-eta-${group.id}">남음: ${escapeHtml(group.etaStr)}</span>` : ''}
+        <span class="job-time" title="${escapeHtml(fullTimeTooltip)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="time-icon">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polyline points="12 6 12 12 16 14"></polyline>
+          </svg>
+          ${escapeHtml(timeLabel)}
+        </span>
+      </div>
+    </div>
+
+    <div class="job-group-children ${isExpanded ? 'show' : ''}" id="group-children-${group.id}">
+      ${childrenHtml}
+    </div>
+  `;
+
+  return card;
+}
+
 function updateJobCard(job) {
   renderJobs();
 }
@@ -725,6 +1092,39 @@ function updateJobProgressOnly(data) {
   }
   if (eta) {
     eta.textContent = data.eta_str ? `남음: ${data.eta_str}` : '';
+  }
+
+  // 소속 다중 파일 그룹 카드의 합산 진행률/용량/속도도 제자리(in-place) 갱신
+  const currentJob = jobsMap.get(data.id);
+  const gid = (currentJob && currentJob.group_id) || data.group_id || data.id;
+  const groupCard = document.getElementById(`group-${gid}`);
+  if (groupCard) {
+    const siblings = Array.from(jobsMap.values()).filter((j) => (j.group_id || j.id) === gid);
+    if (siblings.length > 1) {
+      const group = buildJobGroups(siblings)[0];
+      if (group) {
+        const gFill = document.getElementById(`group-prog-fill-${gid}`);
+        const gBytes = document.getElementById(`group-bytes-${gid}`);
+        const gSpeed = document.getElementById(`group-speed-${gid}`);
+        const gEta = document.getElementById(`group-eta-${gid}`);
+        if (gFill) {
+          gFill.classList.remove('indeterminate');
+          gFill.style.width = `${group.progress}%`;
+        }
+        if (gBytes) {
+          gBytes.textContent =
+            group.totalBytes > 0
+              ? `${formatBytes(group.downloadedBytes)} / ${formatBytes(group.totalBytes)}${group.hasUnknownTotal ? '+' : ''}`
+              : `${formatBytes(group.downloadedBytes)} / 알 수 없음`;
+        }
+        if (gSpeed) {
+          gSpeed.textContent = `${formatBytes(group.speedBps)}/s`;
+        }
+        if (gEta) {
+          gEta.textContent = group.etaStr ? `남음: ${group.etaStr}` : '';
+        }
+      }
+    }
   }
 }
 
@@ -832,19 +1232,23 @@ function getStatusBadge(status, isCloud = false) {
 }
 
 function updateJobCounts() {
+  const groups = buildJobGroups(Array.from(jobsMap.values()));
+  const activeCount = groups.filter((g) => ['queued', 'resolving', 'downloading', 'paused'].includes(g.status)).length;
+  const completedCount = groups.filter((g) => g.status === 'completed').length;
+  const failedCount = groups.filter((g) => ['failed', 'cancelled'].includes(g.status)).length;
+  const allCount = groups.length;
+
   const jobs = Array.from(jobsMap.values());
-  const activeCount = jobs.filter((j) => ['queued', 'resolving', 'downloading', 'paused'].includes(j.status)).length;
-  const completedCount = jobs.filter((j) => j.status === 'completed').length;
-  const failedCount = jobs.filter((j) => ['failed', 'cancelled'].includes(j.status)).length;
-  const allCount = jobs.length;
+  const rawCompletedCount = jobs.filter((j) => j.status === 'completed').length;
+  const rawFailedCount = jobs.filter((j) => ['failed', 'cancelled'].includes(j.status)).length;
 
   if (activeCountBadge) activeCountBadge.textContent = activeCount;
   if (completedCountBadge) completedCountBadge.textContent = completedCount;
   if (failedCountBadge) failedCountBadge.textContent = failedCount;
   if (allCountBadge) allCountBadge.textContent = allCount;
 
-  if (clearCompletedBtn) clearCompletedBtn.disabled = (completedCount === 0);
-  if (clearFailedBtn) clearFailedBtn.disabled = (failedCount === 0);
+  if (clearCompletedBtn) clearCompletedBtn.disabled = (rawCompletedCount === 0);
+  if (clearFailedBtn) clearFailedBtn.disabled = (rawFailedCount === 0);
 
   recalcSpeedAndActive();
   if (statCompleted) statCompleted.textContent = `${completedCount}개`;
@@ -1010,39 +1414,39 @@ function initEvents() {
     });
   }
 
-async function handleTorrentUpload(file) {
-  if (!file || !file.name.toLowerCase().endsWith('.torrent')) {
-    showToast('.torrent 확장자 파일만 업로드할 수 있습니다.', true);
-    return;
-  }
-
-  const subfolderInput = document.getElementById('subfolderInput');
-  const subfolderVal = subfolderInput ? subfolderInput.value.trim() : '';
-
-  const formData = new FormData();
-  formData.append('file', file);
-  if (subfolderVal) {
-    formData.append('subfolder', subfolderVal);
-  }
-
-  showToast(`토렌트 파일 등록 중: ${file.name}...`);
-  try {
-    const res = await fetch('/api/upload-torrent', {
-      method: 'POST',
-      body: formData,
-    });
-    const data = await res.json();
-    if (res.ok && data.success) {
-      showToast(data.message || '토렌트 다운로드가 추가되었습니다!');
-      if (torrentFileInput) torrentFileInput.value = '';
-      switchTab('active');
-    } else {
-      showToast(data.error || '토렌트 파일 추가 실패', true);
+  async function handleTorrentUpload(file) {
+    if (!file || !file.name.toLowerCase().endsWith('.torrent')) {
+      showToast('.torrent 확장자 파일만 업로드할 수 있습니다.', true);
+      return;
     }
-  } catch (err) {
-    showToast('토렌트 업로드 실패: ' + err.message, true);
+
+    const subfolderInput = document.getElementById('subfolderInput');
+    const subfolderVal = subfolderInput ? subfolderInput.value.trim() : '';
+
+    const formData = new FormData();
+    formData.append('file', file);
+    if (subfolderVal) {
+      formData.append('subfolder', subfolderVal);
+    }
+
+    showToast(`토렌트 파일 등록 중: ${file.name}...`);
+    try {
+      const res = await fetch('/api/upload-torrent', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast(data.message || '토렌트 다운로드가 추가되었습니다!');
+        if (torrentFileInput) torrentFileInput.value = '';
+        switchTab('active');
+      } else {
+        showToast(data.error || '토렌트 파일 추가 실패', true);
+      }
+    } catch (err) {
+      showToast('토렌트 업로드 실패: ' + err.message, true);
+    }
   }
-}
 
   // 다운로드 폼 제출
   if (downloadForm) {
@@ -1569,6 +1973,65 @@ window.deleteJob = async function (id) {
   }
 };
 
+function getGroupJobs(groupId) {
+  return Array.from(jobsMap.values()).filter((j) => (j.group_id || j.id) === groupId);
+}
+
+window.toggleJobGroup = function (groupId) {
+  if (expandedGroups.has(groupId)) {
+    expandedGroups.delete(groupId);
+  } else {
+    expandedGroups.add(groupId);
+  }
+  const container = document.getElementById(`group-children-${groupId}`);
+  const card = document.getElementById(`group-${groupId}`);
+  if (container && card) {
+    const isExp = expandedGroups.has(groupId);
+    container.classList.toggle('show', isExp);
+    const btn = card.querySelector('.btn-group-toggle');
+    if (btn) {
+      btn.classList.toggle('expanded', isExp);
+      const count = getGroupJobs(groupId).length;
+      btn.innerHTML = `<span>${isExp ? `📂 파일 ${count}개 접기 ▲` : `📂 파일 ${count}개 보기 ▼`}</span>`;
+    }
+  } else {
+    renderJobs();
+  }
+};
+
+window.pauseGroup = async function (groupId) {
+  const targets = getGroupJobs(groupId).filter((j) => ['downloading', 'queued'].includes(j.status));
+  await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/pause`, { method: 'POST' })));
+};
+
+window.resumeGroup = async function (groupId) {
+  const targets = getGroupJobs(groupId).filter((j) => j.status === 'paused');
+  await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/resume`, { method: 'POST' })));
+};
+
+window.retryGroup = async function (groupId) {
+  const all = getGroupJobs(groupId);
+  const failed = all.filter((j) => ['failed', 'cancelled'].includes(j.status));
+  const targets = failed.length > 0 ? failed : all;
+  await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/retry`, { method: 'POST' })));
+};
+
+window.cancelGroup = async function (groupId) {
+  const targets = getGroupJobs(groupId).filter((j) =>
+    ['downloading', 'queued', 'resolving', 'paused'].includes(j.status)
+  );
+  await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/cancel`, { method: 'POST' })));
+};
+
+window.deleteGroup = async function (groupId) {
+  const targets = getGroupJobs(groupId);
+  if (targets.length === 0) return;
+  if (confirm(`이 다운로드 그룹(${targets.length}개 파일)을 목록에서 모두 삭제하시겠습니까?`)) {
+    expandedGroups.delete(groupId);
+    await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}`, { method: 'DELETE' })));
+  }
+};
+
 // ==========================================
 // 5. 설정 모달
 // ==========================================
@@ -1615,6 +2078,16 @@ async function openSettings() {
       if (settingSaveSourceUrlLink) settingSaveSourceUrlLink.checked = Boolean(data.save_source_url_link);
       const settingIgnoreSslCerts = document.getElementById('settingIgnoreSslCerts');
       if (settingIgnoreSslCerts) settingIgnoreSslCerts.checked = Boolean(data.ignore_ssl_certs);
+      const settingProxyEnabled = document.getElementById('settingProxyEnabled');
+      const settingProxyUrl = document.getElementById('settingProxyUrl');
+      const proxyTestResult = document.getElementById('proxyTestResult');
+      if (settingProxyEnabled) settingProxyEnabled.checked = Boolean(data.proxy_enabled);
+      if (settingProxyUrl) settingProxyUrl.value = data.proxy_url || '';
+      if (proxyTestResult) {
+        proxyTestResult.style.display = 'none';
+        proxyTestResult.textContent = '';
+      }
+      updateProxyConfigUI();
       const settingAria2HttpEnabled = document.getElementById('settingAria2HttpEnabled');
       if (settingAria2HttpEnabled) settingAria2HttpEnabled.checked = Boolean(data.aria2_http_enabled);
       const settingAria2HttpSplit = document.getElementById('settingAria2HttpSplit');
@@ -1759,6 +2232,15 @@ async function saveSettings(e) {
   if (settingSaveSourceUrlLink) payload.save_source_url_link = settingSaveSourceUrlLink.checked;
   const settingIgnoreSslCerts = document.getElementById('settingIgnoreSslCerts');
   if (settingIgnoreSslCerts) payload.ignore_ssl_certs = settingIgnoreSslCerts.checked;
+  const settingProxyEnabled = document.getElementById('settingProxyEnabled');
+  const settingProxyUrl = document.getElementById('settingProxyUrl');
+  if (settingProxyEnabled) payload.proxy_enabled = settingProxyEnabled.checked;
+  if (settingProxyUrl) payload.proxy_url = settingProxyUrl.value.trim();
+  if (payload.proxy_enabled && !payload.proxy_url) {
+    showToast('프록시 서버를 활성화하려면 프록시 주소를 입력해 주세요.', true);
+    if (settingProxyUrl) settingProxyUrl.focus();
+    return;
+  }
   const settingAria2HttpEnabled = document.getElementById('settingAria2HttpEnabled');
   if (settingAria2HttpEnabled) payload.aria2_http_enabled = settingAria2HttpEnabled.checked;
   const settingAria2HttpSplit = document.getElementById('settingAria2HttpSplit');
@@ -1938,7 +2420,7 @@ async function updateKoneStatusUI() {
         window._koneUpgradingSeeded = true;
         fetch('/api/kone/check-now', { method: 'POST' })
           .then((r) => r.ok ? updateKoneStatusUI() : null)
-          .catch(() => {})
+          .catch(() => { })
           .finally(() => { window._koneUpgradingSeeded = false; });
       }
     }
@@ -2239,6 +2721,91 @@ function showRestartOverlay(targetTag) {
     }
   }, 1000);
 }
+
+// ==========================================
+// 11-1. 프록시 서버 설정 UI 및 연결 테스트
+// ==========================================
+function updateProxyConfigUI() {
+  const chk = document.getElementById('settingProxyEnabled');
+  const wrapper = document.getElementById('settingProxyConfigWrapper');
+  if (!chk || !wrapper) return;
+  wrapper.style.opacity = chk.checked ? '1' : '0.55';
+}
+
+async function testProxySettingsConnection() {
+  const input = document.getElementById('settingProxyUrl');
+  const btn = document.getElementById('btnTestProxy');
+  const resultEl = document.getElementById('proxyTestResult');
+  if (!input || !resultEl) return;
+
+  const proxyUrl = input.value.trim();
+  if (!proxyUrl) {
+    resultEl.style.display = 'block';
+    resultEl.style.background = 'rgba(239, 68, 68, 0.14)';
+    resultEl.style.color = '#fca5a5';
+    resultEl.style.border = '1px solid rgba(239, 68, 68, 0.35)';
+    resultEl.textContent = '❌ 테스트할 프록시 서버 주소를 입력해 주세요.';
+    input.focus();
+    return;
+  }
+
+  const origText = btn ? btn.textContent : '연결 테스트';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ 테스트 중...';
+  }
+  resultEl.style.display = 'block';
+  resultEl.style.background = 'rgba(59, 130, 246, 0.14)';
+  resultEl.style.color = '#bfdbfe';
+  resultEl.style.border = '1px solid rgba(59, 130, 246, 0.35)';
+  resultEl.textContent = '프록시 서버 연결을 확인하는 중...';
+
+  try {
+    const res = await fetch('/api/settings/test-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ proxy_url: proxyUrl }),
+    });
+    if (res.status === 401) {
+      window.location.href = '/login';
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      if (data.proxy_url) input.value = data.proxy_url;
+      resultEl.style.background = 'rgba(16, 185, 129, 0.14)';
+      resultEl.style.color = '#6ee7b7';
+      resultEl.style.border = '1px solid rgba(16, 185, 129, 0.35)';
+      resultEl.textContent = `✅ ${data.message || '프록시 연결 성공'}`;
+    } else {
+      resultEl.style.background = 'rgba(239, 68, 68, 0.14)';
+      resultEl.style.color = '#fca5a5';
+      resultEl.style.border = '1px solid rgba(239, 68, 68, 0.35)';
+      resultEl.textContent = `❌ ${data.error || '프록시 연결 실패'}`;
+    }
+  } catch (err) {
+    resultEl.style.background = 'rgba(239, 68, 68, 0.14)';
+    resultEl.style.color = '#fca5a5';
+    resultEl.style.border = '1px solid rgba(239, 68, 68, 0.35)';
+    resultEl.textContent = `❌ 요청 오류: ${err && err.message ? err.message : '알 수 없는 오류'}`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const chkProxy = document.getElementById('settingProxyEnabled');
+  if (chkProxy) {
+    chkProxy.addEventListener('change', updateProxyConfigUI);
+  }
+  const btnTestProxy = document.getElementById('btnTestProxy');
+  if (btnTestProxy) {
+    btnTestProxy.addEventListener('click', testProxySettingsConnection);
+  }
+});
 
 // ==========================================
 // 12. 백그라운드 주기적 저장소 용량 동기화 (30초)

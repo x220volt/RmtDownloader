@@ -160,6 +160,7 @@ class DownloadJob:
         """클라이언트 전달용 직렬화 딕셔너리 반환."""
         return {
             "id": self.id,
+            "group_id": str(self.options.get("group_id") or self.id),
             "original_url": self.original_url,
             "status": self.status,
             "service_name": self.service_name,
@@ -867,6 +868,7 @@ class DownloadManager:
             is_auto or bool(self.settings_getter().get("check_duplicate_url", True))
         )
         added = []
+        source_group_ids: dict[str, str] = {}
         for item in urls:
             if isinstance(item, dict):
                 u = item.get("url", "").strip()
@@ -874,6 +876,9 @@ class DownloadManager:
                 opt = dict(item.get("options") or {})
                 if is_auto and "is_auto" not in opt:
                     opt["is_auto"] = True
+                src_u = str(opt.get("source_url") or "").strip()
+                if src_u and not opt.get("group_id") and src_u in source_group_ids:
+                    opt["group_id"] = source_group_ids[src_u]
                 sf = item.get("subfolder") or subfolder
                 if u and not u.startswith("#"):
                     job = self.add_url(
@@ -886,6 +891,10 @@ class DownloadManager:
                         is_auto=opt.get("is_auto", is_auto),
                     )
                     if job is not None:
+                        if src_u and src_u not in source_group_ids:
+                            source_group_ids[src_u] = str(
+                                job.options.get("group_id") or job.id
+                            )
                         added.append(job)
             elif isinstance(item, str):
                 u_clean = item.strip()

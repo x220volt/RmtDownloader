@@ -443,6 +443,405 @@ document.addEventListener('DOMContentLoaded', async function() {
         self.assertIn("deleteJob", app_js)
         self.assertIn("['downloading', 'queued', 'resolving', 'paused'].includes(job.status)", app_js)
 
+    def test_multi_file_download_grouping_web_and_popup(self):
+        """Verify multi-file downloads sharing group_id render as one collapsible card in Web UI and Extension Popup."""
+        browser = find_browser_path()
+        if not browser:
+            self.skipTest("No Chrome or Edge browser installed for headless DOM test")
+
+        mb10 = 10 * 1024 * 1024
+        kb397 = int(397.3 * 1024)
+        sample_jobs = [
+            {
+                "id": "13ccc84b",
+                "group_id": "13ccc84b",
+                "status": "completed",
+                "service_name": "Direct",
+                "filename": "하야리가미1 한글패치 v1.4.zip",
+                "original_url": "https://blog.naver.com/catdog77777/224479656272",
+                "source_url": "https://blog.naver.com/catdog77777/224479656272",
+                "source_title": "[PSP] 하야리가미 v1.4 (삼색이냥)",
+                "subfolder": "[PSP] 하야리가미 v1.4 (삼색이냥)",
+                "downloaded_bytes": kb397,
+                "total_bytes": kb397,
+                "downloaded_str": "397.3 KB",
+                "total_str": "397.3 KB",
+                "progress": 100,
+                "created_at": "2026-12-05 19:50:00",
+                "completed_at": "2026-12-05 19:51:00",
+            },
+            {
+                "id": "child_z01",
+                "group_id": "13ccc84b",
+                "status": "completed",
+                "service_name": "Direct",
+                "filename": "하야리가미1 한글패치 v1.4.z01",
+                "original_url": "https://download.blog.naver.com/open/file1.z01",
+                "source_url": "https://blog.naver.com/catdog77777/224479656272",
+                "source_title": "[PSP] 하야리가미 v1.4 (삼색이냥)",
+                "subfolder": "[PSP] 하야리가미 v1.4 (삼색이냥)",
+                "downloaded_bytes": mb10,
+                "total_bytes": mb10,
+                "downloaded_str": "10.0 MB",
+                "total_str": "10.0 MB",
+                "progress": 100,
+                "created_at": "2026-12-05 19:50:01",
+                "completed_at": "2026-12-05 19:51:01",
+            },
+            {
+                "id": "child_z02",
+                "group_id": "13ccc84b",
+                "status": "completed",
+                "service_name": "Direct",
+                "filename": "하야리가미1 한글패치 v1.4.z02",
+                "original_url": "https://download.blog.naver.com/open/file2.z02",
+                "source_url": "https://blog.naver.com/catdog77777/224479656272",
+                "source_title": "[PSP] 하야리가미 v1.4 (삼색이냥)",
+                "subfolder": "[PSP] 하야리가미 v1.4 (삼색이냥)",
+                "downloaded_bytes": mb10,
+                "total_bytes": mb10,
+                "downloaded_str": "10.0 MB",
+                "total_str": "10.0 MB",
+                "progress": 100,
+                "created_at": "2026-12-05 19:50:02",
+                "completed_at": "2026-12-05 19:51:02",
+            },
+            {
+                "id": "child_z03",
+                "group_id": "13ccc84b",
+                "status": "completed",
+                "service_name": "Direct",
+                "filename": "하야리가미1 한글패치 v1.4.z03",
+                "original_url": "https://download.blog.naver.com/open/file3.z03",
+                "source_url": "https://blog.naver.com/catdog77777/224479656272",
+                "source_title": "[PSP] 하야리가미 v1.4 (삼색이냥)",
+                "subfolder": "[PSP] 하야리가미 v1.4 (삼색이냥)",
+                "downloaded_bytes": mb10,
+                "total_bytes": mb10,
+                "downloaded_str": "10.0 MB",
+                "total_str": "10.0 MB",
+                "progress": 100,
+                "created_at": "2026-12-05 19:50:03",
+                "completed_at": "2026-12-05 19:51:03",
+            },
+            {
+                "id": "solo9999",
+                "group_id": "solo9999",
+                "status": "completed",
+                "service_name": "GitHub",
+                "filename": "dq5-ko-v1.0.zip",
+                "original_url": "https://cafe.naver.com/aihangeul/287",
+                "source_url": "https://cafe.naver.com/aihangeul/287",
+                "source_title": "[PS2] 드래곤 퀘스트 5 v1.0 (killamax)",
+                "subfolder": "[PS2] 드래곤 퀘스트 5 v1.0 (killamax)",
+                "downloaded_bytes": 222 * 1024 * 1024,
+                "total_bytes": 222 * 1024 * 1024,
+                "downloaded_str": "222.0 MB",
+                "total_str": "222.0 MB",
+                "progress": 100,
+                "created_at": "2026-12-05 19:40:00",
+                "completed_at": "2026-12-05 19:45:00",
+            },
+            {
+                "id": "act1",
+                "group_id": "activegrp",
+                "status": "downloading",
+                "service_name": "Direct",
+                "filename": "pack.part1.rar",
+                "original_url": "https://example.com/pack.part1.rar",
+                "source_title": "Active Pack",
+                "subfolder": "Active Pack",
+                "downloaded_bytes": 2 * 1024 * 1024,
+                "total_bytes": 10 * 1024 * 1024,
+                "downloaded_str": "2.0 MB",
+                "total_str": "10.0 MB",
+                "speed_bps": 1024 * 1024,
+                "speed_str": "1.0 MB/s",
+                "progress": 20,
+                "created_at": "2026-12-05 19:55:00",
+            },
+            {
+                "id": "act2",
+                "group_id": "activegrp",
+                "status": "queued",
+                "service_name": "Direct",
+                "filename": "pack.part2.rar",
+                "original_url": "https://example.com/pack.part2.rar",
+                "source_title": "Active Pack",
+                "subfolder": "Active Pack",
+                "downloaded_bytes": 0,
+                "total_bytes": 10 * 1024 * 1024,
+                "downloaded_str": "0 B",
+                "total_str": "10.0 MB",
+                "speed_bps": 0,
+                "progress": 0,
+                "created_at": "2026-12-05 19:55:01",
+            },
+        ]
+        jobs_json = json.dumps(sample_jobs, ensure_ascii=False)
+
+        # 1. Web Dashboard check
+        with open("templates/index.html", "r", encoding="utf-8") as f:
+            web_html = f.read()
+
+        web_mock = f"""
+<script>
+window.__js_errors = [];
+window.onerror = function(msg, url, lineNo, colNo, error) {{
+  window.__js_errors.push({{msg: msg, line: lineNo, col: colNo}});
+  return false;
+}};
+window.EventSource = function() {{
+  return {{ addEventListener: function(){{}}, close: function(){{}} }};
+}};
+window.__sample_jobs = {jobs_json};
+window.fetch = function(url) {{
+  return Promise.resolve({{
+    ok: true,
+    status: 200,
+    json: function() {{
+      if (url.includes('/api/jobs')) return Promise.resolve({{jobs: window.__sample_jobs}});
+      if (url.includes('/api/status')) return Promise.resolve({{jobs: window.__sample_jobs, active_count: 2, waiting_count: 0, completed_count: 5, failed_count: 0, upload_stats: {{}}, port: 7971}});
+      if (url.includes('/api/server-info') || url.includes('/api/info')) return Promise.resolve({{app_name: 'RemoteDownloader', port: 7971, capture_source_page: false}});
+      if (url.includes('/api/kone/status')) return Promise.resolve({{enabled: false, last_check_time: null, seen_posts_count: 0, recent_logs: []}});
+      if (url.includes('/api/settings')) return Promise.resolve({{download_dir: 'C:/downloads', capture_source_page: false}});
+      return Promise.resolve({{success: true}});
+    }}
+  }});
+}};
+</script>
+"""
+        web_html = web_html.replace("<head>", "<head>" + web_mock)
+        web_html = web_html.replace(
+            'href="/static/css/style.css"', 'href="../static/css/style.css"'
+        )
+        web_html = re.sub(
+            r'<script\s+src="/static/js/app\.js[^"]*"',
+            '<script src="../static/js/app.js"',
+            web_html,
+        )
+        web_test_script = """
+<script>
+document.addEventListener('DOMContentLoaded', async function() {
+  await new Promise(r => setTimeout(r, 80));
+  var res = { errors: window.__js_errors };
+  try {
+    jobsMap.clear();
+    window.__sample_jobs.forEach(function(j) { jobsMap.set(j.id, Object.assign({}, j)); });
+    updateJobCounts();
+    switchTab('completed');
+
+    var cards = document.querySelectorAll('#jobsList .job-item');
+    var groupCards = document.querySelectorAll('#jobsList .job-group-card');
+    res.completed_cards = cards.length;
+    res.completed_group_cards = groupCards.length;
+    res.completed_badge = (document.getElementById('completedCountBadge') || {}).textContent || '';
+    res.active_badge = (document.getElementById('activeCountBadge') || {}).textContent || '';
+    var titleEl = document.querySelector('#group-13ccc84b .job-filename');
+    res.group_title = titleEl ? titleEl.textContent : '';
+    var bytesEl = document.getElementById('group-bytes-13ccc84b');
+    res.group_bytes = bytesEl ? bytesEl.textContent : '';
+
+    var childrenBox = document.getElementById('group-children-13ccc84b');
+    res.initially_expanded = !!(childrenBox && childrenBox.classList.contains('show'));
+    var toggleBtn = document.querySelector('#group-13ccc84b .btn-group-toggle');
+    if (toggleBtn) toggleBtn.click();
+    childrenBox = document.getElementById('group-children-13ccc84b');
+    res.after_expand = !!(childrenBox && childrenBox.classList.contains('show'));
+    res.child_rows = document.querySelectorAll('#group-children-13ccc84b .job-group-child').length;
+    toggleBtn = document.querySelector('#group-13ccc84b .btn-group-toggle');
+    if (toggleBtn) toggleBtn.click();
+    childrenBox = document.getElementById('group-children-13ccc84b');
+    res.after_collapse = !!(childrenBox && childrenBox.classList.contains('show'));
+
+    // Active tab + in-place progress update check
+    switchTab('active');
+    res.active_group_cards = document.querySelectorAll('#jobsList .job-group-card').length;
+    var act1 = jobsMap.get('act1');
+    act1.downloaded_bytes = 6 * 1024 * 1024;
+    act1.downloaded_str = '6.0 MB';
+    act1.progress = 60;
+    act1.speed_bps = 2 * 1024 * 1024;
+    act1.speed_str = '2.0 MB/s';
+    updateJobProgressOnly(act1);
+    var gFill = document.getElementById('group-prog-fill-activegrp');
+    var gBytes = document.getElementById('group-bytes-activegrp');
+    res.active_group_fill = gFill ? gFill.style.width : '';
+    res.active_group_bytes = gBytes ? gBytes.textContent : '';
+  } catch (e) {
+    res.caught = String(e);
+  }
+  var div = document.createElement('div');
+  div.id = 'group-web-result';
+  div.textContent = JSON.stringify(res);
+  document.body.appendChild(div);
+});
+</script>
+"""
+        web_html = web_html.replace("</body>", web_test_script + "</body>")
+        web_test_path = os.path.abspath("templates/_test_group_web_dom.html")
+        with open(web_test_path, "w", encoding="utf-8") as f:
+            f.write(web_html)
+        try:
+            proc = subprocess.run(
+                [
+                    browser,
+                    "--headless",
+                    f"--user-data-dir={self.browser_profile}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--dump-dom",
+                    "--virtual-time-budget=2500",
+                    f"file:///{web_test_path.replace(os.sep, '/')}",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            match = re.search(
+                r'<div id="group-web-result">(.*?)</div>', proc.stdout
+            )
+            self.assertIsNotNone(
+                match, f"Web group test div missing; stderr={proc.stderr[-1500:]}"
+            )
+            assert match is not None
+            data = json.loads(match.group(1))
+            self.assertEqual(data.get("errors"), [])
+            self.assertIsNone(data.get("caught"))
+            self.assertEqual(data.get("completed_cards"), 2)
+            self.assertEqual(data.get("completed_group_cards"), 1)
+            self.assertEqual(data.get("completed_badge"), "2")
+            self.assertEqual(data.get("active_badge"), "1")
+            self.assertIn("[PSP] 하야리가미 v1.4 (삼색이냥)", data.get("group_title", ""))
+            self.assertIn("30.4 MB", data.get("group_bytes", ""))
+            self.assertFalse(data.get("initially_expanded"))
+            self.assertTrue(data.get("after_expand"))
+            self.assertEqual(data.get("child_rows"), 4)
+            self.assertFalse(data.get("after_collapse"))
+            self.assertEqual(data.get("active_group_cards"), 1)
+            self.assertEqual(data.get("active_group_fill"), "30%")
+            self.assertIn("6.0 MB / 20.0 MB", data.get("active_group_bytes", ""))
+        finally:
+            if os.path.exists(web_test_path):
+                os.remove(web_test_path)
+
+        # 2. Extension Popup check
+        with open("extension/popup.html", "r", encoding="utf-8") as f:
+            popup_html = f.read()
+
+        popup_mock = f"""
+<script>
+window.__js_errors = [];
+window.onerror = function(msg, url, lineNo, colNo, error) {{
+  window.__js_errors.push({{msg: msg, line: lineNo, col: colNo}});
+  return false;
+}};
+window.__sample_jobs = {jobs_json};
+window.chrome = {{
+  storage: {{
+    local: {{
+      get: function(keys, cb) {{ cb && cb({{}}); return Promise.resolve({{}}); }},
+      set: function(items, cb) {{ cb && cb(); return Promise.resolve(); }}
+    }}
+  }},
+  tabs: {{
+    query: function(opts, cb) {{ cb && cb([{{url: 'https://example.com/test', title: 'Test'}}]); }}
+  }}
+}};
+window.fetch = function(url) {{
+  return Promise.resolve({{
+    ok: true,
+    status: 200,
+    json: function() {{
+      if (url.includes('/api/jobs')) return Promise.resolve({{jobs: window.__sample_jobs}});
+      return Promise.resolve({{jobs: window.__sample_jobs, download_dir: 'C:/downloads', success: true}});
+    }}
+  }});
+}};
+</script>
+"""
+        popup_html = popup_html.replace("<head>", "<head>" + popup_mock)
+        popup_test_script = """
+<script>
+document.addEventListener('DOMContentLoaded', async function() {
+  await new Promise(r => setTimeout(r, 120));
+  var res = { errors: window.__js_errors };
+  try {
+    var compTab = document.querySelector('[data-tab="completed"]');
+    if (compTab) compTab.click();
+    await new Promise(r => setTimeout(r, 60));
+
+    res.tab_completed = (document.getElementById('tabCountCompleted') || {}).textContent || '';
+    res.tab_active = (document.getElementById('tabCountActive') || {}).textContent || '';
+    res.cards = document.querySelectorAll('#jobsList .job-card').length;
+    res.group_cards = document.querySelectorAll('#jobsList .job-group-card').length;
+    var gCard = document.querySelector('#jobsList .job-group-card');
+    res.group_bytes = gCard ? ((gCard.querySelector('.job-bytes') || {}).textContent || '') : '';
+    var children = gCard ? gCard.querySelector('.popup-group-children') : null;
+    res.initially_expanded = !!(children && children.classList.contains('show'));
+    var toggleBtn = gCard ? gCard.querySelector('.popup-group-toggle-btn') : null;
+    if (toggleBtn) toggleBtn.click();
+    await new Promise(r => setTimeout(r, 40));
+    gCard = document.querySelector('#jobsList .job-group-card');
+    children = gCard ? gCard.querySelector('.popup-group-children') : null;
+    res.after_expand = !!(children && children.classList.contains('show'));
+    res.child_rows = gCard ? gCard.querySelectorAll('.popup-group-child').length : 0;
+  } catch (e) {
+    res.caught = String(e);
+  }
+  var div = document.createElement('div');
+  div.id = 'group-popup-result';
+  div.textContent = JSON.stringify(res);
+  document.body.appendChild(div);
+});
+</script>
+"""
+        popup_html = popup_html.replace("</body>", popup_test_script + "</body>")
+        popup_test_path = os.path.abspath("extension/_test_group_popup_dom.html")
+        with open(popup_test_path, "w", encoding="utf-8") as f:
+            f.write(popup_html)
+        try:
+            proc = subprocess.run(
+                [
+                    browser,
+                    "--headless",
+                    f"--user-data-dir={self.browser_profile}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--dump-dom",
+                    "--virtual-time-budget=2500",
+                    f"file:///{popup_test_path.replace(os.sep, '/')}",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            match = re.search(
+                r'<div id="group-popup-result">(.*?)</div>', proc.stdout
+            )
+            self.assertIsNotNone(
+                match, f"Popup group test div missing; stderr={proc.stderr[-1500:]}"
+            )
+            assert match is not None
+            data = json.loads(match.group(1))
+            self.assertEqual(data.get("errors"), [])
+            self.assertIsNone(data.get("caught"))
+            self.assertEqual(data.get("tab_completed"), "2")
+            self.assertEqual(data.get("tab_active"), "1")
+            self.assertEqual(data.get("cards"), 2)
+            self.assertEqual(data.get("group_cards"), 1)
+            self.assertIn("30.4 MB", data.get("group_bytes", ""))
+            self.assertFalse(data.get("initially_expanded"))
+            self.assertTrue(data.get("after_expand"))
+            self.assertEqual(data.get("child_rows"), 4)
+        finally:
+            if os.path.exists(popup_test_path):
+                os.remove(popup_test_path)
+
 
 if __name__ == "__main__":
     unittest.main()

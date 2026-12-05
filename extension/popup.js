@@ -891,12 +891,16 @@ async function fetchJobs() {
         totalSpeedText.textContent = stats.total_speed_str || "0 B/s";
       }
 
-      const activeCount = cachedJobs.filter((j) =>
-        ["queued", "resolving", "downloading", "paused"].includes(j.status)
+      const groups = buildPopupJobGroups(cachedJobs);
+      const activeCount = groups.filter((g) =>
+        ["queued", "resolving", "downloading", "paused"].includes(g.status)
       ).length;
-      const completedCount = cachedJobs.filter((j) => j.status === "completed").length;
-      const failedCount = cachedJobs.filter((j) => ["failed", "cancelled"].includes(j.status)).length;
-      const allCount = cachedJobs.length;
+      const completedCount = groups.filter((g) => g.status === "completed").length;
+      const failedCount = groups.filter((g) => ["failed", "cancelled"].includes(g.status)).length;
+      const allCount = groups.length;
+
+      const rawCompletedCount = cachedJobs.filter((j) => j.status === "completed").length;
+      const rawFailedCount = cachedJobs.filter((j) => ["failed", "cancelled"].includes(j.status)).length;
 
       if (tabCountActive) tabCountActive.textContent = activeCount;
       if (tabCountCompleted) tabCountCompleted.textContent = completedCount;
@@ -904,13 +908,13 @@ async function fetchJobs() {
       if (tabCountAll) tabCountAll.textContent = allCount;
 
       if (btnClearCompleted) {
-        btnClearCompleted.style.display = completedCount > 0 ? "inline-block" : "none";
+        btnClearCompleted.style.display = rawCompletedCount > 0 ? "inline-block" : "none";
       }
       if (btnClearFailed) {
-        btnClearFailed.style.display = failedCount > 0 ? "inline-block" : "none";
+        btnClearFailed.style.display = rawFailedCount > 0 ? "inline-block" : "none";
       }
       if (tabActionsBar) {
-        tabActionsBar.classList.toggle("show", completedCount > 0 || failedCount > 0);
+        tabActionsBar.classList.toggle("show", rawCompletedCount > 0 || rawFailedCount > 0);
       }
 
       renderJobs();
@@ -922,13 +926,162 @@ async function fetchJobs() {
   }
 }
 
+const popupExpandedGroups = new Set();
+
+function formatPopupBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const val = bytes / Math.pow(1024, idx);
+  return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(1)} ${units[idx]}`;
+}
+
+function formatPopupEta(seconds) {
+  if (!seconds || !isFinite(seconds) || seconds <= 0) return "";
+  const sec = Math.max(1, Math.round(seconds));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function computePopupGroupTitle(items, primary) {
+  const sf = extractSubfolderName(primary) || primary.subfolder || "";
+  if (sf) return sf;
+  if (primary && primary.source_title) return primary.source_title;
+  const names = items.map((j) => j.filename || "").filter(Boolean);
+  if (names.length > 0) {
+    const stripped = names.map((n) =>
+      n.replace(/(?:\.part\d+)?\.(?:zip|rar|7z|z\d+|r\d+|\d{3}|tar\.gz|tgz)$/i, "")
+    );
+    if (stripped[0] && stripped.every((s) => s === stripped[0])) {
+      return stripped[0];
+    }
+    return names[0];
+  }
+  return "다중 파일 다운로드";
+}
+
+function buildPopupJobGroups(jobs) {
+  const byGroup = new Map();
+  (jobs || []).forEach((job) => {
+    const gid = job.group_id || job.id;
+    if (!byGroup.has(gid)) byGroup.set(gid, []);
+    byGroup.get(gid).push(job);
+  });
+
+  const groups = [];
+  byGroup.forEach((rawItems, gid) => {
+    const items = rawItems.slice().sort((a, b) =>
+      (a.filename || "").localeCompare(b.filename || "", undefined, {
+        numeric: true,
+        sensitivity: "base",
+      })
+    );
+    const primary = items.find((j) => j.id === gid) || items[0];
+
+    let completedCount = 0;
+    let failedCount = 0;
+    let cancelledCount = 0;
+    let downloadingCount = 0;
+    let resolvingCount = 0;
+    let queuedCount = 0;
+    let pausedCount = 0;
+    let downloadedBytes = 0;
+    let totalBytes = 0;
+    let hasUnknownTotal = false;
+    let speedBps = 0;
+    let progressSum = 0;
+    let earliestCreated = "";
+    let latestCompleted = "";
+
+    items.forEach((j) => {
+      if (j.status === "completed") completedCount++;
+      else if (j.status === "failed") failedCount++;
+      else if (j.status === "cancelled") cancelledCount++;
+      else if (j.status === "downloading") downloadingCount++;
+      else if (j.status === "resolving") resolvingCount++;
+      else if (j.status === "queued") queuedCount++;
+      else if (j.status === "paused") pausedCount++;
+
+      const dlB = Number(j.downloaded_bytes || 0);
+      const totB = Number(j.total_bytes || 0);
+      if (j.status === "completed") {
+        const eff = totB > 0 ? totB : dlB;
+        downloadedBytes += eff;
+        totalBytes += eff;
+        progressSum += 100;
+      } else {
+        downloadedBytes += dlB;
+        if (totB > 0) totalBytes += totB;
+        else hasUnknownTotal = true;
+        progressSum += Number(j.progress || 0);
+      }
+
+      if (j.status === "downloading") speedBps += Number(j.speed_bps || 0);
+      const cAt = j.created_at || "";
+      if (cAt && (!earliestCreated || cAt < earliestCreated)) earliestCreated = cAt;
+      const finAt = j.completed_at || j.created_at || "";
+      if (finAt && (!latestCompleted || finAt > latestCompleted)) latestCompleted = finAt;
+    });
+
+    let status = "queued";
+    if (downloadingCount > 0) status = "downloading";
+    else if (resolvingCount > 0) status = "resolving";
+    else if (queuedCount > 0) status = "queued";
+    else if (pausedCount > 0) status = "paused";
+    else if (completedCount === items.length) status = "completed";
+    else if (failedCount > 0) status = "failed";
+    else if (cancelledCount > 0) status = "cancelled";
+
+    let progress = 0;
+    if (status === "completed") progress = 100;
+    else if (totalBytes > 0 && !hasUnknownTotal) {
+      progress = Math.min(100, Math.round((downloadedBytes / totalBytes) * 1000) / 10);
+    } else if (items.length > 0) {
+      progress = Math.min(100, Math.round((progressSum / items.length) * 10) / 10);
+    }
+
+    const etaStr =
+      status === "downloading" && speedBps > 0 && totalBytes > downloadedBytes
+        ? formatPopupEta((totalBytes - downloadedBytes) / speedBps)
+        : "";
+
+    groups.push({
+      id: gid,
+      isGroup: items.length > 1,
+      items,
+      primary,
+      status,
+      completedCount,
+      failedCount,
+      cancelledCount,
+      activeCount: downloadingCount + resolvingCount + queuedCount + pausedCount,
+      totalCount: items.length,
+      downloadedBytes,
+      totalBytes,
+      hasUnknownTotal,
+      progress,
+      speedBps,
+      etaStr,
+      created_at: earliestCreated || primary.created_at || "",
+      completed_at: latestCompleted || primary.completed_at || "",
+      displayTitle: items.length > 1 ? computePopupGroupTitle(items, primary) : (primary.filename || "파일"),
+    });
+  });
+
+  return groups;
+}
+
 function getSortedFilteredJobs() {
+  const groups = buildPopupJobGroups(cachedJobs);
   let filtered = [];
   const statusWeight = { downloading: 1, resolving: 2, queued: 3, paused: 4, completed: 5, failed: 6, cancelled: 7 };
 
   if (currentTab === "active") {
-    filtered = cachedJobs.filter((j) =>
-      ["queued", "resolving", "downloading", "paused"].includes(j.status)
+    filtered = groups.filter((g) =>
+      ["queued", "resolving", "downloading", "paused"].includes(g.status)
     );
     filtered.sort((a, b) => {
       const wa = statusWeight[a.status] || 99;
@@ -940,21 +1093,21 @@ function getSortedFilteredJobs() {
       return (a.created_at || "").localeCompare(b.created_at || "");
     });
   } else if (currentTab === "completed") {
-    filtered = cachedJobs.filter((j) => j.status === "completed");
+    filtered = groups.filter((g) => g.status === "completed");
     filtered.sort((a, b) => {
       const timeA = a.completed_at || a.created_at || "";
       const timeB = b.completed_at || b.created_at || "";
       return timeB.localeCompare(timeA);
     });
   } else if (currentTab === "failed") {
-    filtered = cachedJobs.filter((j) => ["failed", "cancelled"].includes(j.status));
+    filtered = groups.filter((g) => ["failed", "cancelled"].includes(g.status));
     filtered.sort((a, b) => {
       const timeA = a.completed_at || a.created_at || "";
       const timeB = b.completed_at || b.created_at || "";
       return timeB.localeCompare(timeA);
     });
   } else {
-    filtered = cachedJobs.slice().sort((a, b) => {
+    filtered = groups.slice().sort((a, b) => {
       const wa = statusWeight[a.status] || 99;
       const wb = statusWeight[b.status] || 99;
       const isAActive = wa <= 4;
@@ -1020,7 +1173,7 @@ function renderJobs() {
   const pageItems = filtered.slice(startIndex, endIndex);
 
   // 현재 페이지에 없는 기존 카드 제거
-  const targetIds = new Set(pageItems.map((j) => `job-${j.id}`));
+  const targetIds = new Set(pageItems.map((g) => (g.isGroup ? `group-${g.id}` : `job-${g.primary.id}`)));
   jobsList.querySelectorAll(".job-card").forEach((c) => {
     if (!targetIds.has(c.id)) {
       c.remove();
@@ -1028,21 +1181,43 @@ function renderJobs() {
   });
 
   // 기존 카드는 제자리(in-place) 업데이트하여 폴링 중 버튼 클릭 유실 및 깜빡임 방지
-  pageItems.forEach((job, idx) => {
-    const existing = document.getElementById(`job-${job.id}`);
-    if (existing && existing.dataset.status === job.status) {
-      updateJobCardInPlace(existing, job);
-      const currentAtIdx = jobsList.children[idx + 1]; // +1 because jobsEmpty is first child
-      if (currentAtIdx !== existing) {
-        jobsList.insertBefore(existing, currentAtIdx || null);
+  pageItems.forEach((group, idx) => {
+    if (group.isGroup) {
+      const domId = `group-${group.id}`;
+      const existing = document.getElementById(domId);
+      const groupSig = `${group.status}:${group.totalCount}:${group.completedCount}:${group.failedCount}:${popupExpandedGroups.has(group.id) ? 1 : 0}`;
+      if (existing && existing.dataset.groupSig === groupSig) {
+        updateGroupCardInPlace(existing, group);
+        const currentAtIdx = jobsList.children[idx + 1];
+        if (currentAtIdx !== existing) {
+          jobsList.insertBefore(existing, currentAtIdx || null);
+        }
+      } else {
+        const newCard = createGroupCard(group);
+        if (existing) {
+          jobsList.replaceChild(newCard, existing);
+        } else {
+          const currentAtIdx = jobsList.children[idx + 1];
+          jobsList.insertBefore(newCard, currentAtIdx || null);
+        }
       }
     } else {
-      const newCard = createJobCard(job);
-      if (existing) {
-        jobsList.replaceChild(newCard, existing);
-      } else {
+      const job = group.primary;
+      const existing = document.getElementById(`job-${job.id}`);
+      if (existing && existing.dataset.status === job.status) {
+        updateJobCardInPlace(existing, job);
         const currentAtIdx = jobsList.children[idx + 1];
-        jobsList.insertBefore(newCard, currentAtIdx || null);
+        if (currentAtIdx !== existing) {
+          jobsList.insertBefore(existing, currentAtIdx || null);
+        }
+      } else {
+        const newCard = createJobCard(job);
+        if (existing) {
+          jobsList.replaceChild(newCard, existing);
+        } else {
+          const currentAtIdx = jobsList.children[idx + 1];
+          jobsList.insertBefore(newCard, currentAtIdx || null);
+        }
       }
     }
   });
@@ -1237,6 +1412,212 @@ function createJobCard(job) {
 
   const deleteBtn = card.querySelector(".action-delete");
   if (deleteBtn) deleteBtn.addEventListener("click", () => handleJobAction(job.id, "delete"));
+
+  return card;
+}
+
+function updateGroupCardInPlace(card, group) {
+  const fillEl = card.querySelector(".group-progress-fill");
+  if (fillEl) {
+    fillEl.className = `job-progress-fill group-progress-fill ${group.status === "resolving" ? "indeterminate" : ""} status-${group.status}`;
+    fillEl.style.width = `${group.progress}%`;
+  }
+  const bytesEl = card.querySelector(".group-bytes");
+  if (bytesEl) {
+    bytesEl.textContent =
+      group.totalBytes > 0
+        ? `${formatPopupBytes(group.downloadedBytes)} / ${formatPopupBytes(group.totalBytes)}${group.hasUnknownTotal ? "+" : ""}`
+        : `${formatPopupBytes(group.downloadedBytes)} / 알 수 없음`;
+  }
+  const metaRight = card.querySelector(".group-meta-right");
+  if (metaRight) {
+    if (group.status === "downloading") {
+      let html = `<span>${escapeHtml(formatPopupBytes(group.speedBps))}/s</span>`;
+      if (group.etaStr) html += `<span style="color:var(--text-sub);">(${escapeHtml(group.etaStr)})</span>`;
+      metaRight.innerHTML = html;
+    } else if (group.status === "completed") {
+      metaRight.innerHTML = `<span style="color:var(--status-green);">100%</span>`;
+    } else {
+      metaRight.innerHTML = "";
+    }
+  }
+  group.items.forEach((child) => {
+    const cRow = card.querySelector(`[data-child-id="${child.id}"]`);
+    if (!cRow) return;
+    const cFill = cRow.querySelector(".job-progress-fill");
+    if (cFill) {
+      cFill.style.width = `${child.status === "completed" ? 100 : Math.min(100, Math.max(0, child.progress || 0))}%`;
+    }
+    const cBytes = cRow.querySelector(".popup-child-bytes");
+    if (cBytes) {
+      cBytes.textContent = `${child.downloaded_str || "0 B"} / ${child.total_str || "알 수 없음"}`;
+    }
+  });
+}
+
+function createGroupCard(group) {
+  const primary = group.primary;
+  const isExpanded = popupExpandedGroups.has(group.id);
+  const card = document.createElement("div");
+  card.className = "job-card job-group-card";
+  card.id = `group-${group.id}`;
+  card.dataset.status = group.status;
+  card.dataset.groupSig = `${group.status}:${group.totalCount}:${group.completedCount}:${group.failedCount}:${isExpanded ? 1 : 0}`;
+
+  const isCloud = Boolean(primary.is_cloud);
+  const serviceTagClass = getServiceTagClass(primary.service_name, isCloud);
+  const statusInfo = getStatusInfo(group.status, isCloud);
+  const subfolderName = extractSubfolderName(primary);
+  const displaySource = primary.source_title || (primary.source_url ? getDomainFromUrl(primary.source_url) : "");
+  const sourceHref = primary.source_url || primary.referer || "";
+
+  const pillText =
+    group.failedCount + group.cancelledCount > 0
+      ? `📦 ${group.completedCount}/${group.totalCount} (${group.failedCount + group.cancelledCount} 실패)`
+      : group.status === "completed"
+        ? `📦 ${group.totalCount}개 파일`
+        : `📦 ${group.completedCount}/${group.totalCount}`;
+
+  const bytesText =
+    group.totalBytes > 0
+      ? `${formatPopupBytes(group.downloadedBytes)} / ${formatPopupBytes(group.totalBytes)}${group.hasUnknownTotal ? "+" : ""}`
+      : `${formatPopupBytes(group.downloadedBytes)} / 알 수 없음`;
+
+  const hasDownloading = group.items.some((j) => j.status === "downloading");
+  const hasPaused = group.items.some((j) => j.status === "paused");
+  const hasFailed = group.items.some((j) => ["failed", "cancelled"].includes(j.status));
+  const hasActive = group.items.some((j) => ["downloading", "queued", "resolving", "paused"].includes(j.status));
+
+  let groupActionBtns = "";
+  if (hasDownloading) {
+    groupActionBtns += `<button type="button" class="job-action-btn group-action-pause" title="그룹 전체 일시정지"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg></button>`;
+  } else if (hasPaused) {
+    groupActionBtns += `<button type="button" class="job-action-btn group-action-resume" title="그룹 전체 재개"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg></button>`;
+  }
+  if (hasFailed || group.status === "completed") {
+    groupActionBtns += `<button type="button" class="job-action-btn group-action-retry" title="${hasFailed ? "실패 항목 다시 시도" : "그룹 전체 다시 다운로드"}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg></button>`;
+  }
+  if (hasActive) {
+    groupActionBtns += `<button type="button" class="job-action-btn group-action-cancel" title="그룹 전체 취소"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>`;
+  }
+  groupActionBtns += `<button type="button" class="job-action-btn btn-del group-action-delete" title="그룹 전체 목록에서 삭제"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></button>`;
+
+  const childrenHtml = group.items
+    .map((child) => {
+      const cStatus = getStatusInfo(child.status, isCloud);
+      const cProg = child.status === "completed" ? 100 : Math.min(100, Math.max(0, child.progress || 0));
+      return `
+        <div class="popup-group-child" data-child-id="${escapeHtml(child.id)}">
+          <div class="popup-group-child-top">
+            <span class="popup-group-child-name" title="${escapeHtml(child.filename)}">${escapeHtml(child.filename)}</span>
+            <div class="popup-group-child-actions">${renderActionButtons(child)}</div>
+          </div>
+          <div class="job-progress-track compact">
+            <div class="job-progress-fill status-${child.status}" style="width: ${cProg}%"></div>
+          </div>
+          <div class="popup-group-child-meta">
+            <span class="job-status-pill status-${child.status}">${cStatus.text}</span>
+            <span class="popup-child-bytes">${escapeHtml(child.downloaded_str || "0 B")} / ${escapeHtml(child.total_str || "알 수 없음")}</span>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const metaRightHtml =
+    group.status === "downloading"
+      ? `<span>${escapeHtml(formatPopupBytes(group.speedBps))}/s</span>${group.etaStr ? `<span style="color:var(--text-sub);">(${escapeHtml(group.etaStr)})</span>` : ""}`
+      : group.status === "completed"
+        ? `<span style="color:var(--status-green);">100%</span>`
+        : "";
+
+  card.innerHTML = `
+    <div class="job-header">
+      <div class="job-info-left">
+        <span class="job-service-tag ${serviceTagClass}">${escapeHtml(primary.service_name || "Direct")}</span>
+        ${subfolderName ? `<span class="job-folder-tag" title="저장 폴더: ${escapeHtml(subfolderName)}">📁 ${escapeHtml(subfolderName)}</span>` : ""}
+        <span class="popup-group-badge" title="클릭하여 파일 목록 펼치기/접기">${escapeHtml(pillText)}</span>
+        ${displaySource ? `<span class="job-source-tag" title="출처: ${escapeHtml(displaySource)}">${sourceHref ? `<a href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer">📝 ${escapeHtml(displaySource)} ↗</a>` : `📝 ${escapeHtml(displaySource)}`}</span>` : ""}
+      </div>
+      <div class="job-actions">
+        ${groupActionBtns}
+      </div>
+    </div>
+    <div class="job-title-row popup-group-title-row">
+      <span class="job-title" title="${escapeHtml(group.displayTitle)}">${escapeHtml(group.displayTitle)}</span>
+      <button type="button" class="popup-group-toggle-btn">${isExpanded ? "접기 ▲" : `${group.totalCount}개 보기 ▼`}</button>
+    </div>
+    <div class="job-progress-track">
+      <div class="job-progress-fill group-progress-fill ${group.status === "resolving" ? "indeterminate" : ""} status-${group.status}" style="width: ${group.progress}%"></div>
+    </div>
+    <div class="job-meta">
+      <div class="job-meta-left">
+        <span class="job-status-pill status-${group.status}">${statusInfo.text} (${group.completedCount}/${group.totalCount})</span>
+        <span class="job-bytes group-bytes">${escapeHtml(bytesText)}</span>
+      </div>
+      <div class="job-meta-right group-meta-right">${metaRightHtml}</div>
+    </div>
+    <div class="popup-group-children ${isExpanded ? "show" : ""}">
+      ${childrenHtml}
+    </div>
+  `;
+
+  const toggleGroup = () => {
+    if (popupExpandedGroups.has(group.id)) {
+      popupExpandedGroups.delete(group.id);
+    } else {
+      popupExpandedGroups.add(group.id);
+    }
+    renderJobs();
+  };
+
+  const toggleBtn = card.querySelector(".popup-group-toggle-btn");
+  if (toggleBtn) toggleBtn.addEventListener("click", toggleGroup);
+  const badgeEl = card.querySelector(".popup-group-badge");
+  if (badgeEl) badgeEl.addEventListener("click", toggleGroup);
+
+  const runGroupAction = async (action) => {
+    let targets = group.items;
+    if (action === "pause") targets = group.items.filter((j) => ["downloading", "queued"].includes(j.status));
+    else if (action === "resume") targets = group.items.filter((j) => j.status === "paused");
+    else if (action === "retry") {
+      const failed = group.items.filter((j) => ["failed", "cancelled"].includes(j.status));
+      targets = failed.length > 0 ? failed : group.items;
+    } else if (action === "cancel") {
+      targets = group.items.filter((j) => ["downloading", "queued", "resolving", "paused"].includes(j.status));
+    }
+    if (action === "delete") popupExpandedGroups.delete(group.id);
+    for (const t of targets) {
+      await handleJobAction(t.id, action);
+    }
+  };
+
+  const gPause = card.querySelector(".group-action-pause");
+  if (gPause) gPause.addEventListener("click", () => runGroupAction("pause"));
+  const gResume = card.querySelector(".group-action-resume");
+  if (gResume) gResume.addEventListener("click", () => runGroupAction("resume"));
+  const gRetry = card.querySelector(".group-action-retry");
+  if (gRetry) gRetry.addEventListener("click", () => runGroupAction("retry"));
+  const gCancel = card.querySelector(".group-action-cancel");
+  if (gCancel) gCancel.addEventListener("click", () => runGroupAction("cancel"));
+  const gDelete = card.querySelector(".group-action-delete");
+  if (gDelete) gDelete.addEventListener("click", () => runGroupAction("delete"));
+
+  // 개별 파일 액션 버튼 바인딩
+  card.querySelectorAll(".popup-group-child").forEach((row) => {
+    const cid = row.getAttribute("data-child-id");
+    if (!cid) return;
+    const pBtn = row.querySelector(".action-pause");
+    if (pBtn) pBtn.addEventListener("click", () => handleJobAction(cid, "pause"));
+    const rBtn = row.querySelector(".action-resume");
+    if (rBtn) rBtn.addEventListener("click", () => handleJobAction(cid, "resume"));
+    const rtBtn = row.querySelector(".action-retry");
+    if (rtBtn) rtBtn.addEventListener("click", () => handleJobAction(cid, "retry"));
+    const cBtn = row.querySelector(".action-cancel");
+    if (cBtn) cBtn.addEventListener("click", () => handleJobAction(cid, "cancel"));
+    const dBtn = row.querySelector(".action-delete");
+    if (dBtn) dBtn.addEventListener("click", () => handleJobAction(cid, "delete"));
+  });
 
   return card;
 }

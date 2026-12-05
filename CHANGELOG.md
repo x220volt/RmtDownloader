@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.1.81] - 2026-12-05
+- **✨ 기능 개선**:
+  - **다중 파일 다운로드 그룹 카드 통합 표시 (`downloader/manager.py`, `static/js/app.js`, `static/css/style.css`, `extension/popup.js`, `extension/popup.css`)**:
+    - 한 번의 요청·게시글에서 여러 분할/첨부 파일(`.zip`, `.z01`, `.z02`, `.z03` 등)이 동시에 다운로드될 때 각각 별도의 카드로 나열되지 않고 하나의 접기/펼치기 그룹 카드로 묶어 표시하도록 개선.
+    - `DownloadJob.to_dict()`에 `group_id`를 노출하고, `DownloadManager.add_urls()`에서 동일 `source_url`로 일괄 등록된 항목에도 공통 `group_id`를 부여.
+    - 웹 대시보드와 크롬 확장 팝업 모두 그룹 합산 진행률·용량·속도·남은 시간·파일 개수 배지 표시, 개별 파일 목록 접기/펼치기 토글, 그룹 전체 일시정지/재개/재시도/취소/삭제 및 개별 파일 액션을 지원.
+
+---
+
 ## [v0.1.80] - 2026-12-03
 - **🐛 버그 수정**:
   - **원본 페이지 캡처(`PageCapture`)가 바이너리 직링크를 크롬으로 열어 4회 중복 다운로드하던 문제 수정 (`downloader/manager.py`, `downloader/browser_solver.py`)**:

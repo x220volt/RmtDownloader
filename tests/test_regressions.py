@@ -3590,6 +3590,63 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             finally:
                 dm.stop()
 
+    def test_multi_file_download_group_id_and_batch_grouping(self):
+        import tempfile
+
+        from downloader.manager import DownloadJob, DownloadManager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.object(DownloadManager, "_start_workers"):
+                dm = DownloadManager(
+                    settings_getter=lambda: dict(
+                        config.DEFAULT_SETTINGS,
+                        download_dir=tmp_dir,
+                        max_concurrent_downloads=1,
+                    ),
+                    jobs_file=Path(tmp_dir) / "jobs.json",
+                )
+            try:
+                # 1. to_dict()에 group_id가 포함되는지 검증
+                j1 = DownloadJob(
+                    "https://example.com/a.zip",
+                    tmp_dir,
+                    options={"group_id": "grp-123"},
+                )
+                self.assertEqual(j1.to_dict()["group_id"], "grp-123")
+
+                j_single = DownloadJob("https://example.com/solo.zip", tmp_dir)
+                self.assertEqual(j_single.to_dict()["group_id"], j_single.id)
+
+                # 2. 같은 source_url을 가진 배치 추가 항목들이 동일한 group_id를 공유하는지 검증
+                post_url = "https://blog.naver.com/catdog77777/224479656272"
+                added = dm.add_urls(
+                    [
+                        {
+                            "url": "https://download.blog.naver.com/open/1/game.zip",
+                            "filename": "game.zip",
+                            "options": {"source_url": post_url, "source_title": "[PSP] 하야리가미"},
+                        },
+                        {
+                            "url": "https://download.blog.naver.com/open/2/game.z01",
+                            "filename": "game.z01",
+                            "options": {"source_url": post_url, "source_title": "[PSP] 하야리가미"},
+                        },
+                        {
+                            "url": "https://example.com/unrelated.zip",
+                            "filename": "unrelated.zip",
+                            "options": {},
+                        },
+                    ]
+                )
+                self.assertEqual(len(added), 3)
+                g0 = added[0].to_dict()["group_id"]
+                g1 = added[1].to_dict()["group_id"]
+                g2 = added[2].to_dict()["group_id"]
+                self.assertEqual(g0, g1)
+                self.assertNotEqual(g0, g2)
+            finally:
+                dm.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
