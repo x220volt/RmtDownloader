@@ -3947,6 +3947,37 @@ class GigaFileBundleResolverTests(unittest.TestCase):
                 self.assertFalse(s_after["gdrive_oauth_connected"])
                 self.assertEqual(s_after["gdrive_account_email"], "")
 
+    def test_naver_blog_apostfiles_json_parse_extraction(self):
+        """네이버 블로그 aPostFiles[1] = JSON.parse('...'.replace(/\\\\'/g, '')) 첨부파일을 추출해야 합니다."""
+        from downloader.resolvers.webpage import WebPageResolver
+
+        sample_html = """
+        <html>
+        <head><title>파이널 판타지 택틱스 어드밴스 한글화 패치 ver. 0.9 Beta : 네이버 블로그</title></head>
+        <body>
+        <div id="postViewArea"><p>패치 안내</p></div>
+        <script>
+        aPostFiles = [];
+        aPostFiles[1] = JSON.parse('[{"encodedAttachFileName": "ffta-korean_0.9_beta-dimanche00.zip","encodedAttachFileUrl": "https://download.blog.naver.com/open/abc123/token/ffta-korean_0.9_beta-dimanche00.zip","encodedAttachFileNameByUTF8": "ffta-korean_0.9_beta-dimanche00.zip"}]'.replace(/\\\\'/g, ''));
+        </script>
+        </body>
+        </html>
+        """
+        title, candidates = WebPageResolver().extract_candidates_from_html(
+            sample_html,
+            "https://blog.naver.com/PostView.naver?blogId=dimanche00&logNo=30029301048",
+        )
+        self.assertIn("파이널 판타지 택틱스 어드밴스", title)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(
+            candidates[0]["url"],
+            "https://download.blog.naver.com/open/abc123/token/ffta-korean_0.9_beta-dimanche00.zip",
+        )
+        self.assertEqual(
+            candidates[0]["name"],
+            "ffta-korean_0.9_beta-dimanche00.zip",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

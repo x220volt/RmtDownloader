@@ -787,28 +787,60 @@ class WebPageResolver(BaseResolver):
             if not _is_image_url_or_name(fn) and not _is_image_url_or_name(href):
                 _add_candidate(direct_file_candidates, href, name=sanitize_filename(fn))
 
-        # 3. 네이버 블로그 첨부파일 메타데이터 (encodedAttachFileData) 확인
+        # 3. 네이버 블로그 첨부파일 메타데이터 (encodedAttachFileData 및 aPostFiles[N]) 확인
+        def _collect_naver_blog_attach_items(items_obj) -> None:
+            if not isinstance(items_obj, list):
+                return
+            for item in items_obj:
+                if not isinstance(item, dict):
+                    continue
+                f_url = (
+                    item.get("encodedAttachFileUrl")
+                    or item.get("attachFileUrl")
+                    or item.get("encodedAttachFileUrlByMS949")
+                )
+                f_name = (
+                    item.get("encodedAttachFileNameByUTF8")
+                    or item.get("encodedAttachFileName")
+                    or item.get("attachFileName")
+                    or ""
+                )
+                if f_url:
+                    _add_candidate(
+                        direct_file_candidates,
+                        str(f_url).strip(),
+                        name=sanitize_filename(unquote(str(f_name))) if f_name else "",
+                    )
+
         m_naver_files = re.search(r"encodedAttachFileData\s*=\s*'([^']+)'", html_text)
         if m_naver_files:
             try:
-                attach_list = json.loads(unquote(m_naver_files.group(1)))
-                for item in attach_list:
-                    f_url = item.get("encodedAttachFileUrl") or item.get(
-                        "attachFileUrl"
-                    )
-                    f_name = (
-                        item.get("encodedAttachFileName")
-                        or item.get("attachFileName")
-                        or ""
-                    )
-                    if f_url:
-                        _add_candidate(
-                            direct_file_candidates,
-                            f_url,
-                            name=sanitize_filename(unquote(f_name)),
-                        )
+                _collect_naver_blog_attach_items(
+                    json.loads(unquote(m_naver_files.group(1)))
+                )
             except Exception:
                 pass
+
+        for q_char, raw_json in re.findall(
+            r"aPostFiles\[\d+\]\s*=\s*JSON\.parse\(\s*(['\"])((?:\\.|(?!\1).)*)\1",
+            html_text,
+            re.S,
+        ):
+            parsed_items = None
+            candidates_to_try = [raw_json]
+            if q_char == "'":
+                candidates_to_try.append(raw_json.replace("\\'", "'"))
+                candidates_to_try.append(raw_json.replace("\\'", ""))
+            else:
+                candidates_to_try.append(raw_json.replace('\\"', '"'))
+            for candidate_str in candidates_to_try:
+                try:
+                    parsed_items = json.loads(candidate_str)
+                    break
+                except Exception:
+                    continue
+            if parsed_items:
+                _collect_naver_blog_attach_items(parsed_items)
 
         # 4. Kone.gg SSR 바이너리 데이터 (api.kone.gg/v1/article/get) 확인
         from ..kone_watcher import extract_kone_ssr_strings_from_soup

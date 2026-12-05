@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.1.85] - 2026-12-05
+- **🐛 버그 수정**:
+  - **네이버 블로그 `aPostFiles[N]` 첨부파일 추출 누락 수정 (`downloader/resolvers/webpage.py`)**:
+    - 기존 `encodedAttachFileData` 외에 `aPostFiles[N] = JSON.parse('...'.replace(/\\'/g, ''))` 형태로 제공되는 네이버 블로그 첨부파일 메타데이터도 파싱하도록 추가(`encodedAttachFileNameByUTF8` 우선 적용).
+
+---
+
 ## [v0.1.84] - 2026-12-05
 - **🐛 버그 수정**:
   - **네이버 카페 게시글에 직접 첨부파일과 본문 외부 링크(Google Drive 등)가 함께 있을 때 본문 링크가 누락되던 문제 수정 (`downloader/resolvers/naver_cafe.py`, `downloader/manager.py`)**:
