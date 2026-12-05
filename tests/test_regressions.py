@@ -3647,6 +3647,59 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             finally:
                 dm.stop()
 
+    def test_gdrive_cookie_fields_persist_in_settings_api(self):
+        """POST /api/settings 및 GET /api/settings에서 gdrive_sid/hsid/ssid/cookie가 왕복 보존되어야 합니다."""
+        import app as app_module
+        import config as config_module
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_cfg = Path(tmpdir) / "settings.json"
+            tmp_dl = Path(tmpdir) / "downloads"
+            with (
+                patch.object(config_module, "CONFIG_FILE", tmp_cfg),
+                patch.object(app_module.kone_watcher, "restart"),
+                patch.object(app_module.download_manager, "configure_workers"),
+            ):
+                config_module.save_settings(
+                    {
+                        "auth_enabled": False,
+                        "download_dir": str(tmp_dl),
+                    }
+                )
+                client = app_module.app.test_client()
+
+                post_resp = client.post(
+                    "/api/settings",
+                    json={
+                        "download_dir": str(tmp_dl),
+                        "gdrive_sid": "  g.a000TEST_SID_VALUE  ",
+                        "gdrive_hsid": "TEST_HSID==",
+                        "gdrive_ssid": "TEST_SSID_123",
+                        "gdrive_cookie": "SID=full_val; HSID=full_hsid",
+                    },
+                )
+                self.assertEqual(post_resp.status_code, 200)
+                post_data = post_resp.get_json()
+                self.assertTrue(post_data["success"])
+                self.assertEqual(post_data["settings"]["gdrive_sid"], "g.a000TEST_SID_VALUE")
+                self.assertEqual(post_data["settings"]["gdrive_hsid"], "TEST_HSID==")
+                self.assertEqual(post_data["settings"]["gdrive_ssid"], "TEST_SSID_123")
+                self.assertEqual(
+                    post_data["settings"]["gdrive_cookie"],
+                    "SID=full_val; HSID=full_hsid",
+                )
+
+                get_resp = client.get("/api/settings")
+                self.assertEqual(get_resp.status_code, 200)
+                get_data = get_resp.get_json()
+                self.assertEqual(get_data["gdrive_sid"], "g.a000TEST_SID_VALUE")
+                self.assertEqual(get_data["gdrive_hsid"], "TEST_HSID==")
+                self.assertEqual(get_data["gdrive_ssid"], "TEST_SSID_123")
+                self.assertEqual(
+                    get_data["gdrive_cookie"],
+                    "SID=full_val; HSID=full_hsid",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

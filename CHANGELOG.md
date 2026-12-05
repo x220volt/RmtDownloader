@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.1.82] - 2026-12-05
+- **🐛 버그 수정**:
+  - **구글 드라이브 쿠키(`SID`/`HSID`/`SSID`) 저장 및 재조회 누락 수정 (`app.py`, `downloader/resolvers/gdrive.py`)**:
+    - `GET /api/settings` 및 `POST /api/settings` 응답에 `gdrive_sid`, `gdrive_hsid`, `gdrive_ssid`(및 `gofile_token`)를 포함해 설정 창 재오픈 시 입력값이 비어 보이거나 다른 설정 저장 시 기존 쿠키가 빈 문자열로 덮어씌워지던 문제를 수정.
+    - `POST /api/settings`에서 쿠키/토큰 문자열 필드의 앞뒤 공백 제거 및 `None` 방지 정규화 적용.
+    - `GoogleDriveResolver`에서 쿠키 값 자체에 `=`(Base64 패딩 등)가 포함된 경우 `SID=`/`HSID=`/`SSID=` 접두어가 누락되지 않도록 판별 로직 보완.
+
+---
+
 ## [v0.1.81] - 2026-12-05
 - **✨ 기능 개선**:
   - **다중 파일 다운로드 그룹 카드 통합 표시 (`downloader/manager.py`, `static/js/app.js`, `static/css/style.css`, `extension/popup.js`, `extension/popup.css`)**:

@@ -1684,6 +1684,9 @@ def get_settings():
             "max_concurrent_downloads": s.get("max_concurrent_downloads", 3),
             "gofile_token": s.get("gofile_token", ""),
             "gdrive_cookie": s.get("gdrive_cookie", ""),
+            "gdrive_sid": s.get("gdrive_sid", ""),
+            "gdrive_hsid": s.get("gdrive_hsid", ""),
+            "gdrive_ssid": s.get("gdrive_ssid", ""),
             "terabox_cookie": s.get("terabox_cookie", ""),
             "naver_cafe_cookie": s.get("naver_cafe_cookie", ""),
             "terabox_password": s.get("terabox_password", ""),
@@ -1795,6 +1798,19 @@ def update_settings():
         except (ValueError, TypeError):
             pass
 
+    # 5. 쿠키/토큰 문자열 필드 정규화 (None 방지 및 앞뒤 공백 제거)
+    for key in (
+        "gofile_token",
+        "terabox_cookie",
+        "naver_cafe_cookie",
+        "gdrive_cookie",
+        "gdrive_sid",
+        "gdrive_hsid",
+        "gdrive_ssid",
+    ):
+        if key in data:
+            data[key] = str(data.get(key) or "").strip()
+
     updated = save_settings(data)
     app.permanent_session_lifetime = timedelta(
         days=int(updated.get("session_lifetime_days", 30))
@@ -1813,8 +1829,12 @@ def update_settings():
                 "download_dir": updated.get("download_dir"),
                 "max_concurrent_downloads": updated.get("max_concurrent_downloads"),
                 "auth_username": updated.get("auth_username"),
+                "gofile_token": updated.get("gofile_token", ""),
                 "terabox_cookie": updated.get("terabox_cookie"),
                 "gdrive_cookie": updated.get("gdrive_cookie"),
+                "gdrive_sid": updated.get("gdrive_sid", ""),
+                "gdrive_hsid": updated.get("gdrive_hsid", ""),
+                "gdrive_ssid": updated.get("gdrive_ssid", ""),
                 "naver_cafe_cookie": updated.get("naver_cafe_cookie"),
                 "terabox_password": updated.get("terabox_password"),
                 "auto_passwords": updated.get(

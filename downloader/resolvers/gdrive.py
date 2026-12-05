@@ -133,13 +133,13 @@ class GoogleDriveResolver(BaseResolver):
                 parts = []
                 if s.get("gdrive_sid"):
                     sid = s["gdrive_sid"].strip()
-                    parts.append(f"SID={sid}" if "=" not in sid else sid)
+                    parts.append(sid if sid.upper().startswith("SID=") else f"SID={sid}")
                 if s.get("gdrive_hsid"):
                     hsid = s["gdrive_hsid"].strip()
-                    parts.append(f"HSID={hsid}" if "=" not in hsid else hsid)
+                    parts.append(hsid if hsid.upper().startswith("HSID=") else f"HSID={hsid}")
                 if s.get("gdrive_ssid"):
                     ssid = s["gdrive_ssid"].strip()
-                    parts.append(f"SSID={ssid}" if "=" not in ssid else ssid)
+                    parts.append(ssid if ssid.upper().startswith("SSID=") else f"SSID={ssid}")
 
                 if parts:
                     cookie_val = "; ".join(parts)
@@ -458,13 +458,13 @@ class GoogleDriveResolver(BaseResolver):
                 parts = []
                 if s.get("gdrive_sid"):
                     sid = s["gdrive_sid"].strip()
-                    parts.append(f"SID={sid}" if "=" not in sid else sid)
+                    parts.append(sid if sid.upper().startswith("SID=") else f"SID={sid}")
                 if s.get("gdrive_hsid"):
                     hsid = s["gdrive_hsid"].strip()
-                    parts.append(f"HSID={hsid}" if "=" not in hsid else hsid)
+                    parts.append(hsid if hsid.upper().startswith("HSID=") else f"HSID={hsid}")
                 if s.get("gdrive_ssid"):
                     ssid = s["gdrive_ssid"].strip()
-                    parts.append(f"SSID={ssid}" if "=" not in ssid else ssid)
+                    parts.append(ssid if ssid.upper().startswith("SSID=") else f"SSID={ssid}")
 
                 if parts:
                     cookie_val = "; ".join(parts)
