@@ -15,6 +15,7 @@ from ..url_helper import (
     clean_url,
     decode_base64_string,
     parse_download_candidates,
+    unwrap_youtube_redirect,
     with_password,
 )
 from .base import BaseResolver
@@ -62,6 +63,8 @@ COMMUNITY_HOSTS = (
     "gitbook.io",
     "wordpress.com",
     "wixsite.com",
+    "youtube.com",
+    "youtu.be",
 )
 
 # 일반 웹사이트에서 게시글/문서 뷰어로 판단할 경로 패턴
@@ -223,10 +226,73 @@ IMAGE_EXTENSIONS = (
 TITLE_SUFFIX_REGEX = re.compile(
     r"\s*(?:"
     r"-\s*[^-|]+\s*\|\s*(?:Kone|코네).*|"
-    r"[-|:]\s*(?:[^-|:]*(?:갤러리|디시인사이드|dcinside|아카라이브|arca\.live|루리웹|네이버\s*블로그|클리앙|에펨코리아|인벤|퀘이사존|Kone|코네).*)"
+    r"[-|:]\s*(?:[^-|:]*(?:갤러리|디시인사이드|dcinside|아카라이브|arca\.live|루리웹|네이버\s*블로그|클리앙|에펨코리아|인벤|퀘이사존|Kone|코네|YouTube).*)"
     r")$",
     re.I,
 )
+
+
+def _is_youtube_page_url(url: str) -> bool:
+    if not url:
+        return False
+    try:
+        host = (urlparse(url.strip()).hostname or "").lower()
+        return (
+            host == "youtube.com"
+            or host.endswith(".youtube.com")
+            or host == "youtu.be"
+            or host.endswith(".youtu.be")
+        )
+    except Exception:
+        return False
+
+
+def _extract_youtube_info(html_text: str) -> tuple[str, str, list[str]]:
+    """YouTube 페이지 HTML에서 (영상 제목, 설명 텍스트, 설명란 리다이렉트 해제 URL 목록)을 추출합니다."""
+    yt_title = ""
+    yt_desc = ""
+    redirect_urls: list[str] = []
+
+    if not html_text:
+        return yt_title, yt_desc, redirect_urls
+
+    # 1. ytInitialPlayerResponse JSON 안전 파싱 (videoDetails.title / shortDescription)
+    decoder = json.JSONDecoder()
+    for m_pr in re.finditer(r"ytInitialPlayerResponse\s*=\s*\{", html_text):
+        brace_idx = m_pr.end() - 1
+        try:
+            obj, _end = decoder.raw_decode(html_text, brace_idx)
+            if isinstance(obj, dict):
+                vd = obj.get("videoDetails") or {}
+                if isinstance(vd, dict):
+                    yt_title = str(vd.get("title") or "").strip()
+                    yt_desc = str(vd.get("shortDescription") or "").strip()
+                    if yt_title or yt_desc:
+                        break
+        except Exception:
+            continue
+
+    # 2. 영상 설명(event=video_description) 내 youtube.com/redirect?q=... 링크 추출
+    seen_redir: set[str] = set()
+    for m_redir in re.finditer(
+        r"https?://(?:www\.|m\.)?youtube\.com/redirect\?[^\"'<>\s]+",
+        html_text,
+        re.I,
+    ):
+        raw_redir = (
+            m_redir.group(0)
+            .replace("\\u0026", "&")
+            .replace("&amp;", "&")
+            .rstrip("\\")
+        )
+        if "event=video_description" not in raw_redir:
+            continue
+        target = unwrap_youtube_redirect(raw_redir)
+        if target and target != raw_redir and target not in seen_redir:
+            seen_redir.add(target)
+            redirect_urls.append(target)
+
+    return yt_title, yt_desc, redirect_urls
 
 # 게시글 본문 설치 안내 등에 참고용으로 자주 링크되는 범용 보조 패처/에뮬레이터 유틸리티 도구 패턴
 UTILITY_TOOL_REGEX = re.compile(
@@ -620,6 +686,52 @@ class WebPageResolver(BaseResolver):
                     "options": cand_opts,
                 }
             )
+
+        # 0. YouTube 영상 페이지인 경우 영상 제목, 설명(shortDescription), 설명란 리다이렉트(q=...) 링크 우선 추출
+        if _is_youtube_page_url(page_url):
+            yt_title, yt_desc, yt_redirect_urls = _extract_youtube_info(html_text)
+            if yt_title:
+                post_title = sanitize_folder_name(fix_mojibake(yt_title)) or post_title
+            yt_pwd = ""
+            if yt_desc:
+                yt_pwd_m = PASSWORD_REGEX.search(yt_desc)
+                yt_pwd = yt_pwd_m.group(1).strip() if yt_pwd_m else ""
+                for yc in parse_download_candidates(
+                    raw_text=yt_desc, single_referer=page_url
+                ):
+                    yc_url = unwrap_youtube_redirect(str(yc.get("url") or "").strip())
+                    if not yc_url or _is_youtube_page_url(yc_url):
+                        continue
+                    yc_opts = dict(yc.get("options") or {})
+                    yc_pwd = yc_opts.get("password") or yt_pwd
+                    if _is_cloud_service_url(yc_url):
+                        _add_candidate(
+                            cloud_candidates,
+                            yc_url,
+                            name=yc.get("name", ""),
+                            pwd=yc_pwd,
+                            extra_opts=yc_opts,
+                        )
+                    elif _has_downloadable_extension(
+                        yc_url
+                    ) and not _is_image_url_or_name(yc_url):
+                        _add_candidate(
+                            direct_file_candidates,
+                            yc_url,
+                            name=yc.get("name", ""),
+                            pwd=yc_pwd,
+                            extra_opts=yc_opts,
+                        )
+            for redir_target in yt_redirect_urls:
+                if _is_youtube_page_url(redir_target):
+                    continue
+                if _is_cloud_service_url(redir_target):
+                    _add_candidate(cloud_candidates, redir_target, pwd=yt_pwd)
+                elif _has_downloadable_extension(
+                    redir_target
+                ) and not _is_image_url_or_name(redir_target):
+                    _add_candidate(direct_file_candidates, redir_target, pwd=yt_pwd)
+            return post_title, cloud_candidates + direct_file_candidates
 
         # 1. 본문 컨테이너 내부의 <a> 태그 및 텍스트(Base64/난독화 링크/암호 포함) 정밀 스캔
         for container in containers:

@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.1.86] - 2026-12-06
+- **✨ 신규 기능**:
+  - **YouTube 영상 설명란 다운로드 링크 추출 및 리다이렉트 자동 언래핑 지원 (`downloader/url_helper.py`, `downloader/resolvers/webpage.py`, `extension/popup.js`)**:
+    - `youtube.com/watch`, `youtu.be` 등 유튜브 영상 URL 입력 시 `ytInitialPlayerResponse`의 영상 제목(서브폴더명)·설명란(`shortDescription`) 및 `event=video_description` 리다이렉트 링크에서 Google Drive·클라우드·압축파일 다운로드 링크를 자동 추출해 다운로드하도록 지원.
+    - `youtube.com/redirect?...&q=...` 리다이렉트 링크를 직접 입력하거나 크롬 확장 프로그램으로 스캔할 때도 실제 대상 URL(`q`)로 자동 전개되도록 개선.
+
+---
+
 ## [v0.1.85] - 2026-12-05
 - **🐛 버그 수정**:
   - **네이버 블로그 `aPostFiles[N]` 첨부파일 추출 누락 수정 (`downloader/resolvers/webpage.py`)**:

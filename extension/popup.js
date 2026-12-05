@@ -2788,8 +2788,18 @@ async function extractPageDownloadLinksInPage() {
     // 2. 일반 <a> 태그 스캔
     const anchors = Array.from(doc.querySelectorAll("a[href]"));
     for (const a of anchors) {
-      const href = (a.href || "").trim();
+      let href = (a.href || "").trim();
       if (!href || href.startsWith("javascript:") || href.startsWith("#")) continue;
+
+      // YouTube 설명/댓글 리다이렉트 링크(youtube.com/redirect?...&q=...) 자동 전개
+      if (/^https?:\/\/(?:www\.|m\.)?youtube\.com\/redirect\?/i.test(href)) {
+        try {
+          const qTarget = new URL(href).searchParams.get("q");
+          if (qTarget && /^(?:https?:\/\/|magnet:\?)/i.test(qTarget.trim())) {
+            href = qTarget.trim();
+          }
+        } catch (e) {}
+      }
 
       if (isNaverCafe && /cafe\.naver\.com\/(?:[A-Za-z0-9_-]+\/\d+|ArticleRead\.nhn\?)/i.test(href)) {
         continue;

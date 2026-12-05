@@ -3978,6 +3978,39 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             "ffta-korean_0.9_beta-dimanche00.zip",
         )
 
+    def test_youtube_description_and_redirect_extraction(self):
+        """YouTube 영상 설명란 링크 및 youtube.com/redirect?q=... 링크를 추출/언래핑해야 합니다."""
+        from downloader.resolvers.webpage import WebPageResolver
+        from downloader.url_helper import clean_url, unwrap_youtube_redirect
+
+        redir = (
+            "https://www.youtube.com/redirect?event=video_description"
+            "&redir_token=QUlxb01IWTlIUEI0Yk1Xc05QczJaMFBP"
+            "&q=https%3A%2F%2Fdrive.google.com%2Ffile%2Fd%2F1WhO0zTDwuhlrJx376P4GEA_h1ZNCYVvd%2Fview%3Fusp%3Ddrive_link"
+            "&v=Kxn7tK7eSOY"
+        )
+        expected = "https://drive.google.com/file/d/1WhO0zTDwuhlrJx376P4GEA_h1ZNCYVvd/view?usp=drive_link"
+        self.assertEqual(unwrap_youtube_redirect(redir), expected)
+        self.assertEqual(clean_url(redir), expected)
+
+        yt_html = """
+        <html><head><title>록맨제로3 완전 한글화 패치 배포 - YouTube</title></head><body>
+        <script>
+        var ytInitialPlayerResponse = {"videoDetails":{"videoId":"Kxn7tK7eSOY","title":"록맨제로3 완전 한글화 패치 배포(2022.06.11 갱신)","shortDescription":"설명입니다\\nhttps://drive.google.com/file/d/1WhO0zTDwuhlrJx376P4GEA_h1ZNCYVvd/view?usp=drive_link\\n감사합니다"}};
+        var ytInitialData = {"url":"https://www.youtube.com/redirect?event=video_description\\u0026q=https%3A%2F%2Fdrive.google.com%2Ffile%2Fd%2F1WhO0zTDwuhlrJx376P4GEA_h1ZNCYVvd%2Fview%3Fusp%3Ddrive_link"};
+        </script>
+        </body></html>
+        """
+        title, candidates = WebPageResolver().extract_candidates_from_html(
+            yt_html,
+            "https://www.youtube.com/watch?v=Kxn7tK7eSOY",
+        )
+        self.assertEqual(title, "록맨제로3 완전 한글화 패치 배포(2022.06.11 갱신)")
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["url"], expected)
+        self.assertTrue(WebPageResolver().can_handle("https://www.youtube.com/watch?v=Kxn7tK7eSOY"))
+        self.assertTrue(WebPageResolver().can_handle("https://youtu.be/Kxn7tK7eSOY"))
+
 
 if __name__ == "__main__":
     unittest.main()

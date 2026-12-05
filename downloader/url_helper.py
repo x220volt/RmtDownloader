@@ -629,6 +629,26 @@ def with_password(url: str, password: str) -> str:
     return urlunparse(parsed._replace(query=query))
 
 
+def unwrap_youtube_redirect(url: str) -> str:
+    """YouTube 설명/댓글 리다이렉트 URL(youtube.com/redirect?...&q=...)에서 실제 대상 URL을 추출합니다."""
+    if not url or not isinstance(url, str):
+        return url
+    try:
+        parsed = urlparse(url.strip())
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").rstrip("/").lower()
+        if (host == "youtube.com" or host.endswith(".youtube.com")) and path == "/redirect":
+            qs = parse_qs(parsed.query)
+            q_vals = qs.get("q")
+            if q_vals and q_vals[0]:
+                target = q_vals[0].strip()
+                if target.lower().startswith(("http://", "https://", "magnet:")):
+                    return target
+    except Exception:
+        pass
+    return url
+
+
 def clean_url(url: Any) -> str:
     """단일 URL 문자열을 검사하여 Base64 해제 및 주변 텍스트/비밀번호 분리를 수행합니다."""
     if not isinstance(url, str):
@@ -637,7 +657,7 @@ def clean_url(url: Any) -> str:
     if not url:
         return ""
     decoded = decode_base64_string(url)
-    unwrapped = unwrap_url_parameter_base64(decoded).strip()
+    unwrapped = unwrap_youtube_redirect(unwrap_url_parameter_base64(decoded).strip()).strip()
 
     # URL과 주변 텍스트(설명, 추출 코드 등)가 섞여 있는 경우 정제
     clean_u, extracted_pwd = extract_clean_url_and_password(unwrapped)
@@ -656,6 +676,7 @@ def clean_url(url: Any) -> str:
                 if clean_u:
                     break
     if clean_u:
+        clean_u = unwrap_youtube_redirect(clean_u)
         if not extracted_pwd and isinstance(url, str):
             orig_pwd_m = PASSWORD_REGEX.search(url)
             if orig_pwd_m:
