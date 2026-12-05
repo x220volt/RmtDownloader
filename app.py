@@ -655,6 +655,13 @@ def quick_add():
             candidate_tail = unquote(reserved_split[0].replace("+", " ")).strip()
             if len(candidate_tail) > len(str(raw_target_url)):
                 raw_target_url = candidate_tail
+
+    # 제어 문자(개행/널 바이트 등)는 aria2c 실행 인자(--header/--referer/url)에
+    # 주입되어 명령 인자 삽입을 유발할 수 있으므로 사전에 차단합니다.
+    if raw_target_url and re.search(r"[\x00-\x1f]", str(raw_target_url)):
+        return jsonify(
+            {"success": False, "error": "URL에 허용되지 않는 제어 문자가 포함되어 있습니다."}
+        ), 400
     subfolder = (
         request.args.get("subfolder")
         or request.args.get("folder")
