@@ -946,7 +946,26 @@ class DownloadManager:
             self._broadcast("job_updated", job.to_dict())
             return True
 
+    def _cleanup_gdrive_temp_copy_async(self, copy_id: str | None) -> None:
+        """Google Drive 공식 API로 생성된 임시 사본을 백그라운드에서 안전하게 삭제합니다."""
+        if not copy_id:
+            return
+        cid = str(copy_id).strip()
+        if not cid:
+            return
+
+        def _worker():
+            try:
+                from .gdrive_api import delete_temp_copy_with_settings
+
+                delete_temp_copy_with_settings(cid, settings=self.settings_getter())
+            except Exception as e:
+                logger.warning("Google Drive 임시 사본 정리 실패 (%s): %s", cid, e)
+
+        threading.Thread(target=_worker, daemon=True, name="GDriveTempCleanup").start()
+
     def cancel_job(self, job_id: str) -> bool:
+        temp_copy_id = None
         with self._lock:
             job = self.jobs.get(job_id)
             if not job:
@@ -957,9 +976,11 @@ class DownloadManager:
             job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             job.speed_bps = 0.0
             job.speed_str = "0 KB/s"
+            temp_copy_id = job.options.pop("gdrive_temp_copy_id", None)
             self._save_jobs()
             self._broadcast("job_updated", job.to_dict())
-            return True
+        self._cleanup_gdrive_temp_copy_async(temp_copy_id)
+        return True
 
     def _find_part_path(self, job: DownloadJob) -> Optional[str]:
         """작업의 임시 .part 파일 경로를 찾습니다."""
@@ -1030,17 +1051,20 @@ class DownloadManager:
             return True
 
     def remove_job(self, job_id: str) -> bool:
+        temp_copy_id = None
         with self._lock:
             job = self.jobs.get(job_id)
             if not job:
                 return False
             if job.task:
                 job.task.stop()
+            temp_copy_id = job.options.pop("gdrive_temp_copy_id", None)
             self._cleanup_part_file(job)
             del self.jobs[job_id]
             self._save_jobs()
             self._broadcast("job_removed", {"id": job_id})
-            return True
+        self._cleanup_gdrive_temp_copy_async(temp_copy_id)
+        return True
 
     def clear_jobs(self, status_filter: str = "finished") -> int:
         """완료, 실패 또는 전체 작업들을 일괄 삭제합니다.
@@ -1627,10 +1651,25 @@ class DownloadManager:
         self, job_id: str, job: DownloadJob, result: dict, task_exc
     ) -> bool:
         """다운로드 실행 결과를 작업 상태에 반영합니다. 재시도가 예약된 경우 True를 반환합니다."""
+        temp_copy_to_cleanup = None
         with self._lock:
             if self.jobs.get(job_id) is not job or job.status == "cancelled":
+                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
                 job.task = None
                 job.thread = None
+                cancelled_exit = True
+            else:
+                cancelled_exit = False
+        if cancelled_exit:
+            self._cleanup_gdrive_temp_copy_async(temp_copy_to_cleanup)
+            return False
+
+        with self._lock:
+            if self.jobs.get(job_id) is not job or job.status == "cancelled":
+                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
+                job.task = None
+                job.thread = None
+                self._cleanup_gdrive_temp_copy_async(temp_copy_to_cleanup)
                 return False
             if job.task and getattr(job.task, "filename", ""):
                 job.filename = job.task.filename
@@ -1647,6 +1686,7 @@ class DownloadManager:
                 job.speed_str = "0 KB/s"
                 job.eta_str = "완료"
                 self._record_completed_history(job)
+                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
             elif final_status == "paused":
                 job.status = "paused"
                 job.speed_bps = 0.0
@@ -1656,6 +1696,7 @@ class DownloadManager:
                 job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 job.speed_bps = 0.0
                 job.speed_str = "0 KB/s"
+                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
             else:
                 err_msg = str(result.get("error") or "다운로드 실패")
                 is_retryable = self._is_retryable_error(
@@ -1675,6 +1716,7 @@ class DownloadManager:
                 job.error_message = err_msg
                 job.speed_bps = 0.0
                 job.speed_str = "0 KB/s"
+                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
                 if (
                     "downloaded_bytes" in result
                     and result["downloaded_bytes"] is not None
@@ -1691,7 +1733,8 @@ class DownloadManager:
             job.thread = None
             self._save_jobs()
             self._broadcast("job_updated", job.to_dict())
-            return False
+        self._cleanup_gdrive_temp_copy_async(temp_copy_to_cleanup)
+        return False
 
     def _worker_loop(self, worker_index=0):
         """백그라운드에서 큐를 감시하며 작업을 수행하는 워커 루프."""
@@ -1738,7 +1781,14 @@ class DownloadManager:
                     ):
                         job.thread = None
                         self.queue.task_done()
-                        continue
+                        aborted_after_resolve = True
+                    else:
+                        aborted_after_resolve = False
+                if aborted_after_resolve:
+                    self._cleanup_gdrive_temp_copy_async(
+                        resolved.get("gdrive_temp_copy_id")
+                    )
+                    continue
 
                 # 클라우드 저장 작업인 경우 (예: 테라박스 내 계정에 담기) 로컬 다운로드 스킵 후 즉시 완료 처리
                 if resolved.get("is_cloud_transfer"):
@@ -1886,6 +1936,7 @@ class DownloadManager:
                         self.queue.task_done()
                         continue
 
+                aborted_after_resolve = False
                 with self._lock:
                     if (
                         self._stop_event.is_set()
@@ -1894,41 +1945,48 @@ class DownloadManager:
                     ):
                         job.thread = None
                         self.queue.task_done()
-                        continue
-                    job.service_name = resolved.get("source_service", "Direct")
-                    job.resolved_url = resolved["url"]
-                    if resolved.get("filename"):
-                        job.filename = resolved["filename"]
-                    resolved_source_title = str(
-                        resolved.get("article_title") or ""
-                    ).strip()
-                    resolved_source_url = str(
-                        resolved.get("source_page_url") or ""
-                    ).strip()
-                    if resolved_source_title and not job.source_title:
-                        job.source_title = resolved_source_title
-                        job.options["source_title"] = resolved_source_title
-                    if resolved_source_url and not job.source_url:
-                        job.source_url = resolved_source_url
-                        job.options["source_url"] = resolved_source_url
-                    if resolved.get("options"):
-                        job.options.update(resolved["options"])
-                    if resolved.get("method"):
-                        job.options["method"] = resolved["method"]
-                    if resolved.get("post_data"):
-                        job.options["post_data"] = resolved["post_data"]
-                    for key in (
-                        "allow_parallel",
-                        "max_connections",
-                        "headers",
-                        "cookies",
-                        "referer",
-                    ):
-                        if key in resolved:
-                            job.options[key] = resolved[key]
-                    job.status = "downloading"
-                    job.error_message = ""
-                    self._broadcast("job_updated", job.to_dict())
+                        aborted_after_resolve = True
+                    else:
+                        job.service_name = resolved.get("source_service", "Direct")
+                        job.resolved_url = resolved["url"]
+                        if resolved.get("filename"):
+                            job.filename = resolved["filename"]
+                        resolved_source_title = str(
+                            resolved.get("article_title") or ""
+                        ).strip()
+                        resolved_source_url = str(
+                            resolved.get("source_page_url") or ""
+                        ).strip()
+                        if resolved_source_title and not job.source_title:
+                            job.source_title = resolved_source_title
+                            job.options["source_title"] = resolved_source_title
+                        if resolved_source_url and not job.source_url:
+                            job.source_url = resolved_source_url
+                            job.options["source_url"] = resolved_source_url
+                        if resolved.get("options"):
+                            job.options.update(resolved["options"])
+                        if resolved.get("method"):
+                            job.options["method"] = resolved["method"]
+                        if resolved.get("post_data"):
+                            job.options["post_data"] = resolved["post_data"]
+                        for key in (
+                            "allow_parallel",
+                            "max_connections",
+                            "headers",
+                            "cookies",
+                            "referer",
+                            "gdrive_temp_copy_id",
+                        ):
+                            if key in resolved:
+                                job.options[key] = resolved[key]
+                        job.status = "downloading"
+                        job.error_message = ""
+                        self._broadcast("job_updated", job.to_dict())
+                if aborted_after_resolve:
+                    self._cleanup_gdrive_temp_copy_async(
+                        resolved.get("gdrive_temp_copy_id")
+                    )
+                    continue
 
                 self._enqueue_extra_items(job_id, job, resolved)
 

@@ -15,7 +15,7 @@ from pathlib import Path
 import requests
 import urllib3
 
-APP_VERSION = "0.1.82"
+APP_VERSION = "0.1.83"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -62,6 +62,12 @@ DEFAULT_SETTINGS = {
     "gdrive_sid": "",
     "gdrive_hsid": "",
     "gdrive_ssid": "",
+    "gdrive_client_id": "",
+    "gdrive_client_secret": "",
+    "gdrive_refresh_token": "",
+    "gdrive_account_email": "",
+    "gdrive_auto_copy_on_quota": True,
+    "gdrive_delete_temp_copy": True,
     "flaresolverr_url": "",
     "kone_auto_check": False,
     "kone_board_url": "https://kone.gg/s/retrogame",
@@ -110,6 +116,8 @@ def validate_settings(settings):
         "save_source_url_link",
         "ignore_ssl_certs",
         "aria2_http_enabled",
+        "gdrive_auto_copy_on_quota",
+        "gdrive_delete_temp_copy",
     ):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"{key}: expected boolean")

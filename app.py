@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from datetime import timedelta
@@ -1675,6 +1676,8 @@ del "%~f0" >nul 2>&1
 @app.route("/api/settings", methods=["GET"])
 @login_required
 def get_settings():
+    from downloader.gdrive_api import is_gdrive_oauth_configured
+
     s = load_settings()
     # 보안상 현재 비밀번호 값은 비워서 전송
     return jsonify(
@@ -1687,6 +1690,12 @@ def get_settings():
             "gdrive_sid": s.get("gdrive_sid", ""),
             "gdrive_hsid": s.get("gdrive_hsid", ""),
             "gdrive_ssid": s.get("gdrive_ssid", ""),
+            "gdrive_client_id": s.get("gdrive_client_id", ""),
+            "gdrive_client_secret": s.get("gdrive_client_secret", ""),
+            "gdrive_oauth_connected": is_gdrive_oauth_configured(s),
+            "gdrive_account_email": s.get("gdrive_account_email", ""),
+            "gdrive_auto_copy_on_quota": bool(s.get("gdrive_auto_copy_on_quota", True)),
+            "gdrive_delete_temp_copy": bool(s.get("gdrive_delete_temp_copy", True)),
             "terabox_cookie": s.get("terabox_cookie", ""),
             "naver_cafe_cookie": s.get("naver_cafe_cookie", ""),
             "terabox_password": s.get("terabox_password", ""),
@@ -1807,11 +1816,35 @@ def update_settings():
         "gdrive_sid",
         "gdrive_hsid",
         "gdrive_ssid",
+        "gdrive_client_id",
+        "gdrive_client_secret",
     ):
         if key in data:
             data[key] = str(data.get(key) or "").strip()
 
+    # OAuth 토큰/계정 이메일은 전용 OAuth 엔드포인트에서만 갱신되도록 일반 설정 저장에서 덮어쓰기 방지
+    data.pop("gdrive_refresh_token", None)
+    data.pop("gdrive_account_email", None)
+    data.pop("gdrive_oauth_connected", None)
+
+    for bkey in ("gdrive_auto_copy_on_quota", "gdrive_delete_temp_copy"):
+        if bkey in data:
+            data[bkey] = bool(data[bkey])
+
+    prev_settings = load_settings()
+    if (
+        "gdrive_client_id" in data
+        and data["gdrive_client_id"] != prev_settings.get("gdrive_client_id", "")
+    ) or (
+        "gdrive_client_secret" in data
+        and data["gdrive_client_secret"] != prev_settings.get("gdrive_client_secret", "")
+    ):
+        from downloader.gdrive_api import clear_token_cache
+
+        clear_token_cache()
+
     updated = save_settings(data)
+    from downloader.gdrive_api import is_gdrive_oauth_configured
     app.permanent_session_lifetime = timedelta(
         days=int(updated.get("session_lifetime_days", 30))
     )
@@ -1835,6 +1868,16 @@ def update_settings():
                 "gdrive_sid": updated.get("gdrive_sid", ""),
                 "gdrive_hsid": updated.get("gdrive_hsid", ""),
                 "gdrive_ssid": updated.get("gdrive_ssid", ""),
+                "gdrive_client_id": updated.get("gdrive_client_id", ""),
+                "gdrive_client_secret": updated.get("gdrive_client_secret", ""),
+                "gdrive_oauth_connected": is_gdrive_oauth_configured(updated),
+                "gdrive_account_email": updated.get("gdrive_account_email", ""),
+                "gdrive_auto_copy_on_quota": bool(
+                    updated.get("gdrive_auto_copy_on_quota", True)
+                ),
+                "gdrive_delete_temp_copy": bool(
+                    updated.get("gdrive_delete_temp_copy", True)
+                ),
                 "naver_cafe_cookie": updated.get("naver_cafe_cookie"),
                 "terabox_password": updated.get("terabox_password"),
                 "auto_passwords": updated.get(
@@ -1860,6 +1903,299 @@ def update_settings():
             },
         }
     )
+
+
+_GDRIVE_OAUTH_STATES: dict[str, dict] = {}
+_GDRIVE_OAUTH_LOCK = threading.RLock()
+
+
+def _prune_gdrive_oauth_states() -> None:
+    now = time.time()
+    expired = [
+        st
+        for st, info in _GDRIVE_OAUTH_STATES.items()
+        if now - float(info.get("created_at", 0.0)) > 900
+    ]
+    for st in expired:
+        _GDRIVE_OAUTH_STATES.pop(st, None)
+
+
+def _resolve_gdrive_redirect_uri() -> str:
+    """Google Desktop App OAuth 클라이언트와 호환되는 localhost/127.0.0.1 콜백 URI를 생성합니다."""
+    req_host = (request.host or "").split(":")[0].strip().lower()
+    if req_host in ("localhost", "127.0.0.1"):
+        return f"{request.scheme}://{request.host}/api/gdrive/oauth/callback"
+    port = int(load_settings().get("port", 7971))
+    return f"http://127.0.0.1:{port}/api/gdrive/oauth/callback"
+
+
+@app.route("/api/gdrive/oauth/start", methods=["POST"])
+@login_required
+def gdrive_oauth_start():
+    """Google Drive OAuth 2.0 인증 URL을 생성하고 Client ID/Secret을 저장합니다."""
+    import secrets as _secrets
+    from downloader.gdrive_api import build_oauth_url
+
+    data = request.get_json(silent=True) or {}
+    s = load_settings()
+    client_id = str(data.get("client_id") or s.get("gdrive_client_id") or "").strip()
+    client_secret = str(
+        data.get("client_secret") or s.get("gdrive_client_secret") or ""
+    ).strip()
+
+    if not client_id or not client_secret:
+        return jsonify(
+            {
+                "success": False,
+                "error": "Google OAuth Client ID와 Client Secret을 모두 입력해 주세요.",
+            }
+        ), 400
+
+    save_settings(
+        {
+            "gdrive_client_id": client_id,
+            "gdrive_client_secret": client_secret,
+        }
+    )
+
+    redirect_uri = str(data.get("redirect_uri") or "").strip() or _resolve_gdrive_redirect_uri()
+    state = _secrets.token_urlsafe(24)
+    with _GDRIVE_OAUTH_LOCK:
+        _prune_gdrive_oauth_states()
+        _GDRIVE_OAUTH_STATES[state] = {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "redirect_uri": redirect_uri,
+            "created_at": time.time(),
+        }
+
+    auth_url = build_oauth_url(client_id, redirect_uri, state=state)
+    return jsonify(
+        {
+            "success": True,
+            "auth_url": auth_url,
+            "redirect_uri": redirect_uri,
+            "state": state,
+        }
+    )
+
+
+@app.route("/api/gdrive/oauth/callback", methods=["GET"])
+def gdrive_oauth_callback():
+    """Google OAuth 2.0 리다이렉트 콜백을 처리하고 Refresh Token을 저장합니다."""
+    import html as _html
+    from downloader.gdrive_api import exchange_code_for_tokens, get_account_info
+
+    def _render_popup_html(ok: bool, title: str, msg: str, email: str = "") -> tuple[str, int]:
+        color = "#34d399" if ok else "#f87171"
+        payload_js = json.dumps(
+            {"type": "gdrive-oauth-done", "success": ok, "message": msg, "email": email},
+            ensure_ascii=False,
+        )
+        body = f"""<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>{_html.escape(title)}</title>
+<style>
+body {{ font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }}
+.box {{ max-width: 440px; width: 100%; background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 26px; text-align: center; box-shadow: 0 18px 40px rgba(0,0,0,0.45); }}
+h2 {{ margin: 0 0 10px; color: {color}; font-size: 1.2rem; }}
+p {{ margin: 0 0 18px; color: #cbd5e1; font-size: 0.92rem; line-height: 1.55; word-break: break-word; }}
+button {{ background: #3b82f6; color: #fff; border: none; border-radius: 8px; padding: 10px 20px; font-weight: 600; cursor: pointer; }}
+</style></head><body><div class="box">
+<h2>{_html.escape(title)}</h2>
+<p>{_html.escape(msg)}</p>
+<button onclick="window.close()">창 닫기</button>
+</div><script>
+try {{ if (window.opener) window.opener.postMessage({payload_js}, '*'); }} catch (e) {{}}
+{ "setTimeout(function(){ try { window.close(); } catch(e){} }, 1800);" if ok else "" }
+</script></body></html>"""
+        return body, (200 if ok else 400)
+
+    error = str(request.args.get("error") or "").strip()
+    if error:
+        return _render_popup_html(
+            False, "Google 연결 취소됨", f"Google 인증이 취소되었거나 실패했습니다: {error}"
+        )
+
+    code = str(request.args.get("code") or "").strip()
+    state = str(request.args.get("state") or "").strip()
+    if not code or not state:
+        return _render_popup_html(
+            False, "잘못된 콜백 요청", "인증 코드 또는 상태(state) 파라미터가 누락되었습니다."
+        )
+
+    with _GDRIVE_OAUTH_LOCK:
+        _prune_gdrive_oauth_states()
+        pending = _GDRIVE_OAUTH_STATES.pop(state, None)
+
+    if not pending:
+        return _render_popup_html(
+            False,
+            "인증 세션 만료",
+            "인증 대기 세션이 만료되었거나 유효하지 않습니다. 설정 창에서 다시 연결을 시도해 주세요.",
+        )
+
+    try:
+        tokens = exchange_code_for_tokens(
+            pending["client_id"],
+            pending["client_secret"],
+            code,
+            pending["redirect_uri"],
+        )
+        s = load_settings()
+        refresh_token = tokens.get("refresh_token") or str(
+            s.get("gdrive_refresh_token") or ""
+        ).strip()
+        if not refresh_token:
+            return _render_popup_html(
+                False,
+                "Refresh Token 누락",
+                "Google에서 Refresh Token을 발급하지 않았습니다. Google 계정 보안 설정에서 기존 앱 권한을 해제한 뒤 다시 연결해 주세요.",
+            )
+
+        acct = get_account_info(tokens["access_token"])
+        email = acct.get("email") or ""
+        save_settings(
+            {
+                "gdrive_client_id": pending["client_id"],
+                "gdrive_client_secret": pending["client_secret"],
+                "gdrive_refresh_token": refresh_token,
+                "gdrive_account_email": email,
+            }
+        )
+        return _render_popup_html(
+            True,
+            "✅ Google Drive 연결 완료",
+            f"{email or 'Google 계정'}이(가) 정상적으로 연결되었습니다. 이 창은 자동으로 닫힙니다.",
+            email=email,
+        )
+    except Exception as e:
+        logger.exception("Google Drive OAuth 콜백 처리 실패")
+        return _render_popup_html(False, "Google 연결 실패", str(e))
+
+
+@app.route("/api/gdrive/oauth/exchange", methods=["POST"])
+@login_required
+def gdrive_oauth_exchange():
+    """원격/LAN 접속 환경에서 리다이렉트 URL 또는 인증 코드(code)를 직접 붙여넣어 연결을 완료합니다."""
+    from downloader.gdrive_api import (
+        exchange_code_for_tokens,
+        get_account_info,
+    )
+
+    data = request.get_json(silent=True) or {}
+    s = load_settings()
+    code = str(data.get("code") or "").strip()
+    client_id = str(data.get("client_id") or s.get("gdrive_client_id") or "").strip()
+    client_secret = str(
+        data.get("client_secret") or s.get("gdrive_client_secret") or ""
+    ).strip()
+    redirect_uri = str(data.get("redirect_uri") or "").strip() or _resolve_gdrive_redirect_uri()
+
+    if not code:
+        return jsonify(
+            {"success": False, "error": "인증 코드 또는 리다이렉트된 주소를 입력해 주세요."}
+        ), 400
+    if not client_id or not client_secret:
+        return jsonify(
+            {"success": False, "error": "Google Client ID와 Client Secret이 필요합니다."}
+        ), 400
+
+    try:
+        tokens = exchange_code_for_tokens(client_id, client_secret, code, redirect_uri)
+        refresh_token = tokens.get("refresh_token") or str(
+            s.get("gdrive_refresh_token") or ""
+        ).strip()
+        if not refresh_token:
+            return jsonify(
+                {
+                    "success": False,
+                    "error": "Google에서 Refresh Token을 반환하지 않았습니다. 동의 화면에서 다시 허용해 주세요.",
+                }
+            ), 400
+
+        acct = get_account_info(tokens["access_token"])
+        email = acct.get("email") or ""
+        save_settings(
+            {
+                "gdrive_client_id": client_id,
+                "gdrive_client_secret": client_secret,
+                "gdrive_refresh_token": refresh_token,
+                "gdrive_account_email": email,
+            }
+        )
+        return jsonify(
+            {
+                "success": True,
+                "connected": True,
+                "email": email,
+                "free_bytes": acct.get("free_bytes"),
+                "limit_bytes": acct.get("limit_bytes"),
+            }
+        )
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@app.route("/api/gdrive/oauth/status", methods=["GET"])
+@login_required
+def gdrive_oauth_status():
+    """Google Drive 공식 API 연결 상태를 조회하고(?verify=1 시 실시간 토큰·용량 검증) 반환합니다."""
+    from downloader.gdrive_api import (
+        get_access_token,
+        get_account_info,
+        is_gdrive_oauth_configured,
+    )
+
+    s = load_settings()
+    connected = is_gdrive_oauth_configured(s)
+    email = str(s.get("gdrive_account_email") or "")
+    verify = request.args.get("verify") in ("1", "true", "yes")
+    if not connected:
+        return jsonify({"success": True, "connected": False, "email": ""})
+
+    if not verify:
+        return jsonify({"success": True, "connected": True, "email": email})
+
+    try:
+        token = get_access_token(
+            str(s.get("gdrive_client_id") or ""),
+            str(s.get("gdrive_client_secret") or ""),
+            str(s.get("gdrive_refresh_token") or ""),
+        )
+        acct = get_account_info(token)
+        if acct.get("email") and acct["email"] != email:
+            email = acct["email"]
+            save_settings({"gdrive_account_email": email})
+        return jsonify(
+            {
+                "success": True,
+                "connected": True,
+                "email": email,
+                "free_bytes": acct.get("free_bytes"),
+                "limit_bytes": acct.get("limit_bytes"),
+                "usage_bytes": acct.get("usage_bytes"),
+            }
+        )
+    except Exception as e:
+        return jsonify(
+            {"success": False, "connected": False, "email": email, "error": str(e)}
+        ), 400
+
+
+@app.route("/api/gdrive/oauth/disconnect", methods=["POST"])
+@login_required
+def gdrive_oauth_disconnect():
+    """저장된 Google Drive OAuth 연결을 해제합니다."""
+    from downloader.gdrive_api import clear_token_cache
+
+    clear_token_cache()
+    save_settings(
+        {
+            "gdrive_refresh_token": "",
+            "gdrive_account_email": "",
+        }
+    )
+    return jsonify({"success": True, "connected": False})
 
 
 @app.route("/api/kone/status", methods=["GET"])

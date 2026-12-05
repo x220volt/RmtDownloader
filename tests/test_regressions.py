@@ -3700,6 +3700,253 @@ class GigaFileBundleResolverTests(unittest.TestCase):
                     "SID=full_val; HSID=full_hsid",
                 )
 
+    def test_gdrive_resolver_merges_and_forwards_user_cookies(self):
+        """GoogleDriveResolver가 gdrive_cookie + sid/hsid/ssid를 session.cookies에 적용하고 최종 cookies로 전달해야 합니다."""
+        import config as config_module
+        from downloader.resolvers.gdrive import (
+            GoogleDriveResolver,
+            apply_gdrive_cookies,
+            load_gdrive_cookies,
+            merge_cookie_header,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_cfg = Path(tmpdir) / "settings.json"
+            with patch.object(config_module, "CONFIG_FILE", tmp_cfg):
+                config_module.save_settings(
+                    {
+                        "download_dir": str(Path(tmpdir) / "downloads"),
+                        "gdrive_cookie": "__Secure-1PSID=sec1==; OSID=osid_val",
+                        "gdrive_sid": "g.a000TEST_SID",
+                        "gdrive_hsid": "HSID=AwrhtNUN==",
+                        "gdrive_ssid": "A455zSn",
+                    }
+                )
+                loaded = load_gdrive_cookies()
+                self.assertEqual(loaded["SID"], "g.a000TEST_SID")
+                self.assertEqual(loaded["HSID"], "AwrhtNUN==")
+                self.assertEqual(loaded["SSID"], "A455zSn")
+                self.assertEqual(loaded["__Secure-1PSID"], "sec1==")
+                self.assertEqual(loaded["OSID"], "osid_val")
+
+                import requests
+
+                sess = requests.Session()
+                apply_gdrive_cookies(sess, loaded)
+                self.assertNotIn("Cookie", sess.headers)
+                jar_dict = {c.name: c.value for c in sess.cookies}
+                self.assertEqual(jar_dict["SID"], "g.a000TEST_SID")
+                self.assertEqual(jar_dict["__Secure-1PSID"], "sec1==")
+
+                # 응답 Set-Cookie 시뮬레이션
+                sess.cookies.set("NID", "nid_from_google", domain=".google.com", path="/")
+                merged_str = merge_cookie_header(loaded, sess)
+                self.assertIn("SID=g.a000TEST_SID", merged_str)
+                self.assertIn("HSID=AwrhtNUN==", merged_str)
+                self.assertIn("SSID=A455zSn", merged_str)
+                self.assertIn("__Secure-1PSID=sec1==", merged_str)
+                self.assertIn("NID=nid_from_google", merged_str)
+
+                # resolve() 끝까지 사용자 쿠키가 resolved['cookies']로 전달되는지 검증
+                fake_view = MagicMock(status_code=200, text="<html><title>pack.zip - Google Drive</title></html>")
+                fake_dl = MagicMock(
+                    status_code=200,
+                    url="https://drive.usercontent.google.com/download?id=abc123&export=download",
+                    headers={
+                        "Content-Type": "application/octet-stream",
+                        "Content-Disposition": 'attachment; filename="pack.zip"',
+                        "Content-Length": "1024",
+                    },
+                )
+                fake_dl.__enter__.return_value = fake_dl
+                fake_dl.__exit__.return_value = None
+
+                with patch("requests.Session.get", side_effect=[fake_view, fake_dl]):
+                    res = GoogleDriveResolver().resolve("https://drive.google.com/file/d/abc123/view")
+                self.assertIn("SID=g.a000TEST_SID", res["cookies"])
+                self.assertIn("HSID=AwrhtNUN==", res["cookies"])
+                self.assertIn("SSID=A455zSn", res["cookies"])
+                self.assertIn("__Secure-1PSID=sec1==", res["cookies"])
+
+    def test_gdrive_official_api_oauth_and_auto_copy_cleanup(self):
+        """Google Drive 공식 API OAuth 흐름, 할당량 초과 시 자동 사본 생성 및 완료 후 임시 사본 삭제를 검증합니다."""
+        import app as app_module
+        import config as config_module
+        from downloader.gdrive_api import (
+            clear_token_cache,
+            extract_oauth_code,
+        )
+        from downloader.manager import DownloadJob, DownloadManager
+        from downloader.resolvers.gdrive import GoogleDriveResolver
+
+        clear_token_cache()
+        self.assertEqual(
+            extract_oauth_code(
+                "http://127.0.0.1:7971/api/gdrive/oauth/callback?state=xyz&code=4%2F0ATEST_CODE&scope=drive"
+            ),
+            "4/0ATEST_CODE",
+        )
+        self.assertEqual(extract_oauth_code("4/0ARAW_CODE"), "4/0ARAW_CODE")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_cfg = Path(tmpdir) / "settings.json"
+            tmp_dl = Path(tmpdir) / "downloads"
+            with (
+                patch.object(config_module, "CONFIG_FILE", tmp_cfg),
+                patch.object(app_module.kone_watcher, "restart"),
+                patch.object(app_module.download_manager, "configure_workers"),
+            ):
+                config_module.save_settings(
+                    {
+                        "auth_enabled": False,
+                        "download_dir": str(tmp_dl),
+                    }
+                )
+                client = app_module.app.test_client()
+
+                # 1. OAuth 시작 -> auth_url 생성 및 Client ID/Secret 저장
+                start_resp = client.post(
+                    "/api/gdrive/oauth/start",
+                    json={
+                        "client_id": "test-client-id.apps.googleusercontent.com",
+                        "client_secret": "GOCSPX-test-secret",
+                    },
+                )
+                self.assertEqual(start_resp.status_code, 200)
+                start_data = start_resp.get_json()
+                self.assertTrue(start_data["success"])
+                self.assertIn("accounts.google.com/o/oauth2/v2/auth", start_data["auth_url"])
+                state = start_data["state"]
+
+                # 2. OAuth 콜백 -> 토큰 교환 & 계정 이메일 저장
+                fake_token_resp = MagicMock(
+                    status_code=200,
+                    json=lambda: {
+                        "access_token": "ya29.TEST_ACCESS_TOKEN",
+                        "refresh_token": "1//TEST_REFRESH_TOKEN",
+                        "expires_in": 3600,
+                    },
+                )
+                fake_about_resp = MagicMock(
+                    status_code=200,
+                    json=lambda: {
+                        "user": {"emailAddress": "tester@gmail.com", "displayName": "Tester"},
+                        "storageQuota": {
+                            "limit": str(15 * 1024 * 1024 * 1024),
+                            "usage": str(1 * 1024 * 1024 * 1024),
+                        },
+                    },
+                )
+                with (
+                    patch("downloader.gdrive_api.requests.post", return_value=fake_token_resp),
+                    patch("downloader.gdrive_api.requests.get", return_value=fake_about_resp),
+                ):
+                    cb_resp = client.get(
+                        f"/api/gdrive/oauth/callback?state={state}&code=4/0ATEST"
+                    )
+                    self.assertEqual(cb_resp.status_code, 200)
+                    self.assertIn("tester@gmail.com", cb_resp.get_data(as_text=True))
+
+                # GET /api/settings에 연결 상태 및 이메일 반영 확인 (refresh_token 미노출)
+                s_data = client.get("/api/settings").get_json()
+                self.assertTrue(s_data["gdrive_oauth_connected"])
+                self.assertEqual(s_data["gdrive_account_email"], "tester@gmail.com")
+                self.assertNotIn("gdrive_refresh_token", s_data)
+
+                # 3. 할당량 초과 시 GoogleDriveResolver가 자동으로 files.copy -> alt=media URL 반환
+                fake_view = MagicMock(status_code=200, text="<html><title>game.nsp - Google Drive</title></html>")
+                fake_quota_dl = MagicMock(
+                    status_code=200,
+                    url="https://drive.usercontent.google.com/download?id=origFile123&export=download",
+                    headers={"Content-Type": "text/html; charset=utf-8"},
+                    text="<html>Too many users have viewed or downloaded this file recently</html>",
+                )
+                fake_quota_dl.__enter__.return_value = fake_quota_dl
+                fake_quota_dl.__exit__.return_value = None
+
+                fake_meta_resp = MagicMock(
+                    status_code=200,
+                    json=lambda: {
+                        "id": "origFile123",
+                        "name": "game.nsp",
+                        "size": str(50 * 1024 * 1024),
+                        "capabilities": {"canCopy": True, "canDownload": True},
+                    },
+                )
+                fake_copy_resp = MagicMock(
+                    status_code=200,
+                    json=lambda: {
+                        "id": "tempCopy999",
+                        "name": "[RmtDL_Temp] game.nsp",
+                        "size": str(50 * 1024 * 1024),
+                    },
+                )
+                with (
+                    patch("requests.Session.get", side_effect=[fake_view, fake_quota_dl]),
+                    patch(
+                        "downloader.gdrive_api.requests.get",
+                        side_effect=[fake_meta_resp, fake_about_resp],
+                    ),
+                    patch("downloader.gdrive_api.requests.post", return_value=fake_copy_resp),
+                ):
+                    resolved = GoogleDriveResolver().resolve(
+                        "https://drive.google.com/file/d/origFile123/view"
+                    )
+
+                self.assertIn("drive/v3/files/tempCopy999", resolved["url"])
+                self.assertIn("alt=media", resolved["url"])
+                self.assertEqual(resolved["filename"], "game.nsp")
+                self.assertEqual(resolved["gdrive_temp_copy_id"], "tempCopy999")
+                self.assertEqual(
+                    resolved["headers"]["Authorization"],
+                    "Bearer ya29.TEST_ACCESS_TOKEN",
+                )
+
+                # 4. DownloadManager 완료 시 임시 사본 자동 삭제 호출 검증
+                with patch.object(DownloadManager, "_start_workers"):
+                    dm = DownloadManager(
+                        settings_getter=config_module.load_settings,
+                        jobs_file=Path(tmpdir) / "jobs.json",
+                    )
+                try:
+                    job = DownloadJob(
+                        url="https://drive.google.com/file/d/origFile123/view",
+                        download_dir=str(tmp_dl),
+                        options={"gdrive_temp_copy_id": "tempCopy999"},
+                    )
+                    job.status = "downloading"
+                    dm.jobs[job.id] = job
+                    deleted_ids = []
+                    with patch.object(
+                        dm,
+                        "_cleanup_gdrive_temp_copy_async",
+                        side_effect=lambda cid: deleted_ids.append(cid) if cid else None,
+                    ):
+                        # paused 상태에서는 삭제하지 않아야 함
+                        dm._finalize_job_result(job.id, job, {"status": "paused"}, None)
+                        self.assertEqual(deleted_ids, [])
+                        self.assertEqual(job.options.get("gdrive_temp_copy_id"), "tempCopy999")
+
+                        # completed 상태에서는 즉시 삭제 예약 및 옵션 제거
+                        job.status = "downloading"
+                        dm._finalize_job_result(
+                            job.id,
+                            job,
+                            {"status": "completed", "filename": "game.nsp", "file_path": str(tmp_dl / "game.nsp")},
+                            None,
+                        )
+                        self.assertEqual(deleted_ids, ["tempCopy999"])
+                        self.assertNotIn("gdrive_temp_copy_id", job.options)
+                finally:
+                    dm.stop()
+
+                # 5. 연결 해제 엔드포인트 검증
+                disc_resp = client.post("/api/gdrive/oauth/disconnect")
+                self.assertEqual(disc_resp.status_code, 200)
+                s_after = client.get("/api/settings").get_json()
+                self.assertFalse(s_after["gdrive_oauth_connected"])
+                self.assertEqual(s_after["gdrive_account_email"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

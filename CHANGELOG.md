@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.1.83] - 2026-12-05
+- **✨ 신규 기능 및 개선**:
+  - **Google Drive 공식 API v3 (OAuth 2.0) 연동 및 할당량 초과 시 자동 사본 다운로드 (`downloader/gdrive_api.py`, `downloader/resolvers/gdrive.py`, `downloader/manager.py`, `app.py`, `templates/index.html`, `static/js/app.js`)**:
+    - 24시간 공유 할당량이 초과된 Google Drive 파일 감지 시 본인 구글 드라이브에 임시 사본을 자동 생성(`files.copy`)해 공식 API(`files.get?alt=media`)로 다운로드하고, 완료·취소·실패 시 임시 사본을 자동 영구 삭제(`files.delete`)하도록 구현.
+    - 설정 > 외부 플랫폼 연동의 Google Drive 카드를 OAuth 2.0 공식 API 연동 UI(`credentials.json` 불러오기, 원클릭 Google 계정 연결, 원격/모바일 접속용 리다이렉트 URL 붙여넣기 폴백, 연결/여유 용량 확인, 연결 해제, 자동 사본 생성·삭제 옵션)로 개편.
+    - 비공개/권한 필요 파일은 사본 생성 없이 본인 OAuth 토큰으로 직접 API 다운로드를 시도하며, 기존 쿠키 폴백 경로의 `session.cookies` 주입 및 다운로드 엔진 쿠키 전달 누락 버그도 함께 수정.
+
+---
+
 ## [v0.1.82] - 2026-12-05
 - **🐛 버그 수정**:
   - **구글 드라이브 쿠키(`SID`/`HSID`/`SSID`) 저장 및 재조회 누락 수정 (`app.py`, `downloader/resolvers/gdrive.py`)**:

@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.1.82') }}">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.1.83') }}">
 </head>
 
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div>
           <h1 class="logo-title">Remote Downloader</h1>
-          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.1.82') }}</p>
+          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.1.83') }}</p>
         </div>
       </div>
 
@@ -493,7 +493,7 @@
               <div class="settings-update-row">
                 <div class="settings-update-vers">
                   <span style="color: var(--text-muted);">현재 버전: </span><strong style="color: #fff;"
-                    id="modalCurrentAppVer">{{ app_version | default('v0.1.82') }}</strong>
+                    id="modalCurrentAppVer">{{ app_version | default('v0.1.83') }}</strong>
                   <span style="margin: 0 8px; color: var(--border-color);">|</span>
                   <span style="color: var(--text-muted);">최신 버전: </span><strong style="color: #34d399;"
                     id="modalLatestAppVer">-</strong>
@@ -697,59 +697,86 @@
             </div>
 
             <!-- Google Drive 카드 -->
+            <!-- Google Drive 공식 API (OAuth 2.0) 카드 -->
             <div class="settings-card" style="margin-bottom: 0;">
-              <div class="settings-card-title">
-                <span class="badge"
-                  style="font-size: 0.8rem; padding: 4px 8px; background: rgba(59, 130, 246, 0.15); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.3);">Google
-                  Drive</span>
-                <span>구글 드라이브 로그인 쿠키 (확장 프로그램 개별 입력 지원)</span>
+              <div class="settings-card-title" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span class="badge"
+                    style="font-size: 0.8rem; padding: 4px 8px; background: rgba(59, 130, 246, 0.15); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.3);">Google Drive</span>
+                  <span>공식 API (OAuth 2.0) 자동 사본 다운로드</span>
+                </div>
+                <span id="gdriveOauthBadge"
+                  style="font-size: 0.78rem; padding: 3px 9px; border-radius: 999px; background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.25);">⚪ 미연결</span>
               </div>
 
-              <!-- 쿠키 확장 프로그램 개별 입력 영역 -->
-              <div
-                style="margin-bottom: 12px; background: rgba(59, 130, 246, 0.07); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: var(--radius-sm); padding: 12px 14px;">
-                <div
-                  style="font-weight: 700; color: #60a5fa; font-size: 0.84rem; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
-                  <span>🧩 쿠키 확장 프로그램(Cookie-Editor, EditThisCookie 등) 값 개별 입력</span>
-                </div>
-                <span class="form-help"
-                  style="margin-bottom: 10px; display: block; font-size: 0.78rem; line-height: 1.5; color: #cbd5e1;">
-                  확장 프로그램에 표시되는 쿠키 이름 중 <strong>SID</strong>, <strong>HSID</strong>, <strong>SSID</strong>의 값을 복사해 각각
-                  입력하시면 시스템이 자동으로 구글 인증 규격에 맞게 조합하여 적용합니다.
-                </span>
+              <span class="form-help" style="display: block; margin-bottom: 12px; line-height: 1.55; color: #cbd5e1;">
+                24시간 다운로드 할당량 초과 시 <strong>본인 구글 드라이브에 임시 사본 자동 생성 → 공식 API로 다운로드 → 임시 사본 자동 삭제</strong>까지 한 번에 처리합니다.
+              </span>
 
-                <div class="form-group" style="margin-bottom: 8px;">
-                  <label class="form-label" for="settingGdriveSid"
-                    style="font-size: 0.8rem; margin-bottom: 3px; font-weight: 600; color: #93c5fd;">1. SID 값
-                    (필수)</label>
-                  <input type="text" id="settingGdriveSid" class="form-input"
-                    placeholder="예: g.a000Ewny... (확장 프로그램의 SID Value 복사)" autocomplete="off">
-                </div>
+              <details style="margin-bottom: 12px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: var(--radius-sm); padding: 10px 12px;">
+                <summary style="cursor: pointer; font-weight: 700; color: #60a5fa; font-size: 0.82rem; user-select: none;">
+                  📖 최초 1회 설정 방법 (Google Cloud 무료 OAuth 클라이언트 발급)
+                </summary>
+                <ol style="margin: 10px 0 4px 18px; padding: 0; font-size: 0.78rem; line-height: 1.65; color: #cbd5e1; display: flex; flex-direction: column; gap: 4px;">
+                  <li><a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" style="color: #93c5fd; text-decoration: underline;">Google Cloud Console</a>에서 프로젝트 생성 후 <strong>Google Drive API</strong>를 <strong>사용(Enable)</strong>합니다.</li>
+                  <li>좌측 <strong>Google Auth Platform (또는 OAuth 동의 화면)</strong>에서 대상(Audience)을 <strong>외부(External)</strong>로 설정하고, <strong>테스트 사용자(Test users)</strong>에 본인 Gmail 주소를 추가합니다.</li>
+                  <li><strong>클라이언트(사용자 인증 정보) → OAuth 클라이언트 ID 만들기 → 데스크톱 앱(Desktop app)</strong>을 선택해 생성한 뒤 <strong>JSON 다운로드</strong>합니다.</li>
+                  <li>아래 <strong>📄 credentials.json 불러오기</strong> 버튼으로 파일을 선택(또는 Client ID / Secret 직접 입력)한 뒤 <strong>🔗 Google 계정 연결</strong>을 누르세요.</li>
+                </ol>
+              </details>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                  <div class="form-group" style="margin-bottom: 0;">
-                    <label class="form-label" for="settingGdriveHsid"
-                      style="font-size: 0.8rem; margin-bottom: 3px; color: #cbd5e1;">2. HSID 값 (권장)</label>
-                    <input type="text" id="settingGdriveHsid" class="form-input" placeholder="확장 프로그램의 HSID Value 복사"
-                      autocomplete="off">
-                  </div>
-                  <div class="form-group" style="margin-bottom: 0;">
-                    <label class="form-label" for="settingGdriveSsid"
-                      style="font-size: 0.8rem; margin-bottom: 3px; color: #cbd5e1;">3. SSID 값 (권장)</label>
-                    <input type="text" id="settingGdriveSsid" class="form-input" placeholder="확장 프로그램의 SSID Value 복사"
-                      autocomplete="off">
-                  </div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                <input type="file" id="gdriveCredentialsFile" accept=".json,application/json" style="display: none;">
+                <button type="button" id="btnLoadGdriveJson" class="btn-secondary" style="font-size: 0.8rem; padding: 6px 12px;">
+                  📄 credentials.json 불러오기
+                </button>
+                <span style="font-size: 0.76rem; color: var(--text-muted);">JSON 파일을 선택하면 Client ID / Secret이 자동 입력됩니다.</span>
+              </div>
+
+              <div class="form-group" style="margin-bottom: 8px;">
+                <label class="form-label" for="settingGdriveClientId" style="font-size: 0.8rem; margin-bottom: 3px; color: #93c5fd;">OAuth Client ID</label>
+                <input type="text" id="settingGdriveClientId" class="form-input" placeholder="예: 1234567890-xxxx.apps.googleusercontent.com" autocomplete="off">
+              </div>
+
+              <div class="form-group" style="margin-bottom: 12px;">
+                <label class="form-label" for="settingGdriveClientSecret" style="font-size: 0.8rem; margin-bottom: 3px; color: #93c5fd;">OAuth Client Secret</label>
+                <input type="password" id="settingGdriveClientSecret" class="form-input" placeholder="예: GOCSPX-xxxxxxxxxxxx" autocomplete="off">
+              </div>
+
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                <button type="button" id="btnGdriveOauthConnect" class="btn-primary" style="font-size: 0.82rem; padding: 7px 14px;">
+                  🔗 Google 계정 연결
+                </button>
+                <button type="button" id="btnGdriveOauthVerify" class="btn-secondary" style="font-size: 0.8rem; padding: 7px 12px; display: none;">
+                  🔍 연결/용량 확인
+                </button>
+                <button type="button" id="btnGdriveOauthDisconnect" class="btn-secondary" style="font-size: 0.8rem; padding: 7px 12px; color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); display: none;">
+                  🔌 연결 해제
+                </button>
+              </div>
+
+              <div id="gdriveOauthStatusMsg" style="display: none; font-size: 0.8rem; padding: 8px 10px; border-radius: var(--radius-sm); margin-bottom: 10px; line-height: 1.45;"></div>
+
+              <!-- 원격/LAN 접속 시 수동 코드 붙여넣기 폴백 영역 -->
+              <div id="gdriveManualCodeBox" style="display: none; margin-bottom: 12px; padding: 10px 12px; background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: var(--radius-sm);">
+                <label class="form-label" for="gdriveOauthManualCode" style="font-size: 0.78rem; margin-bottom: 4px; color: #cbd5e1;">
+                  외부/모바일 접속으로 자동 리다이렉트가 열리지 않은 경우, 이동된 주소창 전체 URL(<code>http://127.0.0.1:.../?code=...</code>)을 붙여넣어 주세요:
+                </label>
+                <div style="display: flex; gap: 6px;">
+                  <input type="text" id="gdriveOauthManualCode" class="form-input" placeholder="http://127.0.0.1:7971/api/gdrive/oauth/callback?code=... 또는 code 값" autocomplete="off" style="flex: 1;">
+                  <button type="button" id="btnExchangeGdriveCode" class="btn-primary" style="font-size: 0.8rem; padding: 6px 12px; white-space: nowrap;">인증 완료</button>
                 </div>
               </div>
 
-              <div class="form-group" style="margin-bottom: 0;">
-                <label class="form-label" for="settingGdriveCookie"
-                  style="font-size: 0.8rem; margin-bottom: 3px; color: var(--text-muted);">또는 전체 쿠키 직접 입력 (기존
-                  방식)</label>
-                <input type="text" id="settingGdriveCookie" class="form-input"
-                  placeholder="SID=...; HSID=...; SSID=... 형태의 전체 쿠키 문자열" autocomplete="off">
-                <span class="form-help">트래픽이 몰려 비로그인 시 '할당량 초과(Quota exceeded)'가 발생하는 구글 드라이브 공유 파일도 쿠키를 등록하면 본인 구글 계정으로
-                  정상 다운로드할 수 있습니다.</span>
+              <div style="display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08);">
+                <label class="form-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0; font-size: 0.82rem;">
+                  <input type="checkbox" id="settingGdriveAutoCopyOnQuota" checked style="accent-color: var(--accent-primary); width: 15px; height: 15px;">
+                  <span>할당량 초과 시 자동으로 내 드라이브 임시 사본 생성 후 다운로드</span>
+                </label>
+                <label class="form-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0; font-size: 0.82rem;">
+                  <input type="checkbox" id="settingGdriveDeleteTempCopy" checked style="accent-color: var(--accent-primary); width: 15px; height: 15px;">
+                  <span>다운로드 완료/취소 후 내 드라이브 임시 사본 자동 삭제 (용량 확보)</span>
+                </label>
               </div>
             </div>
           </div>
@@ -1282,7 +1309,7 @@
   <!-- 토스트 알림 컨테이너 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/js/app.js?v={{ app_version | default('v0.1.82') }}"></script>
+  <script src="/static/js/app.js?v={{ app_version | default('v0.1.83') }}"></script>
 </body>
 
 </html>

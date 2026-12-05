@@ -82,6 +82,101 @@ def extract_gdrive_resourcekey(url: str) -> str:
     return m.group(1) if m else ""
 
 
+def parse_cookie_string(raw: str) -> dict[str, str]:
+    """'k1=v1; k2=v2' 쿠키 문자열을 딕셔너리로 파싱합니다 (값 내부 '=' 보존)."""
+    cookies: dict[str, str] = {}
+    text = str(raw or "").strip()
+    if not text:
+        return cookies
+    if "=" not in text and ";" not in text:
+        cookies["SID"] = text
+        return cookies
+    for part in text.split(";"):
+        chunk = part.strip()
+        if not chunk or "=" not in chunk:
+            continue
+        k, v = chunk.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if k and v:
+            cookies[k] = v
+    return cookies
+
+
+def load_gdrive_cookies(options: dict | None = None) -> dict[str, str]:
+    """옵션, 설정(gdrive_cookie + gdrive_sid/hsid/ssid 병합), 환경변수 순으로 Google Drive 쿠키를 로드합니다."""
+    opt_raw = str(
+        (options or {}).get("cookies")
+        or (options or {}).get("cookie")
+        or ""
+    ).strip()
+    if opt_raw:
+        return parse_cookie_string(opt_raw)
+
+    merged: dict[str, str] = {}
+    try:
+        from config import load_settings
+
+        s = load_settings()
+        full_raw = str(
+            s.get("gdrive_cookie") or s.get("google_cookie") or ""
+        ).strip()
+        if full_raw:
+            merged.update(parse_cookie_string(full_raw))
+
+        for setting_key, cookie_name in (
+            ("gdrive_sid", "SID"),
+            ("gdrive_hsid", "HSID"),
+            ("gdrive_ssid", "SSID"),
+        ):
+            val = str(s.get(setting_key) or "").strip()
+            if not val:
+                continue
+            prefix = f"{cookie_name}="
+            if val.upper().startswith(prefix):
+                val = val[len(prefix) :].strip()
+            if val:
+                merged[cookie_name] = val
+    except Exception:
+        pass
+
+    if not merged:
+        env_raw = str(
+            os.environ.get("GDRIVE_COOKIE")
+            or os.environ.get("GOOGLE_COOKIE")
+            or ""
+        ).strip()
+        if env_raw:
+            merged.update(parse_cookie_string(env_raw))
+
+    return merged
+
+
+def apply_gdrive_cookies(session: requests.Session, cookies: dict[str, str]) -> None:
+    """Google Drive 요청 세션의 cookie jar(.google.com)에 사용자 쿠키를 주입합니다."""
+    for name, value in cookies.items():
+        if not name or not value:
+            continue
+        if name.startswith("__Host-"):
+            session.cookies.set(name, value, domain="drive.google.com", path="/")
+            session.cookies.set(
+                name, value, domain="drive.usercontent.google.com", path="/"
+            )
+        else:
+            session.cookies.set(name, value, domain=".google.com", path="/")
+
+
+def merge_cookie_header(
+    initial_cookies: dict[str, str], session: requests.Session
+) -> str:
+    """사용자 쿠키와 세션 응답 Set-Cookie를 병합해 Cookie 헤더 문자열로 반환합니다."""
+    merged = dict(initial_cookies)
+    for cookie in session.cookies:
+        if cookie.name and cookie.value is not None:
+            merged[cookie.name] = cookie.value
+    return "; ".join(f"{k}={v}" for k, v in merged.items())
+
+
 class GoogleDriveResolver(BaseResolver):
     """Google Drive 파일 공유 링크 리졸버 (소용량 및 대용량 바이러스 검사 경고 자동 통과 지원)."""
 
@@ -105,6 +200,164 @@ class GoogleDriveResolver(BaseResolver):
             pass
         return False
 
+    def _try_resolve_via_official_api(
+        self,
+        file_id: str,
+        resource_key: str = "",
+        filename: str = "",
+        options: dict | None = None,
+        force_copy: bool = True,
+    ) -> dict | None:
+        """Google Drive 공식 API(OAuth 2.0)로 직접 다운로드 또는 임시 사본 생성 후 다운로드 정보를 반환합니다."""
+        try:
+            from config import load_settings
+
+            settings = dict(load_settings())
+        except Exception:
+            settings = {}
+        if options:
+            for k in (
+                "gdrive_client_id",
+                "gdrive_client_secret",
+                "gdrive_refresh_token",
+                "gdrive_auto_copy_on_quota",
+                "gdrive_delete_temp_copy",
+            ):
+                if k in options and options[k] is not None:
+                    settings[k] = options[k]
+
+        from ..gdrive_api import (
+            copy_file_to_my_drive,
+            get_access_token,
+            get_account_info,
+            get_file_metadata,
+            get_media_download_url,
+            is_gdrive_oauth_configured,
+        )
+
+        if not is_gdrive_oauth_configured(settings):
+            return None
+        if force_copy and not settings.get("gdrive_auto_copy_on_quota", True):
+            return None
+
+        access_token = get_access_token(
+            str(settings.get("gdrive_client_id") or ""),
+            str(settings.get("gdrive_client_secret") or ""),
+            str(settings.get("gdrive_refresh_token") or ""),
+        )
+        meta = get_file_metadata(access_token, file_id, resource_key=resource_key)
+        opt_fn = str((options or {}).get("filename") or "").strip()
+        if opt_fn.startswith("http"):
+            opt_fn = ""
+        clean_name = str(
+            meta.get("name") or filename or opt_fn or f"gdrive_{file_id}.bin"
+        ).strip()
+        file_size = int(meta.get("size") or 0)
+
+        # 비공개/권한 필요 파일(할당량 초과가 아닌 경우)은 사본 없이 본인 토큰으로 직접 API 다운로드 먼저 시도
+        if not force_copy:
+            direct_api_url = get_media_download_url(file_id)
+            direct_headers = {
+                "Authorization": f"Bearer {access_token}",
+                "User-Agent": USER_AGENT,
+                "Accept": "*/*",
+            }
+            if resource_key:
+                direct_headers["X-Goog-Drive-Resource-Keys"] = (
+                    f"{file_id}/{resource_key}"
+                )
+            try:
+                with requests.get(
+                    direct_api_url,
+                    headers=direct_headers,
+                    stream=True,
+                    timeout=15,
+                ) as probe:
+                    if probe.status_code in (200, 206):
+                        logger.info(
+                            "[GoogleDriveResolver] Google Drive 공식 API 직접 다운로드 전환 성공: %s",
+                            clean_name,
+                        )
+                        res_direct: dict[str, Any] = {
+                            "url": direct_api_url,
+                            "filename": sanitize_filename(clean_name),
+                            "headers": direct_headers,
+                            "cookies": "",
+                            "referer": f"https://drive.google.com/file/d/{file_id}/view",
+                            "source_service": "Google Drive (API)",
+                        }
+                        if file_size > 0:
+                            res_direct["size"] = file_size
+                        return res_direct
+                    if probe.status_code == 403 and "quota" in (probe.text or "").lower():
+                        force_copy = True
+            except Exception as probe_err:
+                logger.debug(
+                    "[GoogleDriveResolver] API 직접 다운로드 사전 확인 예외 -> 사본 생성 시도: %s",
+                    probe_err,
+                )
+                force_copy = True
+
+        if force_copy and not settings.get("gdrive_auto_copy_on_quota", True):
+            return None
+
+        caps = meta.get("capabilities") or {}
+        if caps.get("canCopy") is False:
+            raise PermissionError(
+                "파일 소유자가 사본 만들기(복사)를 제한하여 Google Drive 공식 API로 임시 사본을 만들 수 없습니다."
+            )
+
+        if file_size > 0:
+            try:
+                acct = get_account_info(access_token)
+                free_b = acct.get("free_bytes")
+                if free_b is not None and free_b < file_size:
+                    need_mb = file_size / (1024 * 1024)
+                    free_mb = free_b / (1024 * 1024)
+                    raise PermissionError(
+                        f"본인 Google Drive 남은 용량({free_mb:.1f} MB)이 파일 크기({need_mb:.1f} MB)보다 부족하여 "
+                        "임시 사본을 생성할 수 없습니다. 구글 드라이브 용량을 확보한 뒤 다시 시도해 주세요."
+                    )
+            except PermissionError:
+                raise
+            except Exception as quota_err:
+                logger.debug("[GoogleDriveResolver] 드라이브 여유 용량 조회 생략: %s", quota_err)
+
+        logger.info(
+            "[GoogleDriveResolver] 할당량 초과 감지 -> Google Drive 공식 API로 내 드라이브 임시 사본 생성 중: %s (id=%s)",
+            clean_name,
+            file_id,
+        )
+        copied = copy_file_to_my_drive(
+            access_token,
+            file_id,
+            resource_key=resource_key,
+            original_name=clean_name,
+        )
+        copy_id = str(copied["id"])
+        copy_size = int(copied.get("size") or file_size or 0)
+        logger.info(
+            "[GoogleDriveResolver] 임시 사본 생성 완료 (copy_id=%s) -> 공식 API 다운로드 시작",
+            copy_id,
+        )
+
+        resolved_api: dict[str, Any] = {
+            "url": get_media_download_url(copy_id),
+            "filename": sanitize_filename(clean_name),
+            "headers": {
+                "Authorization": f"Bearer {access_token}",
+                "User-Agent": USER_AGENT,
+                "Accept": "*/*",
+            },
+            "cookies": "",
+            "referer": f"https://drive.google.com/file/d/{file_id}/view",
+            "source_service": "Google Drive (API 사본)",
+            "gdrive_temp_copy_id": copy_id,
+        }
+        if copy_size > 0:
+            resolved_api["size"] = copy_size
+        return resolved_api
+
     def resolve(self, url: str, options: dict | None = None) -> dict:
         """
         Google Drive 공유 링크를 다운로드 가능한 직링크로 변환합니다.
@@ -120,48 +373,7 @@ class GoogleDriveResolver(BaseResolver):
             raise ValueError(f"Google Drive 링크에서 파일 ID를 찾을 수 없습니다: {url}")
         resource_key = extract_gdrive_resourcekey(url)
 
-        cookie_val = str(
-            (options or {}).get("cookies")
-            or (options or {}).get("cookie")
-            or ""
-        ).strip()
-        if not cookie_val:
-            try:
-                from config import load_settings
-
-                s = load_settings()
-                parts = []
-                if s.get("gdrive_sid"):
-                    sid = s["gdrive_sid"].strip()
-                    parts.append(sid if sid.upper().startswith("SID=") else f"SID={sid}")
-                if s.get("gdrive_hsid"):
-                    hsid = s["gdrive_hsid"].strip()
-                    parts.append(hsid if hsid.upper().startswith("HSID=") else f"HSID={hsid}")
-                if s.get("gdrive_ssid"):
-                    ssid = s["gdrive_ssid"].strip()
-                    parts.append(ssid if ssid.upper().startswith("SSID=") else f"SSID={ssid}")
-
-                if parts:
-                    cookie_val = "; ".join(parts)
-                else:
-                    cookie_val = str(
-                        s.get("gdrive_cookie")
-                        or s.get("google_cookie")
-                        or ""
-                    ).strip()
-            except Exception:
-                pass
-        if not cookie_val:
-            import os
-
-            cookie_val = str(
-                os.environ.get("GDRIVE_COOKIE")
-                or os.environ.get("GOOGLE_COOKIE")
-                or ""
-            ).strip()
-
-        if cookie_val and "=" not in cookie_val:
-            cookie_val = f"SID={cookie_val}"
+        gdrive_cookies = load_gdrive_cookies(options)
 
         with requests.Session() as session:
             headers = {
@@ -169,9 +381,12 @@ class GoogleDriveResolver(BaseResolver):
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
             }
-            if cookie_val:
-                headers["Cookie"] = cookie_val
             session.headers.update(headers)
+            if gdrive_cookies:
+                apply_gdrive_cookies(session, gdrive_cookies)
+                logger.info(
+                    f"[GoogleDriveResolver] Google 쿠키 적용 ({len(gdrive_cookies)}개: {', '.join(sorted(gdrive_cookies.keys()))})"
+                )
 
             filename = ""
 
@@ -212,6 +427,15 @@ class GoogleDriveResolver(BaseResolver):
                         f"Google Drive 파일을 찾을 수 없거나 삭제되었습니다 (404 Not Found): id={file_id}"
                     )
                 elif resp.status_code == 403:
+                    api_res = self._try_resolve_via_official_api(
+                        file_id,
+                        resource_key=resource_key,
+                        filename=filename,
+                        options=options,
+                        force_copy=False,
+                    )
+                    if api_res:
+                        return api_res
                     raise PermissionError(
                         "Google Drive 파일 접근 권한이 없거나 다운로드가 금지되어 있습니다 (403 Forbidden)."
                     )
@@ -238,13 +462,25 @@ class GoogleDriveResolver(BaseResolver):
                         or "최근에 너무 많은 사용자" in text
                         or "용량 초과" in text
                     ):
+                        api_res = self._try_resolve_via_official_api(
+                            file_id,
+                            resource_key=resource_key,
+                            filename=filename,
+                            options=options,
+                            force_copy=True,
+                        )
+                        if api_res:
+                            return api_res
                         raise PermissionError(
                             "Google Drive 일일 다운로드 할당량(24시간)이 초과되어 현재 직접 다운로드할 수 없습니다. "
                             "(최근에 너무 많은 사용자가 이 파일을 보거나 다운로드했습니다.)\n\n"
-                            "💡 [우회 다운로드 방법 - 사본 만들기]:\n"
+                            "💡 [자동 해결 방법]:\n"
+                            "- 설정 > 외부 플랫폼 연동에서 'Google Drive 공식 API (OAuth 2.0)'를 연결하면 "
+                            "할당량 초과 시 자동으로 내 드라이브 임시 사본 생성 → 다운로드 → 임시 사본 삭제까지 처리됩니다.\n\n"
+                            "💡 [수동 방법 - 사본 만들기]:\n"
                             "1. 웹 브라우저에서 본인 구글 계정으로 로그인한 상태로 해당 파일 링크를 엽니다.\n"
-                            "2. 우측 상단의 '내 드라이브에 바로가기 추가' 또는 메뉴에서 '사본 만들기(Make a copy)'를 실행합니다.\n"
-                            "3. 내 드라이브에 새로 생성된 사본 파일('사본 - ...')의 공유 링크를 원격 다운로더에 입력하시면 대역폭 제한 없이 즉시 다운로드됩니다."
+                            "2. 메뉴에서 '사본 만들기(Make a copy)'로 내 드라이브에 사본을 생성합니다.\n"
+                            "3. 새로 생성된 사본 파일의 공유 링크를 원격 다운로더에 입력하시면 다운로드됩니다."
                         )
                     if (
                         "You need access" in text
@@ -252,8 +488,17 @@ class GoogleDriveResolver(BaseResolver):
                         or "로그인" in text
                         and "권한" in text
                     ):
+                        api_res = self._try_resolve_via_official_api(
+                            file_id,
+                            resource_key=resource_key,
+                            filename=filename,
+                            options=options,
+                            force_copy=False,
+                        )
+                        if api_res:
+                            return api_res
                         raise PermissionError(
-                            "Google Drive 파일 접근 권한이 필요합니다. 공유 설정을 확인하세요."
+                            "Google Drive 파일 접근 권한이 필요합니다. 공유 설정을 확인하거나 설정에서 Google Drive 공식 API를 연결해 주세요."
                         )
                     if (
                         "infected with a virus" in text.lower()
@@ -315,13 +560,22 @@ class GoogleDriveResolver(BaseResolver):
                                     or "최근에 너무 많은 사용자" in chk_text
                                     or "용량 초과" in chk_text
                                 ):
+                                    chk_resp.close()
+                                    api_res = self._try_resolve_via_official_api(
+                                        file_id,
+                                        resource_key=resource_key,
+                                        filename=filename,
+                                        options=options,
+                                        force_copy=True,
+                                    )
+                                    if api_res:
+                                        return api_res
                                     raise PermissionError(
                                         "Google Drive 일일 다운로드 할당량(24시간)이 초과되어 현재 직접 다운로드할 수 없습니다. "
                                         "(최근에 너무 많은 사용자가 이 파일을 보거나 다운로드했습니다.)\n\n"
-                                        "💡 [우회 다운로드 방법 - 사본 만들기]:\n"
-                                        "1. 웹 브라우저에서 본인 구글 계정으로 로그인한 상태로 해당 파일 링크를 엽니다.\n"
-                                        "2. 우측 상단의 '내 드라이브에 바로가기 추가' 또는 메뉴에서 '사본 만들기(Make a copy)'를 실행합니다.\n"
-                                        "3. 내 드라이브에 새로 생성된 사본 파일('사본 - ...')의 공유 링크를 원격 다운로더에 입력하시면 대역폭 제한 없이 즉시 다운로드됩니다."
+                                        "💡 [자동 해결 방법]:\n"
+                                        "- 설정 > 외부 플랫폼 연동에서 'Google Drive 공식 API (OAuth 2.0)'를 연결하면 "
+                                        "할당량 초과 시 자동으로 내 드라이브 임시 사본 생성 → 다운로드 → 임시 사본 삭제까지 처리됩니다."
                                     )
                                 if (
                                     "infected with a virus" in chk_text.lower()
@@ -334,6 +588,16 @@ class GoogleDriveResolver(BaseResolver):
                                     "You need access" in chk_text
                                     or "액세스 권한 필요" in chk_text
                                 ):
+                                    chk_resp.close()
+                                    api_res = self._try_resolve_via_official_api(
+                                        file_id,
+                                        resource_key=resource_key,
+                                        filename=filename,
+                                        options=options,
+                                        force_copy=False,
+                                    )
+                                    if api_res:
+                                        return api_res
                                     raise PermissionError(
                                         "Google Drive 파일 접근 권한이 필요합니다. 공유 설정을 확인하세요."
                                     )
@@ -387,13 +651,21 @@ class GoogleDriveResolver(BaseResolver):
                                             "다운로드할 수 없습니다",
                                         )
                                     ):
+                                        api_res = self._try_resolve_via_official_api(
+                                            file_id,
+                                            resource_key=resource_key,
+                                            filename=filename,
+                                            options=options,
+                                            force_copy=True,
+                                        )
+                                        if api_res:
+                                            return api_res
                                         raise PermissionError(
                                             "Google Drive 일일 다운로드 할당량(24시간)이 초과되어 현재 직접 다운로드할 수 없습니다. "
                                             f"({detail})\n\n"
-                                            "💡 [우회 다운로드 방법 - 사본 만들기]:\n"
-                                            "1. 웹 브라우저에서 본인 구글 계정으로 로그인한 상태로 해당 파일 링크를 엽니다.\n"
-                                            "2. 우측 상단의 '내 드라이브에 바로가기 추가' 또는 메뉴에서 '사본 만들기(Make a copy)'를 실행합니다.\n"
-                                            "3. 내 드라이브에 새로 생성된 사본 파일('사본 - ...')의 공유 링크를 원격 다운로더에 입력하시면 대역폭 제한 없이 즉시 다운로드됩니다."
+                                            "💡 [자동 해결 방법]:\n"
+                                            "- 설정 > 외부 플랫폼 연동에서 'Google Drive 공식 API (OAuth 2.0)'를 연결하면 "
+                                            "할당량 초과 시 자동으로 내 드라이브 임시 사본 생성 → 다운로드 → 임시 사본 삭제까지 처리됩니다."
                                         )
                                     raise PermissionError(f"Google Drive 파일 다운로드 거부: {detail}")
                                 raise RuntimeError(
@@ -408,13 +680,8 @@ class GoogleDriveResolver(BaseResolver):
                 if not filename:
                     filename = f"gdrive_{file_id}.bin"
 
-                # 세션 쿠키 수집
-                cookies_dict = session.cookies.get_dict()
-                cookie_str = (
-                    "; ".join([f"{k}={v}" for k, v in cookies_dict.items()])
-                    if cookies_dict
-                    else ""
-                )
+                # 사용자 쿠키 + 세션 응답 Set-Cookie 병합 수집
+                cookie_str = merge_cookie_header(gdrive_cookies, session)
 
                 resolved_data: dict[str, Any] = {
                     "url": final_url,
@@ -445,46 +712,12 @@ class GoogleDriveResolver(BaseResolver):
     ) -> dict:
         """Google Drive 공유 폴더를 해석하여 첫 번째 파일 직링크 및 나머지 파일들을 extra_jobs로 큐잉합니다."""
         folder_id = folder_id or extract_gdrive_folder_id(url)
-        cookie_val = str(
-            (options or {}).get("cookies")
-            or (options or {}).get("cookie")
-            or ""
-        ).strip()
-        if not cookie_val:
-            try:
-                from config import load_settings
-
-                s = load_settings()
-                parts = []
-                if s.get("gdrive_sid"):
-                    sid = s["gdrive_sid"].strip()
-                    parts.append(sid if sid.upper().startswith("SID=") else f"SID={sid}")
-                if s.get("gdrive_hsid"):
-                    hsid = s["gdrive_hsid"].strip()
-                    parts.append(hsid if hsid.upper().startswith("HSID=") else f"HSID={hsid}")
-                if s.get("gdrive_ssid"):
-                    ssid = s["gdrive_ssid"].strip()
-                    parts.append(ssid if ssid.upper().startswith("SSID=") else f"SSID={ssid}")
-
-                if parts:
-                    cookie_val = "; ".join(parts)
-                else:
-                    cookie_val = str(
-                        s.get("gdrive_cookie")
-                        or s.get("google_cookie")
-                        or ""
-                    ).strip()
-            except Exception:
-                pass
-        if not cookie_val:
-            cookie_val = str(
-                os.environ.get("GDRIVE_COOKIE")
-                or os.environ.get("GOOGLE_COOKIE")
-                or ""
-            ).strip()
-
-        if cookie_val and "=" not in cookie_val:
-            cookie_val = f"SID={cookie_val}"
+        gdrive_cookies = load_gdrive_cookies(options)
+        cookie_val = (
+            "; ".join(f"{k}={v}" for k, v in gdrive_cookies.items())
+            if gdrive_cookies
+            else ""
+        )
 
         with requests.Session() as session:
             headers = {
@@ -492,9 +725,9 @@ class GoogleDriveResolver(BaseResolver):
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
             }
-            if cookie_val:
-                headers["Cookie"] = cookie_val
             session.headers.update(headers)
+            if gdrive_cookies:
+                apply_gdrive_cookies(session, gdrive_cookies)
 
             resource_key = extract_gdrive_resourcekey(url)
             folder_url = (

@@ -2055,6 +2055,22 @@ async function openSettings() {
       if (settingGdriveSid) settingGdriveSid.value = data.gdrive_sid || '';
       if (settingGdriveHsid) settingGdriveHsid.value = data.gdrive_hsid || '';
       if (settingGdriveSsid) settingGdriveSsid.value = data.gdrive_ssid || '';
+      const settingGdriveClientId = document.getElementById('settingGdriveClientId');
+      const settingGdriveClientSecret = document.getElementById('settingGdriveClientSecret');
+      const settingGdriveAutoCopyOnQuota = document.getElementById('settingGdriveAutoCopyOnQuota');
+      const settingGdriveDeleteTempCopy = document.getElementById('settingGdriveDeleteTempCopy');
+      if (settingGdriveClientId) settingGdriveClientId.value = data.gdrive_client_id || '';
+      if (settingGdriveClientSecret) settingGdriveClientSecret.value = data.gdrive_client_secret || '';
+      if (settingGdriveAutoCopyOnQuota) settingGdriveAutoCopyOnQuota.checked = data.gdrive_auto_copy_on_quota !== false;
+      if (settingGdriveDeleteTempCopy) settingGdriveDeleteTempCopy.checked = data.gdrive_delete_temp_copy !== false;
+      updateGdriveOauthBadgeUI(Boolean(data.gdrive_oauth_connected), data.gdrive_account_email || '');
+      const gdriveStatusMsg = document.getElementById('gdriveOauthStatusMsg');
+      if (gdriveStatusMsg) {
+        gdriveStatusMsg.style.display = 'none';
+        gdriveStatusMsg.textContent = '';
+      }
+      const gdriveManualBox = document.getElementById('gdriveManualCodeBox');
+      if (gdriveManualBox) gdriveManualBox.style.display = 'none';
       const autoPwdVal = data.auto_passwords || data.terabox_password || '';
       const settingAutoPasswords = document.getElementById('settingAutoPasswords');
       if (settingAutoPasswords) settingAutoPasswords.value = autoPwdVal;
@@ -2167,10 +2183,6 @@ async function saveSettings(e) {
     gofile_token: settingGofileToken.value.trim(),
     terabox_cookie: settingTeraboxCookie ? settingTeraboxCookie.value.trim() : '',
     naver_cafe_cookie: settingNaverCafeCookie ? settingNaverCafeCookie.value.trim() : '',
-    gdrive_cookie: settingGdriveCookie ? settingGdriveCookie.value.trim() : '',
-    gdrive_sid: settingGdriveSid ? settingGdriveSid.value.trim() : '',
-    gdrive_hsid: settingGdriveHsid ? settingGdriveHsid.value.trim() : '',
-    gdrive_ssid: settingGdriveSsid ? settingGdriveSsid.value.trim() : '',
     auto_passwords: document.getElementById('settingAutoPasswords') ? document.getElementById('settingAutoPasswords').value.trim() : (document.getElementById('settingTeraboxPassword') ? document.getElementById('settingTeraboxPassword').value.trim() : ''),
     terabox_password: document.getElementById('settingAutoPasswords') ? document.getElementById('settingAutoPasswords').value.trim() : (document.getElementById('settingTeraboxPassword') ? document.getElementById('settingTeraboxPassword').value.trim() : ''),
     terabox_mode: settingTeraboxMode ? settingTeraboxMode.value : 'download',
@@ -2245,6 +2257,19 @@ async function saveSettings(e) {
   if (settingAria2HttpEnabled) payload.aria2_http_enabled = settingAria2HttpEnabled.checked;
   const settingAria2HttpSplit = document.getElementById('settingAria2HttpSplit');
   if (settingAria2HttpSplit) payload.aria2_http_split = parseInt(settingAria2HttpSplit.value, 10) || 8;
+
+  const settingGdriveClientId = document.getElementById('settingGdriveClientId');
+  const settingGdriveClientSecret = document.getElementById('settingGdriveClientSecret');
+  const settingGdriveAutoCopyOnQuota = document.getElementById('settingGdriveAutoCopyOnQuota');
+  const settingGdriveDeleteTempCopy = document.getElementById('settingGdriveDeleteTempCopy');
+  if (settingGdriveClientId) payload.gdrive_client_id = settingGdriveClientId.value.trim();
+  if (settingGdriveClientSecret) payload.gdrive_client_secret = settingGdriveClientSecret.value.trim();
+  if (settingGdriveAutoCopyOnQuota) payload.gdrive_auto_copy_on_quota = settingGdriveAutoCopyOnQuota.checked;
+  if (settingGdriveDeleteTempCopy) payload.gdrive_delete_temp_copy = settingGdriveDeleteTempCopy.checked;
+  if (settingGdriveCookie) payload.gdrive_cookie = settingGdriveCookie.value.trim();
+  if (settingGdriveSid) payload.gdrive_sid = settingGdriveSid.value.trim();
+  if (settingGdriveHsid) payload.gdrive_hsid = settingGdriveHsid.value.trim();
+  if (settingGdriveSsid) payload.gdrive_ssid = settingGdriveSsid.value.trim();
 
   try {
     const res = await fetch('/api/settings', {
@@ -2796,6 +2821,162 @@ async function testProxySettingsConnection() {
   }
 }
 
+let lastGdriveRedirectUri = '';
+
+function updateGdriveOauthBadgeUI(connected, email) {
+  const badge = document.getElementById('gdriveOauthBadge');
+  const btnConnect = document.getElementById('btnGdriveOauthConnect');
+  const btnVerify = document.getElementById('btnGdriveOauthVerify');
+  const btnDisconnect = document.getElementById('btnGdriveOauthDisconnect');
+
+  if (badge) {
+    if (connected) {
+      badge.textContent = email ? `✅ 연결됨: ${email}` : '✅ 연결됨';
+      badge.style.background = 'rgba(16, 185, 129, 0.16)';
+      badge.style.color = '#34d399';
+      badge.style.border = '1px solid rgba(16, 185, 129, 0.35)';
+    } else {
+      badge.textContent = '⚪ 미연결';
+      badge.style.background = 'rgba(148, 163, 184, 0.15)';
+      badge.style.color = '#94a3b8';
+      badge.style.border = '1px solid rgba(148, 163, 184, 0.25)';
+    }
+  }
+  if (btnConnect) {
+    btnConnect.textContent = connected ? '🔄 Google 계정 다시 연결' : '🔗 Google 계정 연결';
+  }
+  if (btnVerify) btnVerify.style.display = connected ? 'inline-flex' : 'none';
+  if (btnDisconnect) btnDisconnect.style.display = connected ? 'inline-flex' : 'none';
+}
+
+function showGdriveOauthStatusMsg(text, type = 'info') {
+  const el = document.getElementById('gdriveOauthStatusMsg');
+  if (!el) return;
+  el.style.display = 'block';
+  el.textContent = text;
+  if (type === 'success') {
+    el.style.background = 'rgba(16, 185, 129, 0.14)';
+    el.style.color = '#6ee7b7';
+    el.style.border = '1px solid rgba(16, 185, 129, 0.35)';
+  } else if (type === 'error') {
+    el.style.background = 'rgba(239, 68, 68, 0.14)';
+    el.style.color = '#fca5a5';
+    el.style.border = '1px solid rgba(239, 68, 68, 0.35)';
+  } else {
+    el.style.background = 'rgba(59, 130, 246, 0.14)';
+    el.style.color = '#bfdbfe';
+    el.style.border = '1px solid rgba(59, 130, 246, 0.35)';
+  }
+}
+
+async function startGdriveOauthConnect() {
+  const cidInput = document.getElementById('settingGdriveClientId');
+  const csecInput = document.getElementById('settingGdriveClientSecret');
+  const clientId = cidInput ? cidInput.value.trim() : '';
+  const clientSecret = csecInput ? csecInput.value.trim() : '';
+  if (!clientId || !clientSecret) {
+    showGdriveOauthStatusMsg('먼저 OAuth Client ID와 Client Secret을 입력(또는 credentials.json 불러오기)해 주세요.', 'error');
+    return;
+  }
+  showGdriveOauthStatusMsg('Google 인증 URL을 준비 중입니다...', 'info');
+  try {
+    const res = await fetch('/api/gdrive/oauth/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.auth_url) {
+      showGdriveOauthStatusMsg(`❌ ${data.error || 'OAuth 시작 실패'}`, 'error');
+      return;
+    }
+    lastGdriveRedirectUri = data.redirect_uri || '';
+    const manualBox = document.getElementById('gdriveManualCodeBox');
+    if (manualBox) manualBox.style.display = 'block';
+    const popup = window.open(data.auth_url, 'gdrive_oauth_popup', 'width=540,height=680');
+    if (!popup) {
+      showGdriveOauthStatusMsg('팝업이 차단되었습니다. 브라우저 팝업을 허용한 뒤 다시 시도해 주세요.', 'error');
+      return;
+    }
+    showGdriveOauthStatusMsg('열린 Google 창에서 계정을 선택하고 권한을 허용해 주세요. (로컬 접속 시 자동 완료, 원격 접속 시 이동된 주소창 URL을 아래 칸에 붙여넣기)', 'info');
+  } catch (err) {
+    showGdriveOauthStatusMsg(`❌ 요청 오류: ${err && err.message ? err.message : '알 수 없는 오류'}`, 'error');
+  }
+}
+
+async function exchangeGdriveManualCode() {
+  const codeInput = document.getElementById('gdriveOauthManualCode');
+  const cidInput = document.getElementById('settingGdriveClientId');
+  const csecInput = document.getElementById('settingGdriveClientSecret');
+  const rawCode = codeInput ? codeInput.value.trim() : '';
+  if (!rawCode) {
+    showGdriveOauthStatusMsg('리다이렉트된 주소 또는 인증 코드(code)를 붙여넣어 주세요.', 'error');
+    return;
+  }
+  showGdriveOauthStatusMsg('Google 인증 코드를 교환 중입니다...', 'info');
+  try {
+    const res = await fetch('/api/gdrive/oauth/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: rawCode,
+        client_id: cidInput ? cidInput.value.trim() : '',
+        client_secret: csecInput ? csecInput.value.trim() : '',
+        redirect_uri: lastGdriveRedirectUri,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      showGdriveOauthStatusMsg(`❌ ${data.error || '인증 코드 교환 실패'}`, 'error');
+      return;
+    }
+    updateGdriveOauthBadgeUI(true, data.email || '');
+    const freeStr = typeof data.free_bytes === 'number' ? ` (남은 용량: ${formatBytes(data.free_bytes)})` : '';
+    showGdriveOauthStatusMsg(`✅ Google Drive 연결 완료: ${data.email || '연결됨'}${freeStr}`, 'success');
+    if (codeInput) codeInput.value = '';
+    const manualBox = document.getElementById('gdriveManualCodeBox');
+    if (manualBox) manualBox.style.display = 'none';
+    showToast('Google Drive 공식 API가 연결되었습니다.');
+  } catch (err) {
+    showGdriveOauthStatusMsg(`❌ 요청 오류: ${err && err.message ? err.message : '알 수 없는 오류'}`, 'error');
+  }
+}
+
+async function verifyGdriveOauthStatus() {
+  showGdriveOauthStatusMsg('Google Drive API 연결 및 여유 용량을 확인하는 중...', 'info');
+  try {
+    const res = await fetch('/api/gdrive/oauth/status?verify=1');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.connected) {
+      updateGdriveOauthBadgeUI(false, '');
+      showGdriveOauthStatusMsg(`❌ ${data.error || '연결이 만료되었거나 유효하지 않습니다. 다시 연결해 주세요.'}`, 'error');
+      return;
+    }
+    updateGdriveOauthBadgeUI(true, data.email || '');
+    const quotaText =
+      typeof data.free_bytes === 'number' && typeof data.limit_bytes === 'number' && data.limit_bytes > 0
+        ? ` · 남은 용량 ${formatBytes(data.free_bytes)} / ${formatBytes(data.limit_bytes)}`
+        : '';
+    showGdriveOauthStatusMsg(`✅ 정상 연결됨 (${data.email || 'Google 계정'}${quotaText})`, 'success');
+  } catch (err) {
+    showGdriveOauthStatusMsg(`❌ 확인 실패: ${err && err.message ? err.message : '알 수 없는 오류'}`, 'error');
+  }
+}
+
+async function disconnectGdriveOauth() {
+  try {
+    const res = await fetch('/api/gdrive/oauth/disconnect', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      updateGdriveOauthBadgeUI(false, '');
+      showGdriveOauthStatusMsg('Google Drive 연결이 해제되었습니다.', 'info');
+      showToast('Google Drive 연결이 해제되었습니다.');
+    }
+  } catch (err) {
+    showGdriveOauthStatusMsg('연결 해제 요청 중 오류가 발생했습니다.', 'error');
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const chkProxy = document.getElementById('settingProxyEnabled');
   if (chkProxy) {
@@ -2805,6 +2986,62 @@ document.addEventListener('DOMContentLoaded', () => {
   if (btnTestProxy) {
     btnTestProxy.addEventListener('click', testProxySettingsConnection);
   }
+
+  const btnLoadJson = document.getElementById('btnLoadGdriveJson');
+  const fileJson = document.getElementById('gdriveCredentialsFile');
+  if (btnLoadJson && fileJson) {
+    btnLoadJson.addEventListener('click', () => fileJson.click());
+    fileJson.addEventListener('change', () => {
+      const f = fileJson.files && fileJson.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || '{}'));
+          const cfg = parsed.installed || parsed.web || parsed;
+          const cid = (cfg && cfg.client_id) || '';
+          const csec = (cfg && cfg.client_secret) || '';
+          if (!cid || !csec) {
+            showGdriveOauthStatusMsg('❌ 올바른 Google OAuth credentials.json 형식이 아닙니다 (client_id/client_secret 누락).', 'error');
+            return;
+          }
+          const cidEl = document.getElementById('settingGdriveClientId');
+          const csecEl = document.getElementById('settingGdriveClientSecret');
+          if (cidEl) cidEl.value = cid;
+          if (csecEl) csecEl.value = csec;
+          showGdriveOauthStatusMsg('✅ credentials.json에서 Client ID / Secret을 불러왔습니다. 이제 "Google 계정 연결" 버튼을 눌러 주세요.', 'success');
+        } catch (e) {
+          showGdriveOauthStatusMsg('❌ JSON 파일을 읽는 중 오류가 발생했습니다.', 'error');
+        } finally {
+          fileJson.value = '';
+        }
+      };
+      reader.readAsText(f, 'utf-8');
+    });
+  }
+
+  const btnConnect = document.getElementById('btnGdriveOauthConnect');
+  if (btnConnect) btnConnect.addEventListener('click', startGdriveOauthConnect);
+  const btnVerify = document.getElementById('btnGdriveOauthVerify');
+  if (btnVerify) btnVerify.addEventListener('click', verifyGdriveOauthStatus);
+  const btnDisconnect = document.getElementById('btnGdriveOauthDisconnect');
+  if (btnDisconnect) btnDisconnect.addEventListener('click', disconnectGdriveOauth);
+  const btnExchange = document.getElementById('btnExchangeGdriveCode');
+  if (btnExchange) btnExchange.addEventListener('click', exchangeGdriveManualCode);
+
+  window.addEventListener('message', (event) => {
+    const msg = event && event.data;
+    if (!msg || msg.type !== 'gdrive-oauth-done') return;
+    if (msg.success) {
+      updateGdriveOauthBadgeUI(true, msg.email || '');
+      showGdriveOauthStatusMsg(`✅ ${msg.message || 'Google Drive 연결 완료'}`, 'success');
+      const manualBox = document.getElementById('gdriveManualCodeBox');
+      if (manualBox) manualBox.style.display = 'none';
+      showToast('Google Drive 공식 API가 연결되었습니다.');
+    } else {
+      showGdriveOauthStatusMsg(`❌ ${msg.message || 'Google Drive 연결 실패'}`, 'error');
+    }
+  });
 });
 
 // ==========================================
