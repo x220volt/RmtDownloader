@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from bs4 import BeautifulSoup
 import requests
 
-from ..engine import sanitize_filename
+from ..engine import extract_filename_from_headers, sanitize_filename
 from .base import BaseResolver
 
 logger = logging.getLogger(__name__)
@@ -35,10 +35,21 @@ _ZIP_DL_RE = re.compile(
 )
 
 
+_INVALID_DISPLAY_FILENAME_MARKERS = (
+    "ファイル名表示中",
+    "ファイル名が置換されました",
+    "ファイル名を置換",
+    "原題まま表示されます",
+    "※DLしたファイルは",
+)
+
+
 def _is_valid_display_filename(raw_name: str) -> str:
-    """마스킹(`*`)이나 로딩 플레이스홀더가 아닌 실제 표시 파일명만 정규화해 반환합니다."""
+    """마스킹(`*`), 치환 안내 문구, 로딩 플레이스홀더가 아닌 실제 표시 파일명만 정규화해 반환합니다."""
     cleaned = html.unescape(raw_name).strip()
-    if not cleaned or "*" in cleaned or "ファイル名表示中" in cleaned:
+    if not cleaned or "*" in cleaned:
+        return ""
+    if any(marker in cleaned for marker in _INVALID_DISPLAY_FILENAME_MARKERS):
         return ""
     return cleaned
 
@@ -349,6 +360,36 @@ class GigaFileResolver(BaseResolver):
             f"기가파일 다운로드 키(비밀번호)가 일치하지 않습니다 (시도한 키: {tried_str}). 올바른 비밀번호를 확인해 주세요."
         )
 
+    def _probe_filename_from_download_headers(
+        self,
+        session: requests.Session,
+        download_url: str,
+        referer: str,
+    ) -> str:
+        """download.php / dl_zip.php 응답의 Content-Disposition 헤더에서 원본 파일명을 조회합니다."""
+        if not download_url:
+            return ""
+        try:
+            with session.get(
+                download_url,
+                headers={"Referer": referer, "Accept": "*/*"},
+                cookies={"prog_key": secrets.token_hex(4)},
+                stream=True,
+                timeout=15,
+            ) as resp:
+                if resp.ok:
+                    cd_name = extract_filename_from_headers(resp.headers, None)
+                    valid_cd = _is_valid_display_filename(cd_name or "")
+                    if valid_cd:
+                        clean_name = sanitize_filename(valid_cd)
+                        logger.info(
+                            f"GigaFile 다운로드 헤더(Content-Disposition)에서 원본 파일명 추출 성공: {clean_name}"
+                        )
+                        return clean_name
+        except Exception as e:
+            logger.warning(f"GigaFile 다운로드 헤더 파일명 조회 실패: {e}")
+        return ""
+
     def _fetch_filename(
         self,
         session: requests.Session,
@@ -356,8 +397,10 @@ class GigaFileResolver(BaseResolver):
         file_id: str,
         final_url: str,
         fallback_name: str,
+        download_url: str = "",
     ) -> str:
-        """AJAX API로 원본 파일명을 조회하고, 실패 시 안전한 대체 파일명을 반환합니다."""
+        """AJAX API로 원본 파일명을 조회하고, 치환/실패 시 download.php 헤더에서 원본 파일명을 복원합니다."""
+        replaced_or_masked = False
         try:
             name_api = f"https://{dl_ajax_server}/get_uploaded_file_name_jx.php"
             name_resp = session.get(
@@ -368,14 +411,33 @@ class GigaFileResolver(BaseResolver):
             )
             if name_resp.ok:
                 name_data = name_resp.json()
-                if name_data.get("status") == 0 and name_data.get("filename"):
-                    filename = sanitize_filename(name_data["filename"])
-                    logger.info(f"GigaFile 파일명 조회 성공: {filename}")
-                    return filename
+                raw_api_name = str(name_data.get("filename") or "").strip()
+                if name_data.get("status") == 0 and raw_api_name:
+                    valid_api_name = _is_valid_display_filename(raw_api_name)
+                    if valid_api_name:
+                        filename = sanitize_filename(valid_api_name)
+                        logger.info(f"GigaFile 파일명 조회 성공: {filename}")
+                        return filename
+                    replaced_or_masked = True
+                    logger.info(
+                        f"GigaFile 표시 파일명이 치환/마스킹됨 ({raw_api_name}) -> 다운로드 헤더에서 원본 파일명 조회 시도"
+                    )
         except Exception as e:
             logger.warning(f"GigaFile 파일명 API 조회 실패: {e}")
 
-        return sanitize_filename(fallback_name or f"gigafile_{file_id}")
+        valid_fallback = _is_valid_display_filename(fallback_name)
+        is_synthetic_fallback = valid_fallback == f"gigafile_{file_id}"
+        if valid_fallback and not is_synthetic_fallback and not replaced_or_masked:
+            return sanitize_filename(valid_fallback)
+
+        if download_url:
+            probed = self._probe_filename_from_download_headers(
+                session, download_url, final_url
+            )
+            if probed:
+                return probed
+
+        return sanitize_filename(valid_fallback or f"gigafile_{file_id}")
 
     @staticmethod
     def _build_cookie_header(session: requests.Session) -> str:
@@ -506,17 +568,18 @@ class GigaFileResolver(BaseResolver):
                             dl_el.get_text(" ", strip=True)
                         )
 
+                download_url = f"https://{server}/download.php?file={requested_file_id}"
+                if active_key:
+                    download_url += f"&dlkey={quote(active_key)}"
                 filename = self._fetch_filename(
                     session,
                     dl_ajax_server,
                     requested_file_id,
                     final_url,
                     valid_opt_filename or html_fallback or f"gigafile_{requested_file_id}",
+                    download_url=download_url,
                 )
                 cookie_str = self._build_cookie_header(session)
-                download_url = f"https://{server}/download.php?file={requested_file_id}"
-                if active_key:
-                    download_url += f"&dlkey={quote(active_key)}"
 
                 return {
                     "url": download_url,
@@ -564,16 +627,17 @@ class GigaFileResolver(BaseResolver):
                         )
                         cached_key = child_key
 
+                    child_url = f"https://{server}/download.php?file={child_id}"
+                    if child_key:
+                        child_url += f"&dlkey={quote(child_key)}"
                     child_filename = self._fetch_filename(
                         session,
                         dl_ajax_server,
                         child_id,
                         final_url,
                         item["filename"] or f"gigafile_{child_id}",
+                        download_url=child_url,
                     )
-                    child_url = f"https://{server}/download.php?file={child_id}"
-                    if child_key:
-                        child_url += f"&dlkey={quote(child_key)}"
 
                     resolved_items.append(
                         {
@@ -651,9 +715,15 @@ class GigaFileResolver(BaseResolver):
                         is_zip=1,
                     )
 
+                zip_url = f"https://{server}/dl_zip.php?file={zip_id}"
+                if active_key:
+                    zip_url += f"&dlkey={quote(active_key)}"
                 zip_name = (
                     _extract_zip_filename(soup)
                     or valid_opt_filename
+                    or self._probe_filename_from_download_headers(
+                        session, zip_url, final_url
+                    )
                     or f"gigafile_{zip_id}.zip"
                 )
                 if not zip_name.lower().endswith(".zip"):
@@ -662,9 +732,6 @@ class GigaFileResolver(BaseResolver):
 
                 total_size = sum(f["size"] for f in bundle_files)
                 cookie_str = self._build_cookie_header(session)
-                zip_url = f"https://{server}/dl_zip.php?file={zip_id}"
-                if active_key:
-                    zip_url += f"&dlkey={quote(active_key)}"
 
                 return {
                     "url": zip_url,
@@ -720,7 +787,11 @@ class GigaFileResolver(BaseResolver):
                     is_zip=0,
                 )
 
-            # 5. 원본 파일명 추출 (AJAX API 호출)
+            # 5. 최종 다운로드 직링크 생성 및 원본 파일명 추출 (AJAX API + 치환 시 헤더 조회)
+            download_url = f"https://{server}/download.php?file={file_id}"
+            if dlkey:
+                download_url += f"&dlkey={quote(dlkey)}"
+
             dl_el = soup.select_one("#dl")
             html_dl_name = (
                 _is_valid_display_filename(dl_el.get_text(" ", strip=True))
@@ -733,15 +804,11 @@ class GigaFileResolver(BaseResolver):
                 file_id,
                 final_url,
                 valid_opt_filename or html_dl_name or f"gigafile_{file_id}",
+                download_url=download_url,
             )
 
             # 6. 세션 쿠키에 prog_key 등록 (Gigafile 다운로드 토큰)
             cookie_str = self._build_cookie_header(session)
-
-            # 7. 최종 다운로드 직링크 생성
-            download_url = f"https://{server}/download.php?file={file_id}"
-            if dlkey:
-                download_url += f"&dlkey={quote(dlkey)}"
 
             return {
                 "url": download_url,

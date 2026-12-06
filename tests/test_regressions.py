@@ -4011,6 +4011,57 @@ class GigaFileBundleResolverTests(unittest.TestCase):
         self.assertTrue(WebPageResolver().can_handle("https://www.youtube.com/watch?v=Kxn7tK7eSOY"))
         self.assertTrue(WebPageResolver().can_handle("https://youtu.be/Kxn7tK7eSOY"))
 
+    def test_gigafile_substituted_filename_falls_back_to_content_disposition(self):
+        """기가파일 표시 파일명이 치환 안내 문구인 경우 download.php Content-Disposition 헤더에서 원본 파일명을 복원해야 합니다."""
+        from downloader.resolvers.gigafile import (
+            GigaFileResolver,
+            _is_valid_display_filename,
+        )
+
+        replaced_notice = "●ファイル名が置換されました※DLしたファイルは、原題まま表示されます。●"
+        self.assertEqual(_is_valid_display_filename(replaced_notice), "")
+
+        page_resp = MagicMock(
+            status_code=200,
+            url="https://23.gigafile.nu/1211-q2a043b706a96d600399f9b5c449c65d7",
+            text=(
+                '<html><body><script>'
+                'var server = "23.gigafile.nu";'
+                'var dl_ajax_server = "23x.gigafile.nu";'
+                'var file = "1211-q2a043b706a96d600399f9b5c449c65d7";'
+                'var size = 104902218;'
+                '</script><div id="dl">' + replaced_notice + '</div></body></html>'
+            ),
+        )
+        page_resp.raise_for_status = MagicMock()
+
+        ajax_resp = MagicMock(
+            ok=True,
+            json=lambda: {"status": 0, "filename": replaced_notice},
+        )
+        cd_resp = MagicMock(
+            ok=True,
+            headers={
+                "Content-Disposition": (
+                    "attachment; filename=\"broken.zip\"; "
+                    "filename*=UTF-8''%ED%95%9C%EA%B8%80%20%ED%8C%8C%EC%9D%BC%EB%AA%85.zip"
+                )
+            },
+        )
+        cd_resp.__enter__.return_value = cd_resp
+        cd_resp.__exit__.return_value = None
+
+        with patch("requests.Session.get", side_effect=[page_resp, ajax_resp, cd_resp]):
+            res = GigaFileResolver().resolve(
+                "https://23.gigafile.nu/1211-q2a043b706a96d600399f9b5c449c65d7"
+            )
+
+        self.assertEqual(res["filename"], "한글 파일명.zip")
+        self.assertEqual(
+            res["url"],
+            "https://23.gigafile.nu/download.php?file=1211-q2a043b706a96d600399f9b5c449c65d7",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

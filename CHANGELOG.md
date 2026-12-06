@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.1.87] - 2026-12-06
+- **🐛 버그 수정**:
+  - **기가파일(GigaFile) 표시 파일명 치환 시 원본 파일명 복원 (`downloader/resolvers/gigafile.py`)**:
+    - 웹 페이지 및 파일명 조회 API(`get_uploaded_file_name_jx.php`)가 `●ファイル名が置換されました※DLしたファイルは、原題まま表示されます。●` 같은 치환 안내 문구를 반환할 때 무효 표시명으로 필터링하도록 개선.
+    - 표시 파일명이 치환·마스킹되거나 조회에 실패한 경우 `download.php` / `dl_zip.php` 응답의 `Content-Disposition`(`filename*=UTF-8''...` 우선) 헤더에서 실제 원본 파일명을 자동 추출하도록 수정.
+
+---
+
 ## [v0.1.86] - 2026-12-06
 - **✨ 신규 기능**:
   - **YouTube 영상 설명란 다운로드 링크 추출 및 리다이렉트 자동 언래핑 지원 (`downloader/url_helper.py`, `downloader/resolvers/webpage.py`, `extension/popup.js`)**:
