@@ -338,6 +338,7 @@ class AkiraBoxResolver(BaseResolver):
                 "Referer": page_url,
                 "Accept": "*/*",
             },
+            "referer": page_url,
             "cookies": cookies or None,
             "source_service": self.name,
             "subfolder": sanitize_folder_name(folder_base) if folder_base else "",

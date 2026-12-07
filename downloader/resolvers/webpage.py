@@ -1071,13 +1071,19 @@ class WebPageResolver(BaseResolver):
                     or resolved.get("filename") == "download.php"
                 ):
                     resolved["filename"] = cand["name"]
+                resolved_hdr_ref = ""
+                if isinstance(resolved.get("headers"), dict):
+                    for hk, hv in resolved["headers"].items():
+                        if str(hk).lower() == "referer" and hv:
+                            resolved_hdr_ref = str(hv)
+                            break
                 if not resolved.get("referer"):
-                    resolved["referer"] = page_url
+                    resolved["referer"] = resolved_hdr_ref or page_url
                 if (
                     isinstance(resolved.get("headers"), dict)
-                    and "Referer" not in resolved["headers"]
+                    and not resolved_hdr_ref
                 ):
-                    resolved["headers"]["Referer"] = page_url
+                    resolved["headers"]["Referer"] = resolved["referer"]
 
                 resolved["source_page_url"] = page_url
                 if post_title and post_title != "Web_Post":

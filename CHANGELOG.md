@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.1.89] - 2026-12-08
+- **🐛 버그 수정**:
+  - **AkiraBox 다운로드 `403 Forbidden (Access denied.)` 오류 수정 (`downloader/resolvers/akirabox.py`, `downloader/transfer_policy.py`, `downloader/resolvers/webpage.py`)**:
+    - 외부 게시판/포럼에서 넘어온 AkiraBox 작업이 `download.akirabox.com` CDN 요청 시 출처 페이지 주소로 `Referer`가 덮어씌워져 `403 Forbidden`이 발생하던 문제를 수정.
+    - `AkiraBoxResolver`가 최상위 `"referer": page_url`을 명시 반환하도록 수정하고, `HttpTransferPolicy.from_job()`과 `WebPageResolver`가 리졸버의 `headers["Referer"]`를 출처 페이지 `referer`보다 우선 보존하도록 보완.
+
+---
+
 ## [v0.1.88] - 2026-12-07
 - **🐛 버그 수정**:
   - **네이버 블로그 첨부파일 중복 다운로드 수정 (`downloader/url_helper.py`, `downloader/resolvers/webpage.py`)**:

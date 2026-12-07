@@ -172,6 +172,46 @@ class AkiraBoxResolverTests(unittest.TestCase):
         )
         self.assertEqual(res2["filename"], "[한] 완다와 거상.zip")
 
+    @patch("downloader.resolvers.akirabox.requests.head")
+    @patch("downloader.resolvers.akirabox.requests.get")
+    def test_akirabox_preserves_akirabox_referer_over_source_forum_referer(self, mock_get, mock_head):
+        """외부 출처 페이지에서 넘어온 AkiraBox 작업이 download.akirabox.com 요청 시 akirabox.to Referer를 유지해야 합니다."""
+        from types import SimpleNamespace
+        from downloader.transfer_policy import HttpTransferPolicy
+
+        page_resp = MagicMock(status_code=200, text='{"name":"Game.zip","size":1000}')
+        mock_get.return_value = page_resp
+        head_resp = MagicMock(
+            status_code=302,
+            headers={"Location": "https://download.akirabox.com/uploads/guests/abc-Game.zip?access=123"},
+        )
+        mock_head.return_value = head_resp
+
+        resolved = self.resolver.resolve(
+            "https://akirabox.to/k0emb9N0VGVb/file",
+            options={
+                "referer": "https://example.com/forum/post/12345",
+                "direct_url": "https://akirabox.com/download/token/Game.zip",
+            },
+        )
+        self.assertEqual(resolved["referer"], "https://akirabox.to/k0emb9N0VGVb/file")
+        self.assertEqual(resolved["headers"]["Referer"], "https://akirabox.to/k0emb9N0VGVb/file")
+
+        fake_job = SimpleNamespace(
+            id="job-1",
+            resolved_url=resolved["url"],
+            download_dir="/tmp",
+            filename=resolved["filename"],
+            options={"referer": "https://example.com/forum/post/12345"},
+        )
+        policy = HttpTransferPolicy.from_job(fake_job, resolved, {"aria2_http_enabled": True, "aria2_http_split": 8, "chunk_size_kb": 256})
+        self.assertEqual(policy.request_kwargs["referer"], "https://akirabox.to/k0emb9N0VGVb/file")
+
+        # headers['Referer']만 있고 top-level 'referer'가 없는 리졸버라도 job.options['referer']에 덮어쓰이지 않아야 함
+        resolved_hdr_only = {k: v for k, v in resolved.items() if k != "referer"}
+        policy2 = HttpTransferPolicy.from_job(fake_job, resolved_hdr_only, {"aria2_http_enabled": True, "aria2_http_split": 8, "chunk_size_kb": 256})
+        self.assertEqual(policy2.request_kwargs["referer"], "https://akirabox.to/k0emb9N0VGVb/file")
+
 
 if __name__ == "__main__":
     unittest.main()

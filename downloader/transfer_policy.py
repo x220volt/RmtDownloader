@@ -25,6 +25,15 @@ class HttpTransferPolicy:
         limit = option("max_connections")
         if limit is not None:
             split = min(split, max(1, int(limit)))
+        resolved_referer = resolved.get("referer")
+        if not resolved_referer and isinstance(resolved.get("headers"), dict):
+            for hk, hv in resolved["headers"].items():
+                if str(hk).lower() == "referer" and hv:
+                    resolved_referer = str(hv)
+                    break
+        effective_referer = (
+            resolved_referer if resolved_referer else job.options.get("referer")
+        )
         request = dict(
             url=job.resolved_url,
             dest_dir=job.download_dir,
@@ -32,7 +41,7 @@ class HttpTransferPolicy:
             partial_id=job.id,
             headers=option("headers"),
             cookies=option("cookies"),
-            referer=option("referer"),
+            referer=effective_referer,
         )
         use_aria2 = bool(
             settings.get("aria2_http_enabled", False)
