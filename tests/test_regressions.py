@@ -4062,6 +4062,46 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             "https://23.gigafile.nu/download.php?file=1211-q2a043b706a96d600399f9b5c449c65d7",
         )
 
+    def test_naver_blog_deduplicates_anchor_and_apostfiles_with_rotating_sig(self):
+        """네이버 블로그 본문 <a>와 aPostFiles[1]에 같은 파일이 다른 가변 서명으로 공존할 때 중복 제거 및 '+' 공백 복원이 되어야 합니다."""
+        from downloader.resolvers.webpage import WebPageResolver
+        from downloader.url_helper import canonical_url_key
+
+        u_anchor = (
+            "https://download.blog.naver.com/open/"
+            "4bde57e7f3adaf735eb0deefd132403995c539d8eb/"
+            "EFsQa7ZIxLvO9t5ZLuoSggWaFwbSq_ZjflkKMzpgkwdHGI23VH4v6fi3A4VihEND1Q/"
+            "Yakiniku-Bugyou-Korean%20patch-v0.4.xdelta"
+        )
+        u_script = (
+            "https://download.blog.naver.com/open/"
+            "4bde57e7f3adaf735eb0deefd132403995c53adff3/"
+            "EFsQa7ZIxLvO9t5ZLuoSggWaFwbSq_ZjflkKMzpgkwdHGI23VH4v6fi3A4VihEND1Q/"
+            "Yakiniku-Bugyou-Korean%20patch-v0.4.xdelta"
+        )
+        self.assertEqual(canonical_url_key(u_anchor), canonical_url_key(u_script))
+
+        sample_html = f"""
+        <html><head><title>소육봉행 한글패치 : 네이버 블로그</title></head><body>
+        <div class="se-main-container">
+          <a href="{u_anchor}">Yakiniku-Bugyou-Korean patch-v0.4.xdelta</a>
+        </div>
+        <script>
+        aPostFiles = [];
+        aPostFiles[1] = JSON.parse('[{{"encodedAttachFileName": "Yakiniku-Bugyou-Korean+patch-v0.4.xdelta","encodedAttachFileUrl": "{u_script}","encodedAttachFileNameByUTF8": "Yakiniku-Bugyou-Korean+patch-v0.4.xdelta"}}]'.replace(/\\\\'/g, ''));
+        </script>
+        </body></html>
+        """
+        _title, candidates = WebPageResolver().extract_candidates_from_html(
+            sample_html,
+            "https://blog.naver.com/PostView.naver?blogId=reimistv&logNo=224504569215",
+        )
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(
+            candidates[0]["name"],
+            "Yakiniku-Bugyou-Korean patch-v0.4.xdelta",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1053,6 +1053,18 @@ def canonical_url_key(url: str) -> str:
                     elif len(segs) >= 6 and segs[2].lower() == "releases" and segs[3].lower() == "download":
                         return f"github:{gh_owner}/{gh_repo}:dl:{segs[4].lower()}:{segs[5].lower()}"
 
+        # 네이버 블로그 첨부파일 (download.blog.naver.com/open/<가변서명>/<고정파일키>/<파일명>)
+        # 본문 <a> 태그와 aPostFiles[N] JSON 또는 재조회 시 가변 서명 해시만 달라지므로 고정 파일키+파일명으로 정규화
+        if host == "download.blog.naver.com":
+            segs = [s for s in path.split("/") if s]
+            if (
+                len(segs) >= 4
+                and segs[0].lower() == "open"
+                and re.fullmatch(r"[0-9a-fA-F]{32,64}", segs[1])
+            ):
+                stable_rest = "/".join(segs[2:])
+                return f"naver_blog_attach:{stable_rest}"
+
         # TeeTeeTee 한글패치
         if "teeteetee-korean.com" in host:
             m_proj = re.search(r"/projects/([a-zA-Z0-9_\-]+)", path)

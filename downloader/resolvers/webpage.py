@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, unquote_plus, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -921,7 +921,7 @@ class WebPageResolver(BaseResolver):
                     _add_candidate(
                         direct_file_candidates,
                         str(f_url).strip(),
-                        name=sanitize_filename(unquote(str(f_name))) if f_name else "",
+                        name=sanitize_filename(unquote_plus(str(f_name))) if f_name else "",
                     )
 
         m_naver_files = re.search(r"encodedAttachFileData\s*=\s*'([^']+)'", html_text)

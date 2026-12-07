@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.1.88] - 2026-12-07
+- **🐛 버그 수정**:
+  - **네이버 블로그 첨부파일 중복 다운로드 수정 (`downloader/url_helper.py`, `downloader/resolvers/webpage.py`)**:
+    - 본문 `<a>` 태그와 스크립트 `aPostFiles[N]`에 같은 첨부파일이 서로 다른 가변 서명 해시(`download.blog.naver.com/open/<가변서명>/<고정파일키>/<파일명>`)로 중복 존재할 때 `canonical_url_key()`가 가변 서명 세그먼트를 제외하고 `<고정파일키>/<파일명>` 기준으로 정규화해 중복 다운로드를 차단.
+    - 네이버 블로그 `aPostFiles` 파일명 디코딩을 `unquote_plus()`로 변경해 공백이 `+`로 인코딩된 파일명도 정확히 복원.
+
+---
+
 ## [v0.1.87] - 2026-12-06
 - **🐛 버그 수정**:
   - **기가파일(GigaFile) 표시 파일명 치환 시 원본 파일명 복원 (`downloader/resolvers/gigafile.py`)**:
