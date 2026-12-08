@@ -18,6 +18,7 @@ class TeeTeeTeeAddon(HostingAddon):
     }
     description = "TeeTeeTee 한글패치 아카이브 프로젝트 페이지에서 최신 xdelta 패치 파일 자동 추출 및 다운로드 지원"
     priority = 175
+    hidden = True
 
     def create_resolver(self) -> BaseResolver:
         from ...resolvers.teeteetee import TeeTeeTeeResolver

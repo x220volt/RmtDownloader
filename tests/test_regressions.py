@@ -4102,6 +4102,69 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             "Yakiniku-Bugyou-Korean patch-v0.4.xdelta",
         )
 
+    def test_stealth_browser_session_retries_on_connect_error_and_uses_headless_capture(self):
+        """브라우저 연결 실패(浏览器连接失败) 시 새 포트로 자동 재시도하고, 페이지 캡처는 headless=True로 실행되어야 합니다."""
+        import downloader.browser_solver as bs
+
+        created_opts = []
+        fake_page = MagicMock()
+        attempts = {"count": 0}
+
+        def fake_chromium_page(co):
+            created_opts.append(co)
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("浏览器连接失败。\n地址: 127.0.0.1:11802")
+            return fake_page
+
+        with (
+            patch("DrissionPage.ChromiumPage", side_effect=fake_chromium_page),
+            patch("downloader.browser_solver.time.sleep"),
+        ):
+            with bs.stealth_browser_session(
+                prefix="test_retry_", headless=True, max_connect_retries=2
+            ) as page:
+                self.assertIs(page, fake_page)
+
+        self.assertEqual(attempts["count"], 2)
+        self.assertEqual(len(created_opts), 2)
+        self.assertIn("--headless=new", created_opts[1].arguments)
+        fake_page.quit.assert_called_once()
+
+        # capture_full_page_screenshot가 headless=True로 stealth_browser_session을 호출하는지 확인
+        seen_kwargs = {}
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def fake_session(**kwargs):
+            seen_kwargs.update(kwargs)
+            p = MagicMock()
+            p.url = "https://example.com/post"
+            p.title = "Example Post"
+            p.ele.return_value = None
+            p.get.return_value = True
+
+            def _save(path, name, full_page=True):
+                full_p = Path(path) / name
+                full_p.write_bytes(b"\x89PNG\r\n\x1a\n")
+                return str(full_p)
+
+            p.get_screenshot.side_effect = _save
+            yield p
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch.object(bs, "stealth_browser_session", side_effect=fake_session),
+            patch("downloader.browser_solver.time.sleep"),
+        ):
+            out = bs.capture_full_page_screenshot(
+                "https://example.com/post", tmpdir, title_hint="테스트 글"
+            )
+            self.assertIsNotNone(out)
+            self.assertTrue(seen_kwargs.get("headless"))
+            self.assertEqual(seen_kwargs.get("max_connect_retries"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

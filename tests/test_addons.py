@@ -134,6 +134,12 @@ class HostingAddonArchitectureTests(unittest.TestCase):
         self.assertIn("name", first)
         self.assertIn("badge_class", first)
 
+        # 특정 개인 사이트 애드온은 UI/매니페스트 공개 목록에 노출되지 않아야 함 (기능은 유지)
+        manifest_ids = {a["addon_id"] for a in manifest["addons"]}
+        for hidden_id in ("selica", "hangulteo", "teeteetee"):
+            self.assertNotIn(hidden_id, manifest_ids)
+            self.assertIsNotNone(addon_registry.get_addon(hidden_id))
+
     def test_app_api_addons_endpoint(self):
         from app import app
 

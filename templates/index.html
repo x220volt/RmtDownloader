@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.1.89') }}">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.1.90') }}">
 </head>
 
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div>
           <h1 class="logo-title">Remote Downloader</h1>
-          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.1.89') }}</p>
+          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.1.90') }}</p>
         </div>
       </div>
 
@@ -493,7 +493,7 @@
               <div class="settings-update-row">
                 <div class="settings-update-vers">
                   <span style="color: var(--text-muted);">현재 버전: </span><strong style="color: #fff;"
-                    id="modalCurrentAppVer">{{ app_version | default('v0.1.89') }}</strong>
+                    id="modalCurrentAppVer">{{ app_version | default('v0.1.90') }}</strong>
                   <span style="margin: 0 8px; color: var(--border-color);">|</span>
                   <span style="color: var(--text-muted);">최신 버전: </span><strong style="color: #34d399;"
                     id="modalLatestAppVer">-</strong>
@@ -1270,8 +1270,6 @@
                   <span class="badge badge-mybox">Naver MYBOX (mybox.naver.com)</span>
                   <span class="badge badge-naver">Naver Cafe (네이버 카페 첨부파일)</span>
                   <span class="badge badge-tistory">Tistory (티스토리 첨부파일)</span>
-                  <span class="badge badge-selica"
-                    style="background: rgba(99, 102, 241, 0.18); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35);">Selica</span>
                 </div>
               </div>
 
@@ -1309,7 +1307,7 @@
   <!-- 토스트 알림 컨테이너 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/js/app.js?v={{ app_version | default('v0.1.89') }}"></script>
+  <script src="/static/js/app.js?v={{ app_version | default('v0.1.90') }}"></script>
 </body>
 
 </html>

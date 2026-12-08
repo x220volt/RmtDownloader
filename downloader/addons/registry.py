@@ -80,7 +80,7 @@ class AddonRegistry:
 
     def get_ui_manifest(self) -> Dict[str, Any]:
         """프론트엔드 UI(설정 모달, 뱃지 렌더링, 스타일 적용 등)를 위한 매니페스트를 반환합니다."""
-        addons = self.get_addons()
+        visible_addons = [a for a in self.get_addons() if not getattr(a, "hidden", False)]
         categories: Dict[str, Dict[str, Any]] = {
             "cloud": {"name": "☁️ 해외 클라우드 & 파일 호스팅", "addons": []},
             "portal": {"name": "📝 국내 포털 & 블로그", "addons": []},
@@ -90,7 +90,7 @@ class AddonRegistry:
 
         badge_rules: List[Dict[str, Any]] = []
 
-        for addon in addons:
+        for addon in visible_addons:
             ad_dict = addon.to_dict()
             cat = addon.category if addon.category in categories else "misc"
             categories[cat]["addons"].append(ad_dict)
@@ -107,7 +107,7 @@ class AddonRegistry:
             badge_rules.append(rule)
 
         return {
-            "addons": [a.to_dict() for a in addons],
+            "addons": [a.to_dict() for a in visible_addons],
             "categories": categories,
             "badge_rules": badge_rules,
         }

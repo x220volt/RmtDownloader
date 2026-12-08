@@ -24,6 +24,7 @@ class HostingAddon(ABC):
     badge_style: Dict[str, str] = {}
     description: str = ""
     priority: int = 100  # 디스패치 우선순위 (낮을수록 먼저 매칭)
+    hidden: bool = False  # True인 경우 UI/매니페스트 공개 목록에서 숨김 (다운로드 기능은 유지)
 
     def __init__(self):
         self._resolver_instance: Optional[BaseResolver] = None

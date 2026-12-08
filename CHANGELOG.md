@@ -4,6 +4,17 @@
 
 ---
 
+## [v0.1.90] - 2026-12-08
+- **🐛 버그 수정 및 안정화**:
+  - **페이지 캡처(`PageCapture`) 및 내장 브라우저 연결 실패 안정화 (`downloader/browser_solver.py`)**:
+    - `ChromiumOptions(read_file=False)`와 OS 빈 포트 직접 할당(`_find_free_local_port`), 브라우저 기동 락(`_BROWSER_LAUNCH_LOCK`)을 적용해 동시 실행 시 포트·설정 파일 경합으로 발생하던 브라우저 연결 실패를 방지.
+    - 연결 실패 시 임시 프로필을 정리하고 새 포트로 1회 자동 재시도하도록 보강.
+    - `PageCapture`에 동시 실행 직렬화(`Semaphore(1)`)와 `--headless=new` 모드를 적용해 다중 다운로드 동시 시작·화면 잠금·원격 데스크톱 환경에서도 안정적으로 캡처하도록 개선.
+  - **특정 개인 사이트 UI·매니페스트 노출 비공개 처리 (`downloader/addons/`, `templates/index.html`, `CHANGELOG.md`)**:
+    - `HostingAddon.hidden` 플래그를 추가해 특정 개인 사이트 애드온이 UI 지원 플랫폼 목록·`/api/addons` 매니페스트·체인지로그에 노출되지 않도록 숨김 처리(기존 다운로드 기능은 유지).
+
+---
+
 ## [v0.1.89] - 2026-12-08
 - **🐛 버그 수정**:
   - **AkiraBox 다운로드 `403 Forbidden (Access denied.)` 오류 수정 (`downloader/resolvers/akirabox.py`, `downloader/transfer_policy.py`, `downloader/resolvers/webpage.py`)**:
@@ -98,10 +109,10 @@
 
 ## [v0.1.78] - 2026-12-01
 - **🐛 버그 수정**:
-  - **macOS NFD 한글 및 UTF-8 파일명 깨짐 복원·NFC 정규화 (`downloader/engine.py`, `downloader/resolvers/gdrive.py`, `teeteetee.py`, `terabox.py`, `tistory.py`)**:
+  - **macOS NFD 한글 및 UTF-8 파일명 깨짐 복원·NFC 정규화 (`downloader/engine.py`, `downloader/resolvers/gdrive.py`, `terabox.py`, `tistory.py` 등)**:
     - `fix_mojibake()`가 NFC 한글 선행 바이트(`ê`~`í`)만 검사해 macOS NFD 자소 분리 한글(`0xE1` = `á`)·한자/일본어(`0xE4`~`0xE9`) 등이 깨지던 문제를 해결하고, 모든 UTF-8 멀티바이트 모지바케 복원 및 공백 치환으로 훼손된 `\x85`(NEL) 바이트 복원을 지원.
     - 복원된 파일명과 정상 NFD 한글 파일명 모두 `unicodedata.normalize("NFC", ...)`로 정규화해 Windows에서 자소가 분리되지 않고 정상 파일명으로 저장되도록 개선.
-    - `extract_filename_from_headers()`에서 RFC 5987 `filename*=` 우선 파싱 및 `\x85`/`\xa0` 바이트 잘림 방지 처리를 적용하고, Google Drive·TeeTeeTee·TeraBox·Tistory 리졸버의 `Content-Disposition` 파싱을 공통 함수로 통일.
+    - `extract_filename_from_headers()`에서 RFC 5987 `filename*=` 우선 파싱 및 `\x85`/`\xa0` 바이트 잘림 방지 처리를 적용하고, Google Drive·TeraBox·Tistory 등 주요 리졸버의 `Content-Disposition` 파싱을 공통 함수로 통일.
 
 ---
 
@@ -182,9 +193,8 @@
     - 폴더 내 복수 파일들을 `extra_jobs`로 자동 큐잉하여 동일 서브폴더에 순차 다운로드되도록 연계.
     - 후속 작업 처리 시 폴더 전체 재조회 없이 지정 노드 직링크를 즉시 발급하는 고속 경로(Fast-path) 적용.
     - 일시중지/재개 및 서버 재시작 시 `mega_folder_id`를 보존하여 다운로드 작업이 정상 복원되도록 개선.
-  - **한글터 및 티티티 프로젝트 한글패치 링크 추출 지원 (`downloader/resolvers/hangulteo.py`, `downloader/resolvers/teeteetee.py`, `downloader/addons/`)**:
-    - 한글터(`hangulteo.com`) 프로젝트 페이지 및 연결된 GitHub 릴리즈 다운로드 링크 자동 추출 및 서브폴더 다운로드 지원.
-    - 티티티(`teeteetee-korean.com`) 프로젝트 및 블로그 페이지 내 실제 다운로드 링크 자동 추출 지원.
+  - **패치 아카이브·프로젝트 페이지 다운로드 링크 자동 추출 지원 (`downloader/resolvers/`, `downloader/addons/`)**:
+    - 외부 프로젝트 페이지 및 연결된 GitHub 릴리즈·직접 다운로드 링크 자동 추출 및 서브폴더 다운로드 지원 보강.
   - **Vikingfile 도메인 및 다운로드 연동 보강 (`downloader/resolvers/vikingfile.py`, `downloader/addons/services/vikingfile.py`)**:
     - 최신 도메인(`vik1ngf1le.online`) 지원 및 파일 다운로드 분석 안정화.
 

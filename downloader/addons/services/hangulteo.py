@@ -18,6 +18,7 @@ class HangulteoAddon(HostingAddon):
     }
     description = "한글터 (hangulteo.com) 한글패치 아카이브에서 PC 및 모바일 패치 자동 추출 및 다운로드 지원"
     priority = 176
+    hidden = True
 
     def create_resolver(self) -> BaseResolver:
         from ...resolvers.hangulteo import HangulteoResolver

@@ -18,6 +18,7 @@ class SelicaAddon(HostingAddon):
     }
     description = "Selica (selica.kr) 패치 및 도구 다운로드 지원"
     priority = 125
+    hidden = True
 
     def create_resolver(self) -> BaseResolver:
         from ...resolvers.selica import SelicaResolver

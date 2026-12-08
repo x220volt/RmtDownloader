@@ -8,14 +8,20 @@ import logging
 import os
 import re
 import shutil
+import socket
 import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Generator, Optional
 from urllib.parse import unquote, urlparse
 
 logger = logging.getLogger(__name__)
+
+# 동시 브라우저 기동 시 포트/초기화 경합 방지용 락 및 페이지 캡처 직렬화 세마포어
+_BROWSER_LAUNCH_LOCK = threading.Lock()
+_PAGE_CAPTURE_SEMAPHORE = threading.Semaphore(1)
 
 _DIRECT_DOWNLOAD_EXTENSIONS = frozenset(
     {
@@ -144,45 +150,103 @@ def find_browser_path() -> Optional[str]:
     return None
 
 
+def _find_free_local_port() -> Optional[int]:
+    """OS로부터 충돌 없는 127.0.0.1 임시 포트를 할당받아 반환합니다."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+    except OSError:
+        return None
+
+
+def _is_browser_connect_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return (
+        "connect" in name
+        or "浏览器连接失败" in str(exc)
+        or "cannot connect" in msg
+        or "failed to connect" in msg
+    )
+
+
 @contextmanager
 def stealth_browser_session(
     prefix: str = "stealth_browser_",
     window_size: str = "800,600",
     window_position: str = "-2400,-2400",
+    headless: Optional[bool] = None,
+    max_connect_retries: int = 2,
 ) -> Generator[Any, None, None]:
-    """DrissionPage ChromiumPage를 임시 디렉터리 및 화면 밖 무음 설정으로 안전하게 생성하고 정리합니다."""
+    """DrissionPage ChromiumPage를 임시 디렉터리 및 스레드 안전한 포트/옵션으로 생성하고 정리합니다."""
     from DrissionPage import ChromiumOptions, ChromiumPage
 
     browser_path = find_browser_path()
-    temp_dir = tempfile.mkdtemp(prefix=prefix)
-    co = ChromiumOptions()
-
-    # Linux 환경에서 X11/Xvfb 디스플레이가 없으면 헤드리스 모드로 자동 전환
-    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
-        co.headless(True)
-    else:
-        co.headless(
-            False
-        )  # Turnstile 신뢰성 우회를 위해 headed 모드 사용 (위치를 화면 밖으로 배치)
-
-    if browser_path:
-        co.set_browser_path(browser_path)
-    co.set_user_data_path(temp_dir)
-    co.auto_port()
-    co.set_argument(f"--window-position={window_position}")
-    co.set_argument(f"--window-size={window_size}")
-    co.set_argument("--mute-audio")
-    co.set_argument("--no-first-run")
-    co.set_argument("--no-default-browser-check")
-    co.set_argument("--lang=ko-KR,ko,en-US,en")
-    # Docker 및 Linux 컨테이너 환경 필수 호환 옵션
-    co.set_argument("--no-sandbox")
-    co.set_argument("--disable-dev-shm-usage")
-    co.set_argument("--disable-gpu")
+    use_headless = (
+        headless
+        if headless is not None
+        else bool(sys.platform.startswith("linux") and not os.environ.get("DISPLAY"))
+    )
 
     page = None
+    temp_dir = ""
+    attempts = max(1, int(max_connect_retries))
+    last_err: Optional[Exception] = None
+
+    for attempt in range(1, attempts + 1):
+        temp_dir = tempfile.mkdtemp(prefix=prefix)
+        try:
+            co = ChromiumOptions(read_file=False)
+        except TypeError:
+            co = ChromiumOptions()
+
+        co.headless(use_headless)
+        if browser_path:
+            co.set_browser_path(browser_path)
+        co.set_user_data_path(temp_dir)
+        free_port = _find_free_local_port()
+        if free_port and hasattr(co, "set_local_port"):
+            co.set_local_port(free_port)
+        else:
+            co.auto_port()
+        if not use_headless:
+            co.set_argument(f"--window-position={window_position}")
+        co.set_argument(f"--window-size={window_size}")
+        co.set_argument("--mute-audio")
+        co.set_argument("--no-first-run")
+        co.set_argument("--no-default-browser-check")
+        co.set_argument("--lang=ko-KR,ko,en-US,en")
+        # Docker 및 Linux/Windows 백그라운드 환경 호환 옵션
+        co.set_argument("--no-sandbox")
+        co.set_argument("--disable-dev-shm-usage")
+        co.set_argument("--disable-gpu")
+
+        try:
+            with _BROWSER_LAUNCH_LOCK:
+                page = ChromiumPage(co)
+            last_err = None
+            break
+        except Exception as e:
+            last_err = e
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            temp_dir = ""
+            if attempt < attempts and _is_browser_connect_error(e):
+                logger.warning(
+                    "브라우저 연결 실패 (시도 %d/%d, port=%s) -> 1초 후 새 포트로 재시도합니다: %s",
+                    attempt,
+                    attempts,
+                    free_port,
+                    str(e).splitlines()[0] if str(e) else e,
+                )
+                time.sleep(1.0)
+                continue
+            raise
+
+    if page is None and last_err is not None:
+        raise last_err
+
     try:
-        page = ChromiumPage(co)
         yield page
     finally:
         if page:
@@ -190,7 +254,8 @@ def stealth_browser_session(
                 page.quit()
             except Exception as e:
                 logger.debug(f"브라우저 종료 중 예외 (무시됨): {e}")
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def capture_full_page_screenshot(
@@ -224,85 +289,92 @@ def capture_full_page_screenshot(
 
     logger.info("원본 페이지 전체 캡처 시작: %s -> %s", url, target_path)
     try:
-        with stealth_browser_session(
-            prefix="page_capture_", window_size="1280,1080"
-        ) as page:
-            # 브라우저 기본 다운로드 폴더(Downloads)로 파일이 중복 다운로드되지 않도록 차단
-            _deny_browser_downloads(page)
-
-            # retry=0: 다운로드 응답 등으로 네비게이션이 중단되었을 때 DrissionPage의 4회 자동 재시도 방지
-            nav_ok = page.get(url, retry=0)
-            if nav_ok is False:
-                logger.info("페이지 탐색이 중단되어 캡처를 생략합니다: %s", url)
-                return None
-
-            current_url = getattr(page, "url", "")
-            if isinstance(current_url, str) and current_url.startswith(
-                ("about:blank", "chrome-error://")
-            ):
-                logger.info(
-                    "빈 페이지/오류 페이지(%s)이므로 캡처를 생략합니다: %s",
-                    current_url,
-                    url,
-                )
-                return None
-
-            # Cloudflare Turnstile / 로딩 대기 (최대 10초)
-            for _ in range(10):
-                title = (page.title or "").lower()
-                if "just a moment" not in title and "잠시만" not in title:
-                    break
-                time.sleep(1.0)
-
-            time.sleep(1.5)
-
-            # 네이버 블로그 프레임(mainFrame) 구조인 경우 내부 프레임 URL로 이동하여 전체 본문 캡처
-            try:
-                frame_el = page.ele("#mainFrame", timeout=0.5)
-                if frame_el:
-                    frame_src = frame_el.attr("src")
-                    if frame_src:
-                        page.get(frame_src, retry=0)
-                        time.sleep(1.5)
-            except Exception:
-                pass
-
-            # 페이지 하단까지 단계별 스크롤하여 지연 로딩(lazy-load) 이미지 깨우기
-            try:
-                page.run_js(
-                    """
-                    (async () => {
-                        const delay = ms => new Promise(r => setTimeout(r, ms));
-                        const maxScroll = Math.min(document.documentElement.scrollHeight || 4000, 15000);
-                        for (let y = 0; y < maxScroll; y += 900) {
-                            window.scrollTo(0, y);
-                            await delay(120);
-                        }
-                        window.scrollTo(0, 0);
-                    })();
-                    """
-                )
-                time.sleep(1.2)
-            except Exception:
-                pass
-
-            # 제목 힌트가 비어 있었다면 실제 브라우저 타이틀 활용
-            if not title_hint and page.title:
-                clean_t = re.sub(
-                    r'[\\/*?:"<>|\r\n\t]+', "_", fix_mojibake(page.title)
-                ).strip(" ._")
-                if clean_t:
-                    if len(clean_t) > 90:
-                        clean_t = clean_t[:90].rstrip(" ._")
-                    screenshot_name = f"[페이지캡처] {clean_t}.png"
-                    target_path = os.path.join(dest_dir, screenshot_name)
-
-            saved = page.get_screenshot(
-                path=dest_dir, name=screenshot_name, full_page=True
-            )
-            if saved and os.path.exists(target_path):
-                logger.info("원본 페이지 전체 캡처 저장 완료: %s", target_path)
+        with _PAGE_CAPTURE_SEMAPHORE:
+            if os.path.exists(target_path) and os.path.getsize(target_path) > 0:
+                logger.info("페이지 캡처가 이미 존재하여 생략합니다: %s", target_path)
                 return target_path
+            with stealth_browser_session(
+                prefix="page_capture_",
+                window_size="1280,1080",
+                headless=True,
+                max_connect_retries=2,
+            ) as page:
+                # 브라우저 기본 다운로드 폴더(Downloads)로 파일이 중복 다운로드되지 않도록 차단
+                _deny_browser_downloads(page)
+
+                # retry=0: 다운로드 응답 등으로 네비게이션이 중단되었을 때 DrissionPage의 4회 자동 재시도 방지
+                nav_ok = page.get(url, retry=0)
+                if nav_ok is False:
+                    logger.info("페이지 탐색이 중단되어 캡처를 생략합니다: %s", url)
+                    return None
+
+                current_url = getattr(page, "url", "")
+                if isinstance(current_url, str) and current_url.startswith(
+                    ("about:blank", "chrome-error://")
+                ):
+                    logger.info(
+                        "빈 페이지/오류 페이지(%s)이므로 캡처를 생략합니다: %s",
+                        current_url,
+                        url,
+                    )
+                    return None
+
+                # Cloudflare / 로딩 대기 (최대 10초)
+                for _ in range(10):
+                    title = (page.title or "").lower()
+                    if "just a moment" not in title and "잠시만" not in title:
+                        break
+                    time.sleep(1.0)
+
+                time.sleep(1.5)
+
+                # 네이버 블로그 프레임(mainFrame) 구조인 경우 내부 프레임 URL로 이동하여 전체 본문 캡처
+                try:
+                    frame_el = page.ele("#mainFrame", timeout=0.5)
+                    if frame_el:
+                        frame_src = frame_el.attr("src")
+                        if frame_src:
+                            page.get(frame_src, retry=0)
+                            time.sleep(1.5)
+                except Exception:
+                    pass
+
+                # 페이지 하단까지 단계별 스크롤하여 지연 로딩(lazy-load) 이미지 깨우기
+                try:
+                    page.run_js(
+                        """
+                        (async () => {
+                            const delay = ms => new Promise(r => setTimeout(r, ms));
+                            const maxScroll = Math.min(document.documentElement.scrollHeight || 4000, 15000);
+                            for (let y = 0; y < maxScroll; y += 900) {
+                                window.scrollTo(0, y);
+                                await delay(120);
+                            }
+                            window.scrollTo(0, 0);
+                        })();
+                        """
+                    )
+                    time.sleep(1.2)
+                except Exception:
+                    pass
+
+                # 제목 힌트가 비어 있었다면 실제 브라우저 타이틀 활용
+                if not title_hint and page.title:
+                    clean_t = re.sub(
+                        r'[\\/*?:"<>|\r\n\t]+', "_", fix_mojibake(page.title)
+                    ).strip(" ._")
+                    if clean_t:
+                        if len(clean_t) > 90:
+                            clean_t = clean_t[:90].rstrip(" ._")
+                        screenshot_name = f"[페이지캡처] {clean_t}.png"
+                        target_path = os.path.join(dest_dir, screenshot_name)
+
+                saved = page.get_screenshot(
+                    path=dest_dir, name=screenshot_name, full_page=True
+                )
+                if saved and os.path.exists(target_path):
+                    logger.info("원본 페이지 전체 캡처 저장 완료: %s", target_path)
+                    return target_path
     except Exception as e:
         logger.warning("원본 페이지 전체 캡처 실패 (%s): %s", url, e)
 
@@ -321,7 +393,10 @@ class StealthBrowserSolver:
         headless: bool = True,
     ) -> str:
         with stealth_browser_session(
-            prefix="webpage_solver_", window_size="1280,900"
+            prefix="webpage_solver_",
+            window_size="1280,900",
+            headless=headless,
+            max_connect_retries=2,
         ) as page:
             _deny_browser_downloads(page)
             page.get(url, retry=0)
