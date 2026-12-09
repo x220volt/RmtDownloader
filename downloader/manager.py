@@ -162,6 +162,7 @@ class DownloadJob:
         return {
             "id": self.id,
             "group_id": str(self.options.get("group_id") or self.id),
+            "allow_html": bool(self.options.get("allow_html", False)),
             "original_url": self.original_url,
             "status": self.status,
             "service_name": self.service_name,
@@ -1012,7 +1013,7 @@ class DownloadManager:
         except Exception as e:
             logger.warning("임시 .part 파일 정리 중 오류: %s", e)
 
-    def retry_job(self, job_id: str) -> bool:
+    def retry_job(self, job_id: str, force_download: bool = False) -> bool:
         with self._lock:
             job = self.jobs.get(job_id)
             if (
@@ -1022,6 +1023,14 @@ class DownloadManager:
                 or job.thread is not None
             ):
                 return False
+
+            if force_download:
+                job.options["allow_html"] = True
+                logger.info(
+                    "작업 %s 강제 다운로드(HTML/콘텐츠 차단 무시) 재시도 요청: %s",
+                    job.id,
+                    job.filename or job.original_url,
+                )
 
             # 재시도 시 영구 완료 내역에서 제거하여 중복 차단 방지
             c_key = canonical_url_key(job.original_url)

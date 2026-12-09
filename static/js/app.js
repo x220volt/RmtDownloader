@@ -843,6 +843,7 @@ function createJobCard(job) {
               [출처: ${sourceHref ? `<a href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer" class="job-error-link">${escapeHtml(displaySource)} ↗</a>` : escapeHtml(displaySource)}]
             </span>` : ''}
           <button type="button" class="btn-retry-mini" onclick="retryJob('${job.id}')" title="이 작업을 다시 다운로드합니다">${(job.downloaded_bytes && job.downloaded_bytes > 0) ? '🔄 이어받기 (재시도)' : '🔄 다시 다운로드'}</button>
+          ${isForceDownloadEligible(job) ? `<button type="button" class="btn-force-dl-mini" onclick="forceDownloadJob('${job.id}')" title="HTML/콘텐츠 차단을 무시하고 파일을 강제 다운로드합니다">⚡ 강제 다운로드</button>` : ''}
         </div>
         ${job.original_url ? `
           <div class="job-error-link-row">
@@ -864,12 +865,26 @@ function createJobCard(job) {
   return card;
 }
 
+function isForceDownloadEligible(job) {
+  if (!job || !['failed', 'cancelled'].includes(job.status)) return false;
+  const msg = String(job.error_message || '');
+  const fn = String(job.filename || '').toLowerCase();
+  return (
+    msg.includes('웹페이지(HTML)') ||
+    msg.includes('API 응답(JSON)') ||
+    msg.includes('HTML') ||
+    fn.endsWith('.html') ||
+    fn.endsWith('.htm')
+  );
+}
+
 function renderGroupActionButtons(group) {
   const gid = escapeJsString(group.id);
   let btns = '';
   const hasDownloading = group.items.some((j) => j.status === 'downloading');
   const hasPaused = group.items.some((j) => j.status === 'paused');
   const hasFailed = group.items.some((j) => ['failed', 'cancelled'].includes(j.status));
+  const hasForceEligible = group.items.some((j) => isForceDownloadEligible(j));
   const hasActive = group.items.some((j) => ['downloading', 'queued', 'resolving', 'paused'].includes(j.status));
 
   if (hasDownloading) {
@@ -879,6 +894,12 @@ function renderGroupActionButtons(group) {
   } else if (hasPaused) {
     btns += `<button class="action-btn" onclick="resumeGroup('${gid}')" title="그룹 전체 재개">
       <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+    </button>`;
+  }
+
+  if (hasForceEligible) {
+    btns += `<button class="action-btn force-dl" onclick="forceDownloadGroup('${gid}')" title="차단된 HTML/콘텐츠 항목 강제 다운로드">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
     </button>`;
   }
 
@@ -996,7 +1017,11 @@ function createGroupJobCard(group) {
               ${child.status === 'downloading' && child.eta_str ? `<span class="job-eta" id="eta-${child.id}">남음: ${escapeHtml(child.eta_str)}</span>` : ''}
             </div>
           </div>
-          ${showChildErr ? `<div class="job-group-child-error">${escapeHtml(child.error_message)}</div>` : ''}
+          ${showChildErr ? `
+            <div class="job-group-child-error">
+              <span class="job-group-child-error-msg">${escapeHtml(child.error_message)}</span>
+              ${isForceDownloadEligible(child) ? `<button type="button" class="btn-force-dl-mini compact" onclick="forceDownloadJob('${child.id}')" title="HTML/콘텐츠 차단을 무시하고 강제 다운로드">⚡ 강제 다운로드</button>` : ''}
+            </div>` : ''}
         </div>
       `;
     })
@@ -1141,6 +1166,11 @@ function renderActionButtons(job) {
     </button>`;
   } else if (job.status === 'failed' || job.status === 'cancelled') {
     const isResume = (job.downloaded_bytes && job.downloaded_bytes > 0);
+    if (isForceDownloadEligible(job)) {
+      btns += `<button class="action-btn force-dl" onclick="forceDownloadJob('${job.id}')" title="HTML/콘텐츠 차단을 무시하고 강제 다운로드">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+      </button>`;
+    }
     btns += `<button class="action-btn" onclick="retryJob('${job.id}')" title="${isResume ? '이어받기 (다시 시도)' : '다시 시도'}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
     </button>`;
@@ -1967,6 +1997,19 @@ window.retryJob = async function (id) {
   await fetch(`/api/jobs/${id}/retry`, { method: 'POST' });
 };
 
+window.forceDownloadJob = async function (id) {
+  const res = await fetch(`/api/jobs/${id}/retry`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ force: true, allow_html: true }),
+  });
+  if (res.ok) {
+    showToast('HTML/콘텐츠 차단을 무시하고 강제 다운로드를 시작합니다.');
+  } else {
+    showToast('강제 다운로드 요청에 실패했습니다.', true);
+  }
+};
+
 window.deleteJob = async function (id) {
   if (confirm('이 작업을 목록에서 삭제하시겠습니까?')) {
     await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
@@ -2014,6 +2057,21 @@ window.retryGroup = async function (groupId) {
   const failed = all.filter((j) => ['failed', 'cancelled'].includes(j.status));
   const targets = failed.length > 0 ? failed : all;
   await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/retry`, { method: 'POST' })));
+};
+
+window.forceDownloadGroup = async function (groupId) {
+  const targets = getGroupJobs(groupId).filter((j) => isForceDownloadEligible(j));
+  if (targets.length === 0) return;
+  await Promise.all(
+    targets.map((j) =>
+      fetch(`/api/jobs/${j.id}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true, allow_html: true }),
+      })
+    )
+  );
+  showToast(`차단된 ${targets.length}개 항목을 강제 다운로드합니다.`);
 };
 
 window.cancelGroup = async function (groupId) {

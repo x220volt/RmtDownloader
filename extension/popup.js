@@ -1358,6 +1358,9 @@ function createJobCard(job) {
             <span class="job-error-source">
               [출처: ${sourceHref ? `<a href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(displaySource)} ↗</a>` : escapeHtml(displaySource)}]
             </span>` : ""}
+          ${isPopupForceDownloadEligible(job) ? `
+            <button type="button" class="popup-force-dl-btn action-force-dl" title="HTML/응답 차단 검사를 무시하고 강제로 다운로드">⚡ 강제 다운로드</button>
+          ` : ""}
         </div>
         ${job.original_url ? `
           <div class="job-error-url-row">
@@ -1406,6 +1409,10 @@ function createJobCard(job) {
 
   const retryBtn = card.querySelector(".action-retry");
   if (retryBtn) retryBtn.addEventListener("click", () => handleJobAction(job.id, "retry"));
+
+  card.querySelectorAll(".action-force-dl").forEach((btn) => {
+    btn.addEventListener("click", () => handleJobAction(job.id, "force_retry"));
+  });
 
   const cancelBtn = card.querySelector(".action-cancel");
   if (cancelBtn) cancelBtn.addEventListener("click", () => handleJobAction(job.id, "cancel"));
@@ -1486,6 +1493,7 @@ function createGroupCard(group) {
   const hasDownloading = group.items.some((j) => j.status === "downloading");
   const hasPaused = group.items.some((j) => j.status === "paused");
   const hasFailed = group.items.some((j) => ["failed", "cancelled"].includes(j.status));
+  const hasForceEligible = group.items.some((j) => isPopupForceDownloadEligible(j));
   const hasActive = group.items.some((j) => ["downloading", "queued", "resolving", "paused"].includes(j.status));
 
   let groupActionBtns = "";
@@ -1493,6 +1501,9 @@ function createGroupCard(group) {
     groupActionBtns += `<button type="button" class="job-action-btn group-action-pause" title="그룹 전체 일시정지"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg></button>`;
   } else if (hasPaused) {
     groupActionBtns += `<button type="button" class="job-action-btn group-action-resume" title="그룹 전체 재개"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg></button>`;
+  }
+  if (hasForceEligible) {
+    groupActionBtns += `<button type="button" class="job-action-btn action-force-dl-icon group-action-force-dl" title="차단된 실패 항목 강제 다운로드 (HTML 등 허용)">⚡</button>`;
   }
   if (hasFailed || group.status === "completed") {
     groupActionBtns += `<button type="button" class="job-action-btn group-action-retry" title="${hasFailed ? "실패 항목 다시 시도" : "그룹 전체 다시 다운로드"}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg></button>`;
@@ -1506,6 +1517,8 @@ function createGroupCard(group) {
     .map((child) => {
       const cStatus = getStatusInfo(child.status, isCloud);
       const cProg = child.status === "completed" ? 100 : Math.min(100, Math.max(0, child.progress || 0));
+      const cForceEligible = isPopupForceDownloadEligible(child);
+      const cHasErr = child.error_message && ["failed", "cancelled"].includes(child.status);
       return `
         <div class="popup-group-child" data-child-id="${escapeHtml(child.id)}">
           <div class="popup-group-child-top">
@@ -1519,6 +1532,12 @@ function createGroupCard(group) {
             <span class="job-status-pill status-${child.status}">${cStatus.text}</span>
             <span class="popup-child-bytes">${escapeHtml(child.downloaded_str || "0 B")} / ${escapeHtml(child.total_str || "알 수 없음")}</span>
           </div>
+          ${cHasErr ? `
+            <div class="popup-group-child-error">
+              <span class="popup-group-child-error-msg" title="${escapeHtml(child.error_message)}">${escapeHtml(child.error_message)}</span>
+              ${cForceEligible ? `<button type="button" class="popup-force-dl-btn compact action-force-dl" title="HTML/응답 차단 검사를 무시하고 강제로 다운로드">⚡ 강제 다운로드</button>` : ""}
+            </div>
+          ` : ""}
         </div>
       `;
     })
@@ -1580,7 +1599,10 @@ function createGroupCard(group) {
     let targets = group.items;
     if (action === "pause") targets = group.items.filter((j) => ["downloading", "queued"].includes(j.status));
     else if (action === "resume") targets = group.items.filter((j) => j.status === "paused");
-    else if (action === "retry") {
+    else if (action === "force_retry") {
+      const eligible = group.items.filter((j) => isPopupForceDownloadEligible(j));
+      targets = eligible.length > 0 ? eligible : group.items.filter((j) => ["failed", "cancelled"].includes(j.status));
+    } else if (action === "retry") {
       const failed = group.items.filter((j) => ["failed", "cancelled"].includes(j.status));
       targets = failed.length > 0 ? failed : group.items;
     } else if (action === "cancel") {
@@ -1596,6 +1618,8 @@ function createGroupCard(group) {
   if (gPause) gPause.addEventListener("click", () => runGroupAction("pause"));
   const gResume = card.querySelector(".group-action-resume");
   if (gResume) gResume.addEventListener("click", () => runGroupAction("resume"));
+  const gForce = card.querySelector(".group-action-force-dl");
+  if (gForce) gForce.addEventListener("click", () => runGroupAction("force_retry"));
   const gRetry = card.querySelector(".group-action-retry");
   if (gRetry) gRetry.addEventListener("click", () => runGroupAction("retry"));
   const gCancel = card.querySelector(".group-action-cancel");
@@ -1613,6 +1637,9 @@ function createGroupCard(group) {
     if (rBtn) rBtn.addEventListener("click", () => handleJobAction(cid, "resume"));
     const rtBtn = row.querySelector(".action-retry");
     if (rtBtn) rtBtn.addEventListener("click", () => handleJobAction(cid, "retry"));
+    row.querySelectorAll(".action-force-dl").forEach((fBtn) => {
+      fBtn.addEventListener("click", () => handleJobAction(cid, "force_retry"));
+    });
     const cBtn = row.querySelector(".action-cancel");
     if (cBtn) cBtn.addEventListener("click", () => handleJobAction(cid, "cancel"));
     const dBtn = row.querySelector(".action-delete");
@@ -1620,6 +1647,25 @@ function createGroupCard(group) {
   });
 
   return card;
+}
+
+function isPopupForceDownloadEligible(job) {
+  if (!job || (job.status !== "failed" && job.status !== "cancelled")) {
+    return false;
+  }
+  const err = String(job.error_message || "");
+  if (
+    err.includes("웹페이지(HTML)") ||
+    err.includes("API 응답(JSON)") ||
+    err.toUpperCase().includes("HTML")
+  ) {
+    return true;
+  }
+  const fname = String(job.filename || "").trim().toLowerCase();
+  if (fname.endsWith(".html") || fname.endsWith(".htm")) {
+    return true;
+  }
+  return false;
 }
 
 function renderActionButtons(job) {
@@ -1646,6 +1692,11 @@ function renderActionButtons(job) {
       </button>
     `;
   } else if (job.status === "failed" || job.status === "cancelled") {
+    if (isPopupForceDownloadEligible(job)) {
+      btns += `
+        <button type="button" class="job-action-btn action-force-dl-icon action-force-dl" title="차단 무시 강제 다운로드 (HTML 등 허용)">⚡</button>
+      `;
+    }
     btns += `
       <button type="button" class="job-action-btn action-retry" title="다시 시도">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
@@ -1683,21 +1734,29 @@ async function handleJobAction(jobId, action) {
   try {
     let url = `${serverUrl}/api/jobs/${jobId}/${action}`;
     let method = "POST";
+    const headers = { ...getAuthHeaders() };
+    let body = undefined;
 
     if (action === "delete") {
       url = `${serverUrl}/api/jobs/${jobId}`;
       method = "DELETE";
+    } else if (action === "force_retry") {
+      url = `${serverUrl}/api/jobs/${jobId}/retry`;
+      method = "POST";
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify({ force: true, allow_html: true });
     }
 
-    const res = await fetchWithTimeout(
-      url,
-      {
-        method: method,
-        credentials: "omit",
-        headers: getAuthHeaders(),
-      },
-      2500
-    );
+    const fetchOpts = {
+      method: method,
+      credentials: "omit",
+      headers: headers,
+    };
+    if (body !== undefined) {
+      fetchOpts.body = body;
+    }
+
+    const res = await fetchWithTimeout(url, fetchOpts, 2500);
 
     if (res.ok) {
       await fetchJobs();
@@ -1707,6 +1766,8 @@ async function handleJobAction(jobId, action) {
         showPopupToast("다운로드가 일시정지되었습니다.");
       } else if (action === "resume") {
         showPopupToast("다운로드가 재개되었습니다.");
+      } else if (action === "force_retry") {
+        showPopupToast("차단 검사를 무시하고 강제 다운로드를 시작합니다.");
       }
     } else {
       const data = await res.json().catch(() => ({}));

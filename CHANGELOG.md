@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.1.91] - 2026-12-09
+- **✨ 신규 기능**:
+  - **차단된 파일 강제 다운로드(`⚡ 강제 다운로드`) 기능 추가 (`downloader/engine.py`, `downloader/aria2_http_engine.py`, `downloader/transfer_policy.py`, `downloader/manager.py`, `app.py`, `static/js/app.js`, `extension/popup.js`)**:
+    - HTML 웹패처(`.html`/`.htm`) 등 콘텐츠 차단 검사(`다운로드 링크가 아닌 웹페이지(HTML)가 수신되었습니다.` 등)로 실패한 파일을 사용자가 직접 내려받을 수 있도록 `allow_html` 강제 허용 옵션을 `requests` / `aria2c` 양쪽 엔진과 `POST /api/jobs/<id>/retry` (`force: true`) API에 추가.
+    - 웹 대시보드 및 크롬 확장프로그램 팝업의 단일 작업 카드, 그룹 헤더, 그룹 내 개별 파일 오류 행에 `⚡ 강제 다운로드` 버튼을 제공해 차단된 항목만 선택·일괄 강제 다운로드할 수 있도록 개선.
+
+---
+
 ## [v0.1.90] - 2026-12-08
 - **🐛 버그 수정 및 안정화**:
   - **페이지 캡처(`PageCapture`) 및 내장 브라우저 연결 실패 안정화 (`downloader/browser_solver.py`)**:

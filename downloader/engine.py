@@ -243,7 +243,9 @@ def _is_html_filename(name: str) -> bool:
     return clean_name.endswith((".html", ".htm"))
 
 
-def _validate_file_response(response, url, filename: str = ""):
+def _validate_file_response(
+    response, url, filename: str = "", allow_html: bool = False
+):
     """Validate every response, including replacements after a range failure."""
     if response.status_code not in (200, 206):
         raise ValueError(f"Unexpected download response: HTTP {response.status_code}")
@@ -261,7 +263,7 @@ def _validate_file_response(response, url, filename: str = ""):
     is_attachment = cd_raw.strip().lower().startswith("attachment")
     header_filename = extract_filename_from_headers(response.headers, None)
 
-    explicit_html = is_attachment and _is_html_filename(header_filename)
+    explicit_html = bool(allow_html) or (is_attachment and _is_html_filename(header_filename))
     if is_html_ct and not explicit_html:
         html_sample = ""
         try:
@@ -306,7 +308,7 @@ def _validate_file_response(response, url, filename: str = ""):
     is_json_ct = content_type in ("application/json", "text/json")
     target_name = header_filename or filename or ""
     clean_target = target_name.split("?")[0].split("#")[0].strip().lower()
-    explicit_json = clean_target.endswith(".json")
+    explicit_json = bool(allow_html) or clean_target.endswith(".json")
     if is_json_ct and not explicit_json:
         err_msg = ""
         try:
@@ -339,6 +341,7 @@ class DownloadTask:
         post_data: dict | None = None,
         max_retries: int = 5,
         retry_delay_base: float = 0.5,
+        allow_html: bool = False,
     ):
         self.partial_id = re.sub(r"[^a-zA-Z0-9_-]", "", partial_id)
         self.url = url
@@ -354,6 +357,7 @@ class DownloadTask:
         self.post_data = post_data
         self.max_retries = max(0, int(max_retries))
         self.retry_delay_base = max(0.0, float(retry_delay_base))
+        self.allow_html = bool(allow_html)
 
         self._is_stopped = False
         self._is_paused = False
@@ -496,7 +500,7 @@ class DownloadTask:
                     resp.raise_for_status()
 
                     ct, is_explicit_html = _validate_file_response(
-                        resp, self.url, self.filename
+                        resp, self.url, self.filename, allow_html=self.allow_html
                     )
 
                     # 첫 번째 요청 시 응답 헤더에서 더 정확한 파일명이 있으면 업데이트
@@ -557,7 +561,7 @@ class DownloadTask:
                             is_partial = resp.status_code == 206
 
                     ct, is_explicit_html = _validate_file_response(
-                        resp, self.url, self.filename
+                        resp, self.url, self.filename, allow_html=self.allow_html
                     )
                     content_range = None
                     if is_partial:
@@ -633,7 +637,7 @@ class DownloadTask:
                                 continue
 
                             # 첫 번째 청크에서 HTML 태그 및 Cloudflare 보안 페이지 감지
-                            if downloaded_bytes == 0:
+                            if downloaded_bytes == 0 and not self.allow_html:
                                 prefix = chunk[:512].lstrip().lower()
                                 if prefix.startswith((b"<!doctype html", b"<html")):
                                     is_cf = (

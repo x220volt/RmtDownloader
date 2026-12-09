@@ -2987,11 +2987,60 @@ body {
 }
 
 .job-group-child-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 0.76rem;
   color: #fca5a5;
   background: rgba(239, 68, 68, 0.12);
   border: 1px solid rgba(239, 68, 68, 0.25);
   border-radius: 4px;
-  padding: 4px 8px;
+  padding: 5px 8px;
   word-break: break-word;
+}
+
+.job-group-child-error-msg {
+  flex: 1;
+  min-width: 160px;
+}
+
+.btn-force-dl-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.btn-force-dl-mini:hover {
+  background: rgba(245, 158, 11, 0.32);
+  border-color: rgba(251, 191, 36, 0.85);
+  color: #fffbeb;
+}
+
+.btn-force-dl-mini.compact {
+  padding: 2px 8px;
+  font-size: 0.72rem;
+}
+
+.action-btn.force-dl {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.action-btn.force-dl:hover {
+  color: #fffbeb;
+  border-color: rgba(251, 191, 36, 0.85);
+  background: rgba(245, 158, 11, 0.3);
 }

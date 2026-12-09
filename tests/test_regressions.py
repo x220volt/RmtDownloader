@@ -4165,6 +4165,155 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             self.assertTrue(seen_kwargs.get("headless"))
             self.assertEqual(seen_kwargs.get("max_connect_retries"), 2)
 
+    def test_force_download_allow_html_engines_policy_and_api(self):
+        """HTML 차단 파일에 대해 allow_html=True 강제 다운로드가 엔진·정책·매니저·API 전 구간에서 동작하는지 검증."""
+        import app as app_module
+        from downloader.aria2_http_engine import Aria2HttpDownloadTask
+        from downloader.engine import DownloadTask
+        from downloader.manager import DownloadJob, DownloadManager
+        from downloader.transfer_policy import HttpTransferPolicy
+
+        html_payload = b"<!DOCTYPE html><html><head><title>Patcher</title></head><body>OK</body></html>"
+
+        def _make_html_resp():
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.url = "https://example.com/files/SFC_Patcher.html"
+            resp.headers = {
+                "Content-Type": "text/html; charset=utf-8",
+                "Content-Length": str(len(html_payload)),
+            }
+            resp.raise_for_status = Mock()
+            resp.iter_content = lambda chunk_size=1024: iter([html_payload])
+            return resp
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # 1. requests DownloadTask: 기본(allow_html=False)은 차단, allow_html=True는 저장 성공
+            task_blocked = DownloadTask(
+                url="https://example.com/files/SFC_Patcher.html",
+                dest_dir=tmp_dir,
+                filename="SFC_Patcher.html",
+                allow_html=False,
+            )
+            with patch(
+                "downloader.engine.requests.Session.get",
+                return_value=_make_html_resp(),
+            ):
+                res_blocked = task_blocked.run()
+            self.assertFalse(res_blocked["success"])
+            self.assertIn("웹페이지(HTML)", res_blocked["error"])
+
+            task_forced = DownloadTask(
+                url="https://example.com/files/SFC_Patcher.html",
+                dest_dir=tmp_dir,
+                filename="SFC_Patcher.html",
+                allow_html=True,
+            )
+            with patch(
+                "downloader.engine.requests.Session.get",
+                return_value=_make_html_resp(),
+            ):
+                res_forced = task_forced.run()
+            self.assertTrue(res_forced["success"])
+            self.assertEqual(res_forced["status"], "completed")
+            saved_path = Path(tmp_dir) / "SFC_Patcher.html"
+            self.assertTrue(saved_path.exists())
+            self.assertEqual(saved_path.read_bytes(), html_payload)
+
+            # 2. Aria2HttpDownloadTask: allow_html=False는 .html 파일 삭제 및 실패, allow_html=True는 보존 성공
+            for allow_flag in (False, True):
+                sub_dir = Path(tmp_dir) / f"aria2_{allow_flag}"
+                sub_dir.mkdir(parents=True, exist_ok=True)
+                target_file = sub_dir / "WebPatcher.html"
+
+                atask = Aria2HttpDownloadTask(
+                    url="https://example.com/files/WebPatcher.html",
+                    dest_dir=str(sub_dir),
+                    filename="WebPatcher.html",
+                    allow_html=allow_flag,
+                )
+
+                def _fake_popen(*args, _task=atask, **kwargs):
+                    staged_file = Path(_task._work_dir) / "WebPatcher.html"
+                    staged_file.parent.mkdir(parents=True, exist_ok=True)
+                    staged_file.write_bytes(html_payload)
+                    proc = MagicMock()
+                    proc.poll.return_value = 0
+                    proc.returncode = 0
+                    proc.stdout = iter([])
+                    proc.wait.return_value = 0
+                    return proc
+
+                with (
+                    patch(
+                        "downloader.aria2_http_engine.get_aria2_path",
+                        return_value="aria2c",
+                    ),
+                    patch(
+                        "downloader.aria2_http_engine.subprocess.Popen",
+                        side_effect=_fake_popen,
+                    ),
+                ):
+                    ares = atask.run()
+
+                if not allow_flag:
+                    self.assertFalse(ares["success"])
+                    self.assertIn("웹페이지(HTML)", ares["error"])
+                    self.assertFalse(target_file.exists())
+                else:
+                    self.assertTrue(ares["success"])
+                    self.assertEqual(ares["status"], "completed")
+                    self.assertTrue(target_file.exists())
+                    self.assertEqual(target_file.read_bytes(), html_payload)
+
+            # 3. DownloadManager.retry_job(force_download=True) + HttpTransferPolicy 전달 검증
+            with patch.object(DownloadManager, "_start_workers"):
+                dm = DownloadManager(
+                    settings_getter=lambda: {
+                        "download_dir": tmp_dir,
+                        "check_duplicate_url": False,
+                    }
+                )
+            job = DownloadJob(
+                url="https://example.com/files/SFC_Patcher.html",
+                download_dir=tmp_dir,
+            )
+            job.filename = "SFC_Patcher.html"
+            job.status = "failed"
+            job.error_message = "다운로드 링크가 아닌 웹페이지(HTML)가 수신되었습니다."
+            dm.jobs[job.id] = job
+
+            self.assertFalse(job.to_dict()["allow_html"])
+            ok = dm.retry_job(job.id, force_download=True)
+            self.assertTrue(ok)
+            self.assertTrue(job.options.get("allow_html"))
+            self.assertTrue(job.to_dict()["allow_html"])
+
+            job.resolved_url = job.original_url
+            policy = HttpTransferPolicy.from_job(
+                job=job,
+                resolved={"url": job.original_url, "filename": job.filename},
+                settings={},
+            )
+            self.assertTrue(policy.request_kwargs.get("allow_html"))
+
+            # 4. Flask /api/jobs/<id>/retry 엔드포인트 force 파라미터 전달 검증
+            client = app_module.app.test_client()
+            with (
+                patch.object(
+                    app_module, "load_settings", return_value={"auth_enabled": False}
+                ),
+                patch.object(
+                    app_module.download_manager, "retry_job", return_value=True
+                ) as mock_retry,
+            ):
+                resp = client.post(
+                    f"/api/jobs/{job.id}/retry",
+                    json={"force": True, "allow_html": True},
+                )
+                self.assertEqual(resp.status_code, 200)
+                mock_retry.assert_called_once_with(job.id, force_download=True)
+
 
 if __name__ == "__main__":
     unittest.main()

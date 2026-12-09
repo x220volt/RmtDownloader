@@ -842,6 +842,338 @@ document.addEventListener('DOMContentLoaded', async function() {
             if os.path.exists(popup_test_path):
                 os.remove(popup_test_path)
 
+    def test_force_download_button_web_and_popup(self):
+        """HTML 차단 실패 작업(단일 및 그룹 하위 파일)에 강제 다운로드 버튼이 표시되고 force=true로 retry 호출되는지 검증."""
+        browser = find_browser_path()
+        if not browser:
+            self.skipTest("Chrome/Edge browser not available")
+
+        sample_jobs = [
+            {
+                "id": "single_html_fail",
+                "original_url": "https://example.com/files/SFC_Patcher.html",
+                "filename": "SFC_Patcher.html",
+                "status": "failed",
+                "progress": 0,
+                "downloaded_bytes": 0,
+                "total_bytes": 0,
+                "downloaded_str": "0 B",
+                "total_str": "알 수 없음",
+                "error_message": "다운로드 링크가 아닌 웹페이지(HTML)가 수신되었습니다.",
+                "service_name": "Direct",
+                "created_at": "2026-12-09 20:10:00",
+                "is_auto": False,
+            },
+            {
+                "id": "single_net_fail",
+                "original_url": "https://example.com/files/broken.zip",
+                "filename": "broken.zip",
+                "status": "failed",
+                "progress": 0,
+                "downloaded_bytes": 0,
+                "total_bytes": 0,
+                "downloaded_str": "0 B",
+                "total_str": "알 수 없음",
+                "error_message": "연결 시간이 초과되었습니다.",
+                "service_name": "Direct",
+                "created_at": "2026-12-09 20:09:00",
+                "is_auto": False,
+            },
+            {
+                "id": "grp_ok",
+                "group_id": "grp_html_case",
+                "group_title": "테스트 패치 묶음",
+                "original_url": "https://example.com/files/readme.zip",
+                "filename": "readme.zip",
+                "status": "completed",
+                "progress": 100,
+                "downloaded_bytes": 1024,
+                "total_bytes": 1024,
+                "downloaded_str": "1.0 KB",
+                "total_str": "1.0 KB",
+                "service_name": "Direct",
+                "created_at": "2026-12-09 20:08:00",
+                "is_auto": False,
+            },
+            {
+                "id": "grp_html_fail",
+                "group_id": "grp_html_case",
+                "group_title": "테스트 패치 묶음",
+                "original_url": "https://example.com/files/web_patcher.html",
+                "filename": "web_patcher.html",
+                "status": "failed",
+                "progress": 0,
+                "downloaded_bytes": 0,
+                "total_bytes": 0,
+                "downloaded_str": "0 B",
+                "total_str": "알 수 없음",
+                "error_message": "다운로드 링크가 아닌 웹페이지(HTML)가 수신되었습니다.",
+                "service_name": "Direct",
+                "created_at": "2026-12-09 20:08:01",
+                "is_auto": False,
+            },
+        ]
+        jobs_json = json.dumps(sample_jobs, ensure_ascii=False)
+
+        # 1. Web Dashboard check
+        with open("templates/index.html", "r", encoding="utf-8") as f:
+            web_html = f.read()
+
+        web_mock = f"""
+<script>
+window.__js_errors = [];
+window.__fetch_calls = [];
+window.onerror = function(msg, url, lineNo, colNo, error) {{
+  window.__js_errors.push({{msg: msg, line: lineNo, col: colNo}});
+  return false;
+}};
+window.EventSource = function() {{
+  return {{ addEventListener: function(){{}}, close: function(){{}} }};
+}};
+window.__sample_jobs = {jobs_json};
+window.fetch = function(url, opts) {{
+  window.__fetch_calls.push({{url: String(url), method: (opts && opts.method) || 'GET', body: (opts && opts.body) || null}});
+  return Promise.resolve({{
+    ok: true,
+    status: 200,
+    json: function() {{
+      if (url.includes('/api/jobs')) return Promise.resolve({{jobs: window.__sample_jobs}});
+      if (url.includes('/api/status')) return Promise.resolve({{jobs: window.__sample_jobs, active_count: 0, waiting_count: 0, completed_count: 1, failed_count: 3, upload_stats: {{}}, port: 7971}});
+      if (url.includes('/api/server-info') || url.includes('/api/info')) return Promise.resolve({{app_name: 'RemoteDownloader', port: 7971, capture_source_page: false}});
+      if (url.includes('/api/kone/status')) return Promise.resolve({{enabled: false, last_check_time: null, seen_posts_count: 0, recent_logs: []}});
+      if (url.includes('/api/settings')) return Promise.resolve({{download_dir: 'C:/downloads', capture_source_page: false}});
+      return Promise.resolve({{success: true}});
+    }}
+  }});
+}};
+</script>
+"""
+        web_html = web_html.replace("<head>", "<head>" + web_mock)
+        web_html = web_html.replace(
+            'href="/static/css/style.css"', 'href="../static/css/style.css"'
+        )
+        web_html = re.sub(
+            r'<script\s+src="/static/js/app\.js[^"]*"',
+            '<script src="../static/js/app.js"',
+            web_html,
+        )
+        web_test_script = """
+<script>
+document.addEventListener('DOMContentLoaded', async function() {
+  await new Promise(r => setTimeout(r, 80));
+  var res = { errors: window.__js_errors };
+  try {
+    jobsMap.clear();
+    window.__sample_jobs.forEach(function(j) { jobsMap.set(j.id, Object.assign({}, j)); });
+    updateJobCounts();
+    switchTab('failed');
+
+    var singleHtmlCard = document.getElementById('job-single_html_fail');
+    var singleNetCard = document.getElementById('job-single_net_fail');
+    var groupCard = document.getElementById('group-grp_html_case');
+
+    res.single_html_has_mini_btn = !!(singleHtmlCard && singleHtmlCard.querySelector('.btn-force-dl-mini'));
+    res.single_html_has_action_btn = !!(singleHtmlCard && singleHtmlCard.querySelector('.action-btn.force-dl'));
+    res.single_net_has_btn = !!(singleNetCard && (singleNetCard.querySelector('.btn-force-dl-mini') || singleNetCard.querySelector('.action-btn.force-dl')));
+    res.group_has_action_btn = !!(groupCard && groupCard.querySelector('.action-btn.force-dl'));
+
+    // Expand group and inspect child force-download button
+    var toggleBtn = groupCard ? groupCard.querySelector('.btn-group-toggle') : null;
+    if (toggleBtn) toggleBtn.click();
+    var childRow = document.getElementById('job-grp_html_fail');
+    var childForceBtn = childRow ? childRow.querySelector('.btn-force-dl-mini') : null;
+    res.group_child_has_btn = !!childForceBtn;
+
+    window.__fetch_calls = [];
+    if (childForceBtn) {
+      childForceBtn.click();
+      await new Promise(r => setTimeout(r, 50));
+    }
+    res.retry_calls = window.__fetch_calls.filter(function(c) { return c.url.includes('/api/jobs/grp_html_fail/retry'); });
+  } catch (e) {
+    res.caught = String(e);
+  }
+  var div = document.createElement('div');
+  div.id = 'force-web-result';
+  div.textContent = JSON.stringify(res);
+  document.body.appendChild(div);
+});
+</script>
+"""
+        web_html = web_html.replace("</body>", web_test_script + "</body>")
+        web_test_path = os.path.abspath("templates/_test_force_web_dom.html")
+        with open(web_test_path, "w", encoding="utf-8") as f:
+            f.write(web_html)
+        try:
+            proc = subprocess.run(
+                [
+                    browser,
+                    "--headless",
+                    f"--user-data-dir={self.browser_profile}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--dump-dom",
+                    "--virtual-time-budget=2500",
+                    f"file:///{web_test_path.replace(os.sep, '/')}",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            match = re.search(
+                r'<div id="force-web-result">(.*?)</div>', proc.stdout
+            )
+            self.assertIsNotNone(
+                match, f"Web force test div missing; stderr={proc.stderr[-1500:]}"
+            )
+            assert match is not None
+            data = json.loads(match.group(1))
+            self.assertEqual(data.get("errors"), [])
+            self.assertIsNone(data.get("caught"))
+            self.assertTrue(data.get("single_html_has_mini_btn"))
+            self.assertTrue(data.get("single_html_has_action_btn"))
+            self.assertFalse(data.get("single_net_has_btn"))
+            self.assertTrue(data.get("group_has_action_btn"))
+            self.assertTrue(data.get("group_child_has_btn"))
+            retry_calls = data.get("retry_calls") or []
+            self.assertEqual(len(retry_calls), 1)
+            self.assertEqual(retry_calls[0]["method"], "POST")
+            body = json.loads(retry_calls[0]["body"] or "{}")
+            self.assertTrue(body.get("force"))
+            self.assertTrue(body.get("allow_html"))
+        finally:
+            if os.path.exists(web_test_path):
+                os.remove(web_test_path)
+
+        # 2. Extension Popup check
+        with open("extension/popup.html", "r", encoding="utf-8") as f:
+            popup_html = f.read()
+
+        popup_mock = f"""
+<script>
+window.__js_errors = [];
+window.__fetch_calls = [];
+window.onerror = function(msg, url, lineNo, colNo, error) {{
+  window.__js_errors.push({{msg: msg, line: lineNo, col: colNo}});
+  return false;
+}};
+window.__sample_jobs = {jobs_json};
+window.chrome = {{
+  storage: {{
+    local: {{
+      get: function(keys, cb) {{ cb && cb({{}}); return Promise.resolve({{}}); }},
+      set: function(items, cb) {{ cb && cb(); return Promise.resolve(); }}
+    }}
+  }},
+  tabs: {{
+    query: function(opts, cb) {{ cb && cb([{{url: 'https://example.com/test', title: 'Test'}}]); }}
+  }}
+}};
+window.fetch = function(url, opts) {{
+  window.__fetch_calls.push({{url: String(url), method: (opts && opts.method) || 'GET', body: (opts && opts.body) || null}});
+  return Promise.resolve({{
+    ok: true,
+    status: 200,
+    json: function() {{
+      if (url.includes('/api/jobs') && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve({{jobs: window.__sample_jobs}});
+      return Promise.resolve({{jobs: window.__sample_jobs, download_dir: 'C:/downloads', success: true}});
+    }}
+  }});
+}};
+</script>
+"""
+        popup_html = popup_html.replace("<head>", "<head>" + popup_mock)
+        popup_test_script = """
+<script>
+document.addEventListener('DOMContentLoaded', async function() {
+  await new Promise(r => setTimeout(r, 120));
+  var res = { errors: window.__js_errors };
+  try {
+    var failTab = document.querySelector('[data-tab="failed"]');
+    if (failTab) failTab.click();
+    await new Promise(r => setTimeout(r, 60));
+
+    var singleHtmlCard = document.getElementById('job-single_html_fail');
+    var singleNetCard = document.getElementById('job-single_net_fail');
+    var gCard = document.getElementById('group-grp_html_case');
+
+    res.single_html_has_btn = !!(singleHtmlCard && singleHtmlCard.querySelector('.popup-force-dl-btn'));
+    res.single_net_has_btn = !!(singleNetCard && (singleNetCard.querySelector('.popup-force-dl-btn') || singleNetCard.querySelector('.action-force-dl')));
+    res.group_has_btn = !!(gCard && gCard.querySelector('.group-action-force-dl'));
+
+    var toggleBtn = gCard ? gCard.querySelector('.popup-group-toggle-btn') : null;
+    if (toggleBtn) toggleBtn.click();
+    await new Promise(r => setTimeout(r, 40));
+
+    gCard = document.getElementById('group-grp_html_case');
+    var childRow = gCard ? gCard.querySelector('[data-child-id="grp_html_fail"]') : null;
+    var childForceBtn = childRow ? childRow.querySelector('.popup-force-dl-btn') : null;
+    res.group_child_has_btn = !!childForceBtn;
+
+    window.__fetch_calls = [];
+    if (childForceBtn) {
+      childForceBtn.click();
+      await new Promise(r => setTimeout(r, 50));
+    }
+    res.retry_calls = window.__fetch_calls.filter(function(c) { return c.url.includes('/api/jobs/grp_html_fail/retry'); });
+  } catch (e) {
+    res.caught = String(e);
+  }
+  var div = document.createElement('div');
+  div.id = 'force-popup-result';
+  div.textContent = JSON.stringify(res);
+  document.body.appendChild(div);
+});
+</script>
+"""
+        popup_html = popup_html.replace("</body>", popup_test_script + "</body>")
+        popup_test_path = os.path.abspath("extension/_test_force_popup_dom.html")
+        with open(popup_test_path, "w", encoding="utf-8") as f:
+            f.write(popup_html)
+        try:
+            proc = subprocess.run(
+                [
+                    browser,
+                    "--headless",
+                    f"--user-data-dir={self.browser_profile}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--dump-dom",
+                    "--virtual-time-budget=2500",
+                    f"file:///{popup_test_path.replace(os.sep, '/')}",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            match = re.search(
+                r'<div id="force-popup-result">(.*?)</div>', proc.stdout
+            )
+            self.assertIsNotNone(
+                match, f"Popup force test div missing; stderr={proc.stderr[-1500:]}"
+            )
+            assert match is not None
+            data = json.loads(match.group(1))
+            self.assertEqual(data.get("errors"), [])
+            self.assertIsNone(data.get("caught"))
+            self.assertTrue(data.get("single_html_has_btn"))
+            self.assertFalse(data.get("single_net_has_btn"))
+            self.assertTrue(data.get("group_has_btn"))
+            self.assertTrue(data.get("group_child_has_btn"))
+            retry_calls = data.get("retry_calls") or []
+            self.assertEqual(len(retry_calls), 1)
+            self.assertEqual(retry_calls[0]["method"], "POST")
+            body = json.loads(retry_calls[0]["body"] or "{}")
+            self.assertTrue(body.get("force"))
+            self.assertTrue(body.get("allow_html"))
+        finally:
+            if os.path.exists(popup_test_path):
+                os.remove(popup_test_path)
+
 
 if __name__ == "__main__":
     unittest.main()

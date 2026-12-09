@@ -811,8 +811,14 @@ def cancel_job(job_id):
 @app.route("/api/jobs/<job_id>/retry", methods=["POST"])
 @login_required
 def retry_job(job_id):
-    success = download_manager.retry_job(job_id)
-    return jsonify({"success": success})
+    data = request.get_json(silent=True) or {}
+    force_download = bool(
+        data.get("force")
+        or data.get("allow_html")
+        or request.args.get("force") in ("1", "true", "yes")
+    )
+    success = download_manager.retry_job(job_id, force_download=force_download)
+    return jsonify({"success": success, "force": force_download})
 
 
 @app.route("/api/jobs/<job_id>", methods=["DELETE"])

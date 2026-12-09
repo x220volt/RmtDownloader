@@ -42,6 +42,7 @@ class HttpTransferPolicy:
             headers=option("headers"),
             cookies=option("cookies"),
             referer=effective_referer,
+            allow_html=bool(option("allow_html", False)),
         )
         use_aria2 = bool(
             settings.get("aria2_http_enabled", False)

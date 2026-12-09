@@ -34,6 +34,7 @@ class Aria2HttpDownloadTask:
         split: int = 8,
         progress_callback: Optional[Callable] = None,
         status_callback: Optional[Callable] = None,
+        allow_html: bool = False,
     ):
         self.url = url
         self.dest_dir = dest_dir
@@ -47,6 +48,7 @@ class Aria2HttpDownloadTask:
         self.split = max(1, min(16, int(split)))
         self.progress_callback = safe_callback(progress_callback)
         self.status_callback = safe_callback(status_callback)
+        self.allow_html = bool(allow_html)
 
         self._process: Optional[subprocess.Popen] = None
         self._is_stopped = False
@@ -338,25 +340,26 @@ class Aria2HttpDownloadTask:
                     "error": "aria2c completed without the expected output file",
                 }
 
-            # HTML 응답 감지 (직접 다운로드 링크가 아닌 일반 웹페이지나 안내 페이지인 경우)
+            # HTML 응답 감지 (직접 다운로드 링크가 아닌 일반 웹페이지나 안내 페이지인 경우; 강제 다운로드 시 생략)
             is_html = False
-            lower_name = (self.filename or "").lower()
-            if lower_name.endswith((".html", ".htm")):
-                is_html = True
-            else:
-                try:
-                    with open(final_path, "rb") as f:
-                        chunk = f.read(2048).lstrip().lower()
-                    if chunk.startswith((b"<!doctype html", b"<html")):
-                        is_html = True
-                    elif b"<html" in chunk and (
-                        b"<head" in chunk
-                        or b"<body" in chunk
-                        or b"challenges.cloudflare.com" in chunk
-                    ):
-                        is_html = True
-                except OSError:
-                    pass
+            if not self.allow_html:
+                lower_name = (self.filename or "").lower()
+                if lower_name.endswith((".html", ".htm")):
+                    is_html = True
+                else:
+                    try:
+                        with open(final_path, "rb") as f:
+                            chunk = f.read(2048).lstrip().lower()
+                        if chunk.startswith((b"<!doctype html", b"<html")):
+                            is_html = True
+                        elif b"<html" in chunk and (
+                            b"<head" in chunk
+                            or b"<body" in chunk
+                            or b"challenges.cloudflare.com" in chunk
+                        ):
+                            is_html = True
+                    except OSError:
+                        pass
 
             if is_html:
                 html_sample = ""
