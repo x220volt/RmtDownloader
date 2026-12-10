@@ -997,6 +997,8 @@ class DownloadManager:
             job.completed_at = None
             job.speed_bps = 0.0
             job.speed_str = "0 KB/s"
+            job.options.pop("_fallback_proxy_tried", None)
+            job.options.pop("_use_fallback_proxy", None)
 
             # .part 파일이 디스크에 남아있다면 크기를 확인하여 진행도 유지 (이어받기 준비)
             part_size = self._sync_job_progress_from_part(job, reset_if_missing=True)
@@ -2035,6 +2037,9 @@ class DownloadManager:
             on_status = self._make_status_callback(job_id, job)
 
             task_exc = None
+            policy = None
+            active_task = None
+            result: dict = {}
             is_gofile = self._is_gofile_job(job, resolved)
             gofile_lock_acquired = False
             try:
@@ -2138,7 +2143,7 @@ class DownloadManager:
                 if not isinstance(result, dict):
                     raise ValueError("Download task returned an invalid result")
 
-                # 'on_failure' 모드: 직접 다운로드가 순수 네트워크/연결 장애로 실패한 경우에만 보조 프록시로 1회 재시도
+                # 'on_failure' 모드: 직접 다운로드가 연결/전송 장애로 실패한 경우 보조 프록시로 1회 이어받기 재시도
                 if (
                     result.get("status") == "failed"
                     and policy is not None
@@ -2154,12 +2159,12 @@ class DownloadManager:
                     ):
                         job.options["_fallback_proxy_tried"] = True
                         logger.warning(
-                            "작업 %s 직접 다운로드 연결 장애(%s) -> 보조 프록시(%s)로 이어받기 재시도합니다.",
+                            "작업 %s 직접 다운로드 실패(%s) -> 보조 프록시(%s)로 이어받기 재시도합니다.",
                             job_id,
                             result.get("error"),
                             mask_proxy_url(fb_proxy),
                         )
-                        on_status("직접 연결 장애 감지 -> 보조 프록시로 재시도 중...")
+                        on_status("직접 다운로드 실패 감지 -> 보조 프록시로 재시도 중...")
                         proxy_kwargs = dict(policy.standard_kwargs)
                         proxy_kwargs["proxy"] = fb_proxy
                         proxy_task = DownloadTask(
@@ -2190,29 +2195,82 @@ class DownloadManager:
                 ):
                     raise ValueError(result["error"])
             except Exception as exc:
-                task_exc = exc
+                # 예외로 중단된 다운로드도 'on_failure' 보조 프록시 대상이면 1회 이어받기 재시도
+                recovered_via_proxy = False
                 if (
-                    "웹페이지(HTML)" in str(exc)
-                    and resolved.get("source_service") == "Direct"
-                    and not job.options.get("_webpage_fallback_tried")
-                    and self._try_webpage_fallback(job_id, job, resolve_opts)
+                    policy is not None
+                    and not getattr(active_task, "_is_stopped", False)
+                    and not job.options.get("_fallback_proxy_tried")
+                    and not (policy.request_kwargs.get("proxy") or "")
+                    and self._is_proxy_fallback_eligible_error(exc)
                 ):
-                    self.queue.task_done()
-                    continue
-                logger.exception("작업 %s 다운로드 실패", job_id)
-                part_size = 0
-                p_file = self._find_part_path(job)
-                if p_file and os.path.exists(p_file):
-                    try:
-                        part_size = os.path.getsize(p_file)
-                    except OSError:
-                        pass
-                result = {
-                    "status": "failed",
-                    "error": str(exc),
-                    "downloaded_bytes": part_size or job.downloaded_bytes,
-                    "total_bytes": job.total_bytes,
-                }
+                    from config import get_fallback_proxy, mask_proxy_url
+
+                    fb_proxy = get_fallback_proxy(settings)
+                    if fb_proxy:
+                        job.options["_fallback_proxy_tried"] = True
+                        logger.warning(
+                            "작업 %s 다운로드 중 예외(%s) -> 보조 프록시(%s)로 이어받기 재시도합니다.",
+                            job_id,
+                            exc,
+                            mask_proxy_url(fb_proxy),
+                        )
+                        on_status("직접 다운로드 예외 감지 -> 보조 프록시로 재시도 중...")
+                        proxy_kwargs = dict(policy.standard_kwargs)
+                        proxy_kwargs["proxy"] = fb_proxy
+                        proxy_task = DownloadTask(
+                            **proxy_kwargs,
+                            progress_callback=on_progress,
+                            status_callback=on_status,
+                        )
+                        aborted_early = False
+                        aborted_copy_id = None
+                        with self._lock:
+                            if self.jobs.get(job_id) is not job or job.status != "downloading":
+                                job.task = None
+                                job.thread = None
+                                aborted_copy_id = job.options.pop("gdrive_temp_copy_id", None)
+                                self.queue.task_done()
+                                aborted_early = True
+                            else:
+                                active_task = proxy_task
+                                job.task = active_task
+                        if aborted_early:
+                            self._cleanup_gdrive_temp_copy_async(aborted_copy_id)
+                            continue
+                        try:
+                            retry_res = proxy_task.run()
+                            if isinstance(retry_res, dict):
+                                result = retry_res
+                                task_exc = None
+                                recovered_via_proxy = True
+                        except Exception as proxy_exc:
+                            exc = proxy_exc
+
+                if not recovered_via_proxy:
+                    task_exc = exc
+                    if (
+                        "웹페이지(HTML)" in str(exc)
+                        and resolved.get("source_service") == "Direct"
+                        and not job.options.get("_webpage_fallback_tried")
+                        and self._try_webpage_fallback(job_id, job, resolve_opts)
+                    ):
+                        self.queue.task_done()
+                        continue
+                    logger.exception("작업 %s 다운로드 실패", job_id)
+                    part_size = 0
+                    p_file = self._find_part_path(job)
+                    if p_file and os.path.exists(p_file):
+                        try:
+                            part_size = os.path.getsize(p_file)
+                        except OSError:
+                            pass
+                    result = {
+                        "status": "failed",
+                        "error": str(exc),
+                        "downloaded_bytes": part_size or job.downloaded_bytes,
+                        "total_bytes": job.total_bytes,
+                    }
             finally:
                 if gofile_lock_acquired:
                     self._gofile_last_finished_at = time.time()

@@ -59,6 +59,8 @@ PROXY_FALLBACK_BLOCKED_MARKERS = (
     "404",
     "410",
     "429",
+    "unauthorized",
+    "forbidden",
     "too many requests",
     "rate limit",
     "quota",
@@ -68,10 +70,14 @@ PROXY_FALLBACK_BLOCKED_MARKERS = (
     "비밀번호",
     "password",
     "웹페이지(html)",
+    "turnstile",
     "permission",
+    "disk full",
+    "no space left",
+    "용량이 부족",
 )
 
-PROXY_FALLBACK_NETWORK_KEYWORDS = (
+PROXY_FALLBACK_TRANSFER_KEYWORDS = (
     "connection",
     "timed out",
     "timeout",
@@ -84,9 +90,33 @@ PROXY_FALLBACK_NETWORK_KEYWORDS = (
     "name resolution",
     "getaddrinfo",
     "network",
+    "incomplete",
+    "chunk",
+    "premature",
+    "disconnect",
+    "closed",
+    "abort",
+    "stream",
+    "read error",
+    "transfer",
+    "empty response",
+    "content-length",
+    "aria2",
+    "다운로드 실패",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "500",
     "502",
     "503",
     "504",
+    "520",
+    "521",
+    "522",
+    "523",
+    "524",
+    "525",
+    "526",
 )
 
 
@@ -125,13 +155,20 @@ def is_retryable_error(exc: Any) -> bool:
 
 
 def is_proxy_fallback_eligible_error(exc: Any) -> bool:
-    """연결 장애 시 보조 프록시('on_failure') 재시도가 적합한 순수 네트워크/전송 장애인지 판별합니다.
+    """연결/전송 장애 시 보조 프록시('on_failure') 재시도가 적합한 네트워크·다운로드 실패인지 판별합니다.
 
-    할당량/한도 초과(PermissionError/429), 권한/인증 오류(401/403), 404/410, 비밀번호 오류,
-    HTML 차단 등은 프록시 우회 대상에서 엄격히 제외합니다.
+    연결 끊김, 타임아웃, SSL/DNS 오류, 스트림/청크 중단(IncompleteRead), 5xx/오리진 서버 오류 등
+    전송 실패는 보조 프록시 재시도를 허용합니다.
+    단, 할당량/한도 초과(PermissionError/429), 권한/인증 오류(401/403), 404/410, 비밀번호 오류,
+    HTML 차단, 디스크 용량 부족 등은 서비스 정책 준수 및 안전을 위해 엄격히 제외합니다.
     """
     if exc is None or isinstance(exc, PermissionError):
         return False
+    if isinstance(exc, requests.exceptions.HTTPError):
+        resp = getattr(exc, "response", None)
+        status_code = getattr(resp, "status_code", None)
+        if isinstance(status_code, int) and 400 <= status_code < 500:
+            return False
     msg = str(exc)
     if is_permanent_error(msg):
         return False
@@ -144,10 +181,13 @@ def is_proxy_fallback_eligible_error(exc: Any) -> bool:
             requests.exceptions.ConnectionError,
             requests.exceptions.Timeout,
             requests.exceptions.SSLError,
+            requests.exceptions.ChunkedEncodingError,
+            requests.exceptions.ContentDecodingError,
             socket.error,
             TimeoutError,
             ConnectionError,
+            EOFError,
         ),
     ):
         return True
-    return any(k in low for k in PROXY_FALLBACK_NETWORK_KEYWORDS)
+    return any(k in low for k in PROXY_FALLBACK_TRANSFER_KEYWORDS)

@@ -4,6 +4,16 @@
 
 ---
 
+## [v0.2.3] - 2026-12-10
+- **🐳 Docker 업데이트 배너 분기 및 보조 프록시 전송 실패 재시도 확장**:
+  - **Docker/NAS 환경 전용 업데이트 안내 UI (`app.py`, `static/js/app.js`)**:
+    - `/api/app/update/check` 응답에 `is_docker`·`docker_image` 필드를 추가해 Docker/NAS 환경에서는 Windows용 실행 파일 자가 업데이트 문구 대신 Container Manager / `docker compose pull && docker compose up -d` 안내와 `📋 업데이트 명령 복사` 버튼을 표시하도록 개선.
+  - **보조 프록시(`on_failure`) 다운로드 전송 실패 재시도 범위 확장 (`downloader/error_classifier.py`, `downloader/manager.py`, `templates/index.html`, `README.md`)**:
+    - 연결 타임아웃·DNS/SSL 오류뿐 아니라 다운로드 중 스트림·청크 중단(`ChunkedEncodingError`/`IncompleteRead`/`EOF`), 오리진 5xx(`500`/`520`~`526`), `aria2` 전송 실패 및 실행 중 예외로 중단된 경우까지 보조 프록시로 1회 자동 이어받기 재시도하도록 확장 *(할당량·429·권한·404·비밀번호·HTML 차단·디스크 부족은 서비스 정책 준수 및 안전을 위해 제외 유지)*.
+    - 수동 재시도(`retry_job`) 시 이전 `_fallback_proxy_tried` 플래그를 초기화해 보조 프록시 재시도가 다시 정상 동작하도록 보완.
+
+---
+
 ## [v0.2.2] - 2026-12-10
 - **🧹 전체 코드베이스 리팩토링 및 보안·동시성 안정화**:
   - **공용 저장소·오류 분류 모듈 분리 및 설정 직렬화 단일화 (`downloader/storage.py`, `downloader/error_classifier.py`, `config.py`, `app.py`)**:

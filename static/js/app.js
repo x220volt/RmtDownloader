@@ -2693,6 +2693,7 @@ async function checkAppUpdate(force = false) {
   const appUpdateTitle = document.getElementById('appUpdateTitle');
   const appUpdateSub = document.getElementById('appUpdateSub');
   const appUpdateNotesLink = document.getElementById('appUpdateNotesLink');
+  const appUpdateBtn = document.getElementById('appUpdateBtn');
   const modalCurrentAppVer = document.getElementById('modalCurrentAppVer');
   const modalLatestAppVer = document.getElementById('modalLatestAppVer');
   const modalApplyAppUpdateBtn = document.getElementById('modalApplyAppUpdateBtn');
@@ -2722,13 +2723,19 @@ async function checkAppUpdate(force = false) {
     if (modalLatestAppVer) modalLatestAppVer.textContent = data.latest_version || '-';
 
     if (data.has_update) {
+      const isDocker = Boolean(data.is_docker);
       // 신규 버전이 실제로 존재할 때만 배너 표시
       if (appUpdateBanner) {
         if (appUpdateTitle) {
           appUpdateTitle.textContent = `Remote Downloader 새 버전(${data.latest_version})이 출시되었습니다!`;
         }
         if (appUpdateSub) {
-          appUpdateSub.textContent = `현재 버전: ${data.current_version} · 최신 실행 파일로 즉시 업데이트할 수 있습니다.`;
+          appUpdateSub.textContent = isDocker
+            ? `현재 버전: ${data.current_version} · Docker/NAS에서는 Container Manager(이미지 업데이트/프로젝트 빌드) 또는 docker compose pull로 업데이트하세요.`
+            : `현재 버전: ${data.current_version} · 최신 실행 파일로 즉시 업데이트할 수 있습니다.`;
+        }
+        if (appUpdateBtn) {
+          appUpdateBtn.textContent = isDocker ? '📋 업데이트 명령 복사' : '⚡ 원클릭 업데이트';
         }
         if (appUpdateNotesLink && data.release_url) {
           const safeReleaseUrl = safeLinkUrl(data.release_url);
@@ -2739,17 +2746,25 @@ async function checkAppUpdate(force = false) {
       }
 
       if (appVersionStatusBadge) {
-        appVersionStatusBadge.textContent = '⚡ 새 버전 업데이트 가능';
+        appVersionStatusBadge.textContent = isDocker
+          ? `🐳 새 Docker 이미지(${data.latest_version}) 출시`
+          : '⚡ 새 버전 업데이트 가능';
         appVersionStatusBadge.style.background = 'rgba(16, 185, 129, 0.2)';
         appVersionStatusBadge.style.color = '#34d399';
       }
       if (modalApplyAppUpdateBtn) {
+        modalApplyAppUpdateBtn.textContent = isDocker ? '📋 업데이트 명령 복사' : '⚡ 지금 업데이트';
         modalApplyAppUpdateBtn.style.display = 'inline-flex';
         modalApplyAppUpdateBtn.classList.remove('hidden');
       }
 
       if (force) {
-        showToast(`새로운 ${data.latest_version} 버전이 있습니다. 원클릭 업데이트를 진행할 수 있습니다.`, 'info');
+        showToast(
+          isDocker
+            ? `새로운 ${data.latest_version} Docker 이미지가 출시되었습니다. Container Manager 또는 docker compose pull로 업데이트하세요.`
+            : `새로운 ${data.latest_version} 버전이 있습니다. 원클릭 업데이트를 진행할 수 있습니다.`,
+          'info'
+        );
       }
     } else {
       // 최신 버전 사용 중 -> 배너 숨김 확실히 유지
@@ -2791,7 +2806,22 @@ async function checkAppUpdate(force = false) {
 
 async function applyAppUpdate() {
   const targetTag = latestAppUpdateInfo?.latest_version || '새 버전';
+  const isDocker = Boolean(latestAppUpdateInfo?.is_docker);
   const isFrozen = latestAppUpdateInfo?.is_frozen ?? true;
+
+  if (isDocker) {
+    const dockerCmd = 'docker compose pull && docker compose up -d';
+    if (typeof window.copyTextToClipboard === 'function') {
+      await window.copyTextToClipboard(
+        dockerCmd,
+        null,
+        'Docker 업데이트 명령이 복사되었습니다. (시놀로지 Container Manager: 이미지 업데이트 또는 프로젝트 재빌드)'
+      );
+    } else {
+      showToast(`Docker 업데이트: ${dockerCmd}`, 'info');
+    }
+    return;
+  }
 
   const msg = isFrozen
     ? `Remote Downloader를 ${targetTag} 버전으로 업데이트하시겠습니까?
@@ -2831,6 +2861,14 @@ async function applyAppUpdate() {
 
       // 재시작 카운트다운 안내 모달 오버레이 노출
       showRestartOverlay(targetTag);
+    } else if (res.ok && data.status === 'info') {
+      showToast(data.message || 'Docker/NAS 환경에서는 docker compose pull && docker compose up -d로 업데이트해 주세요.', 'info');
+      [appUpdateBtn, modalApplyAppUpdateBtn].forEach((btn) => {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = data.mode === 'docker' ? '📋 업데이트 명령 복사' : '⚡ 지금 업데이트';
+        }
+      });
     } else {
       const errMsg = data.error || (res.status === 401 ? '로그인이 필요한 작업입니다.' : '업데이트 실패');
       showToast(`업데이트 실패: ${errMsg}`, 'error');

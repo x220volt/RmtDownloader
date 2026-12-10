@@ -5021,6 +5021,71 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
             finally:
                 dm.stop()
 
+    def test_check_app_update_reports_is_docker_flag(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        fake_release = {
+            "tag_name": "v9.9.9",
+            "body": "notes",
+            "html_url": "https://github.com/x220volt/RmtDownloader/releases/tag/v9.9.9",
+            "published_at": "2026-12-10T00:00:00Z",
+            "assets": [],
+        }
+        with (
+            patch.dict(app_module._app_release_cache, {"time": 9999999999.0, "data": fake_release}),
+            patch.object(app_module, "is_docker_env", return_value=True),
+        ):
+            resp = client.get("/api/app/update/check")
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.get_json() or {}
+        self.assertTrue(payload.get("is_docker"))
+        self.assertTrue(payload.get("has_update"))
+        self.assertIn("ghcr.io/", payload.get("docker_image", ""))
+
+    def test_proxy_fallback_covers_transfer_failures_and_blocks_policy_errors(self):
+        import requests as _req
+        from downloader.error_classifier import is_proxy_fallback_eligible_error
+
+        # 연결 장애 및 전송 중단/오리진 5xx 실패 -> 보조 프록시 재시도 허용
+        self.assertTrue(is_proxy_fallback_eligible_error(_req.exceptions.ChunkedEncodingError("chunk broken")))
+        self.assertTrue(is_proxy_fallback_eligible_error("Incomplete download: expected 100, received 40"))
+        self.assertTrue(is_proxy_fallback_eligible_error("500 Internal Server Error"))
+        self.assertTrue(is_proxy_fallback_eligible_error("522 Connection Timed Out"))
+        self.assertTrue(is_proxy_fallback_eligible_error("다운로드 실패: RemoteDisconnected"))
+        self.assertTrue(is_proxy_fallback_eligible_error("aria2c 프로세스가 오류 코드 1로 종료되었습니다."))
+
+        # 정책/할당량/권한/4xx/HTML/디스크 부족 -> 엄격히 차단 유지
+        self.assertFalse(is_proxy_fallback_eligible_error("429 Too Many Requests"))
+        self.assertFalse(is_proxy_fallback_eligible_error("403 Forbidden"))
+        self.assertFalse(is_proxy_fallback_eligible_error("401 Unauthorized"))
+        self.assertFalse(is_proxy_fallback_eligible_error("404 Not Found"))
+        self.assertFalse(is_proxy_fallback_eligible_error("No space left on device"))
+        self.assertFalse(is_proxy_fallback_eligible_error(PermissionError("GoFile 월간 무료 다운로드 한도 초과")))
+        resp_403 = MagicMock(status_code=403)
+        self.assertFalse(is_proxy_fallback_eligible_error(_req.exceptions.HTTPError("server error", response=resp_403)))
+
+    def test_retry_job_resets_fallback_proxy_tried_flag(self):
+        import tempfile
+        from downloader.manager import DownloadJob, DownloadManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            dm = DownloadManager(settings_getter=lambda: {"download_dir": tmp_dir})
+            try:
+                job = DownloadJob(
+                    "https://example.com/retry.zip",
+                    tmp_dir,
+                    options={"_fallback_proxy_tried": True, "_use_fallback_proxy": True},
+                )
+                job.status = "failed"
+                dm.jobs[job.id] = job
+                with patch.object(dm.queue, "put"):
+                    self.assertTrue(dm.retry_job(job.id))
+                self.assertNotIn("_fallback_proxy_tried", job.options)
+                self.assertNotIn("_use_fallback_proxy", job.options)
+            finally:
+                dm.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

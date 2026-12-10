@@ -1501,6 +1501,7 @@ def check_app_update():
     exe_asset = next((a for a in assets if a.get("name") == "RemoteDownloader.exe"), None)
 
     is_frozen = getattr(sys, "frozen", False)
+    docker_mode = is_docker_env()
     current_exe = str(Path(sys.executable).resolve())
 
     return jsonify(
@@ -1513,6 +1514,8 @@ def check_app_update():
             "release_url": rel_info.get("html_url", ""),
             "published_at": rel_info.get("published_at", ""),
             "is_frozen": is_frozen,
+            "is_docker": docker_mode,
+            "docker_image": f"ghcr.io/{GITHUB_REPO_OWNER.lower()}/{GITHUB_REPO_NAME.lower()}:latest",
             "executable_path": current_exe,
             "has_exe_asset": exe_asset is not None,
         }

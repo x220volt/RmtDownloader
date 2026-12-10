@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.2.2') }}">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.2.3') }}">
 </head>
 
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div>
           <h1 class="logo-title">Remote Downloader</h1>
-          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.2.2') }}</p>
+          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.2.3') }}</p>
         </div>
       </div>
 
@@ -469,7 +469,7 @@
               <div class="settings-update-row">
                 <div class="settings-update-vers">
                   <span style="color: var(--text-muted);">현재 버전: </span><strong style="color: #fff;"
-                    id="modalCurrentAppVer">{{ app_version | default('v0.2.2') }}</strong>
+                    id="modalCurrentAppVer">{{ app_version | default('v0.2.3') }}</strong>
                   <span style="margin: 0 8px; color: var(--border-color);">|</span>
                   <span style="color: var(--text-muted);">최신 버전: </span><strong style="color: #34d399;"
                     id="modalLatestAppVer">-</strong>
@@ -958,10 +958,10 @@
                   <label class="form-label" for="settingOutboundProxyMode">프록시 적용 모드</label>
                   <select id="settingOutboundProxyMode" class="form-input">
                     <option value="always">항상 프록시 경유 (모든 리졸버·다운로드 보안 적용)</option>
-                    <option value="on_failure">기본 직접 다운로드 · 연결 장애 시에만 프록시로 재시도</option>
+                    <option value="on_failure">기본 직접 다운로드 · 연결/전송 실패 시 프록시로 재시도</option>
                   </select>
                   <span class="form-help">
-                    <strong>연결 장애 시에만 재시도</strong> 모드는 평소에는 최고 속도의 직접 회선을 사용하고, 네트워크 타임아웃·연결 끊김·5xx 장애 시에만 보조 프록시로 자동 전환합니다.
+                    <strong>연결/전송 실패 시 재시도</strong> 모드는 평소에는 최고 속도의 직접 회선을 사용하고, 연결 끊김·타임아웃·스트림 중단(IncompleteRead)·5xx 서버 오류 등 전송 실패 시 보조 프록시로 이어받기 재시도합니다. <em>(할당량·429·권한·404·비밀번호·HTML 차단은 제외)</em>
                   </span>
                 </div>
                 <div class="form-group">
@@ -1346,7 +1346,7 @@
   <!-- 토스트 알림 컨테이너 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/js/app.js?v={{ app_version | default('v0.2.2') }}"></script>
+  <script src="/static/js/app.js?v={{ app_version | default('v0.2.3') }}"></script>
 </body>
 
 </html>
