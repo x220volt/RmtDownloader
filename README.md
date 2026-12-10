@@ -1,4 +1,4 @@
-# 🚀 원격 다운로더 (Remote Downloader) `v0.2.0`
+# 🚀 원격 다운로더 (Remote Downloader) `v0.2.1`
 
 스마트폰(iPhone / Android)이나 외부 PC의 웹 브라우저에서 링크·마그넷·Base64 코드를 전송하면, 서버 PC에서 해당 파일을 자동으로 해석하고 고속 다운로드해 주는 파이썬 기반 원격 다운로드 센터입니다.
 
@@ -145,12 +145,20 @@ services:
         max-file: "3"
 ```
 
-#### 3) 실행 및 원클릭 업데이트
+#### 3) 실행 및 설정 보존 무손실 업데이트
+`.env.example`을 `.env`로 복사해 NAS 경로(`CONFIG_PATH`, `DOWNLOAD_PATH`)와 `PUID`/`PGID`를 한 번만 설정해 두면, 이후 업데이트 시 기존 `/config/settings.json`·작업 목록·히스토리가 100% 보존됩니다.
+
 ```bash
-# 최초 실행
+# 최초 실행 (기본)
+cp .env.example .env   # NAS 경로 및 PUID/PGID 편집
 docker compose up -d
 
-# 최신 버전 업데이트
+# 최초 실행 (NAS + Cloudflare WARP 로컬 프록시 함께 구동)
+docker compose --profile warp up -d
+# 또는 시놀로지 Container Manager GUI용 일체형 파일 사용:
+docker compose -f docker-compose.warp.yml up -d
+
+# 최신 버전 무손실 업데이트 (기존 settings.json · jobs.json · WARP 등록 정보 유지)
 docker compose pull && docker compose up -d
 ```
 
@@ -159,11 +167,16 @@ docker compose pull && docker compose up -d
   - 소스: `HTTPS` / 호스트 이름 `dl.mynas.synology.me` / 포트 `443`
   - 대상: `HTTP` / 호스트 이름 `localhost` / 포트 `7971`
   - **[사용자 지정 헤더]** 탭 ➔ `생성` ➔ `WebSocket` 추가(실시간 진행률 SSE 스트림 끊김 방지).
-  - `docker-compose.yml`에 `PUBLIC_URL=https://dl.mynas.synology.me`와 `TRUST_PROXY_COUNT=1`을 설정하면 스마트폰 가이드 주소와 클라이언트 IP가 정확히 반영됩니다.
+  - `.env` 또는 `docker-compose.yml`에 `PUBLIC_URL=https://dl.mynas.synology.me`와 `TRUST_PROXY_COUNT=1`을 설정하면 스마트폰 가이드 주소와 클라이언트 IP가 정확히 반영됩니다.
 - **Tailscale 외부 접속**:
   - NAS와 스마트폰에 Tailscale을 연결한 뒤 `PUBLIC_URL=http://<NAS_Tailscale_IP>:7971`로 설정하면 포트포워딩 없이 안전하게 원격 다운로드를 사용할 수 있습니다.
 - **최초 관리자 계정 사전 지정 (선택)**:
   - `settings.json`이 생성되기 전 첫 실행 시 `AUTH_USERNAME`, `AUTH_PASSWORD` 환경변수를 지정하면 초기 비밀번호가 해시 저장되어 바로 보호됩니다.
+- **아웃바운드 다운로드 트래픽 보안 (Windows / NAS 공통 프록시 & VPN)**:
+  - **Windows + Cloudflare WARP**: WARP 로컬 프록시(`socks5h://127.0.0.1:40000`) 실행 후 웹 대시보드 **⚙️ 설정 ➔ 보안**에서 `🪟 Windows WARP` 프리셋 클릭 ➔ 출구 IP 확인 후 저장.
+  - **NAS + Cloudflare WARP**: [docker-compose.warp.yml](file:///c:/_coding/remote_downloader/docker-compose.warp.yml)(또는 `docker compose --profile warp up -d`) 실행 후 웹 대시보드 **⚙️ 설정 ➔ 보안**에서 `🐳 NAS Docker WARP`(`socks5h://warp:1080`) 선택.
+  - **동작 모드 선택**: **항상 프록시 경유(`always`)** 또는 **기본 직접 다운로드 · 연결 장애 시에만 프록시 재시도(`on_failure`)** 중 선택할 수 있으며, ON/OFF 스위치로 저장된 주소를 유지한 채 언제든 켜고 끌 수 있습니다.
+  - **NAS 전체 격리 VPN (Kill Switch + DoT)**: 본인의 WireGuard/OpenVPN 계정으로 모든 트래픽을 완전 격리하려면 [docker-compose.vpn.yml](file:///c:/_coding/remote_downloader/docker-compose.vpn.yml)을 사용하세요.
 
 ---
 

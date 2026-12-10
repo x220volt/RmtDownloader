@@ -4423,6 +4423,473 @@ class GigaFileBundleResolverTests(unittest.TestCase):
         self.assertIn("ghcr.io/x220volt/rmtdownloader:latest", compose_text)
         self.assertIn("max-size", compose_text)
 
+    def test_gofile_policy_compliant_rate_limit_backoff_and_single_proxy(self):
+        """GoFile 429 Retry-After 백오프, 단일 연결 정책, 사용자 지정 단일 프록시 전 구간 연동 검증."""
+        import time
+        from email.utils import formatdate
+
+        import requests
+
+        import app as app_module
+        from downloader.engine import DownloadTask, parse_retry_after_seconds
+        from downloader.manager import DownloadJob, DownloadManager
+        from downloader.resolvers.gofile import GofileResolver
+        from downloader.transfer_policy import HttpTransferPolicy
+
+        # 1. Retry-After 파싱 (초 단위 / HTTP-date / 상한 클램프)
+        self.assertEqual(parse_retry_after_seconds({"Retry-After": "15"}), 15.0)
+        self.assertEqual(
+            parse_retry_after_seconds({"retry-after": "999"}, max_seconds=300.0), 300.0
+        )
+        future_date = formatdate(time.time() + 25, usegmt=True)
+        parsed_date = parse_retry_after_seconds({"Retry-After": future_date})
+        self.assertIsNotNone(parsed_date)
+        assert parsed_date is not None
+        self.assertGreaterEqual(parsed_date, 15.0)
+        self.assertLessEqual(parsed_date, 30.0)
+
+        # 2. DownloadTask: HTTP 429 시 Retry-After 존중 및 사용자 프록시 세션 일관 적용
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            resp_429 = MagicMock()
+            resp_429.status_code = 429
+            resp_429.headers = {"Retry-After": "0.1"}
+            err_429 = requests.HTTPError("429 Too Many Requests", response=resp_429)
+            resp_429.raise_for_status.side_effect = err_429
+
+            resp_ok = MagicMock()
+            resp_ok.status_code = 200
+            resp_ok.url = "https://file-ap-tyo-1.gofile.io/download/web/abc/test.zip"
+            resp_ok.headers = {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": "4",
+            }
+            resp_ok.raise_for_status = Mock()
+            resp_ok.iter_content = lambda chunk_size=1024: iter([b"DATA"])
+
+            seen_proxies = []
+            status_msgs = []
+            call_idx = {"n": 0}
+
+            def _fake_get(self_sess, *args, **kwargs):
+                seen_proxies.append(dict(self_sess.proxies))
+                call_idx["n"] += 1
+                return resp_429 if call_idx["n"] == 1 else resp_ok
+
+            task = DownloadTask(
+                url="https://file-ap-tyo-1.gofile.io/download/web/abc/test.zip",
+                dest_dir=tmp_dir,
+                filename="test.zip",
+                retry_delay_base=0.0,
+                proxy="http://127.0.0.1:8080",
+                status_callback=status_msgs.append,
+            )
+            with patch("downloader.engine.requests.Session.get", new=_fake_get):
+                res = task.run()
+
+            self.assertTrue(res["success"])
+            self.assertEqual(len(seen_proxies), 2)
+            self.assertEqual(
+                seen_proxies[0],
+                {"http": "http://127.0.0.1:8080", "https": "http://127.0.0.1:8080"},
+            )
+            self.assertEqual(
+                seen_proxies[1],
+                {"http": "http://127.0.0.1:8080", "https": "http://127.0.0.1:8080"},
+            )
+            self.assertTrue(any("429" in m for m in status_msgs))
+
+            # 3. GofileResolver: allow_parallel=False, max_connections=1, proxy 전달 검증
+            fake_session = MagicMock()
+            fake_session.__enter__.return_value = fake_session
+            api_resp = MagicMock()
+            api_resp.status_code = 200
+            api_resp.json.return_value = {
+                "status": "ok",
+                "data": {
+                    "type": "file",
+                    "name": "sample.zip",
+                    "size": 100,
+                    "link": "https://store1.gofile.io/download/web/id1/sample.zip",
+                },
+            }
+            fake_session.get.return_value = api_resp
+
+            with (
+                patch("downloader.resolvers.gofile.requests.Session", return_value=fake_session),
+                patch("downloader.resolvers.gofile.get_guest_token", return_value="tok"),
+                patch("downloader.resolvers.gofile.get_gofile_secret", return_value="sec"),
+            ):
+                resolved = GofileResolver().resolve(
+                    "https://gofile.io/d/POLICY1",
+                    options={"gofile_proxy": "http://127.0.0.1:8080"},
+                )
+
+            self.assertFalse(resolved["allow_parallel"])
+            self.assertEqual(resolved["max_connections"], 1)
+            self.assertEqual(resolved["proxy"], "http://127.0.0.1:8080")
+
+            # 4. HttpTransferPolicy: GoFile 단일 연결(use_aria2=False) 및 프록시 전달 검증
+            job = DownloadJob(url="https://gofile.io/d/POLICY1", download_dir=tmp_dir)
+            job.service_name = "GoFile"
+            job.resolved_url = resolved["url"]
+            job.filename = resolved["filename"]
+            policy = HttpTransferPolicy.from_job(
+                job,
+                resolved,
+                {"aria2_http_enabled": True, "gofile_proxy": "http://127.0.0.1:8080"},
+            )
+            self.assertFalse(policy.use_aria2)
+            self.assertEqual(policy.split, 1)
+            self.assertEqual(policy.request_kwargs.get("proxy"), "http://127.0.0.1:8080")
+
+            # 5. DownloadManager: 429 재시도 가능 인식 및 30초 이상 백오프 검증
+            self.assertTrue(DownloadManager._is_retryable_error("429 Client Error: Too Many Requests"))
+            self.assertTrue(DownloadManager._is_gofile_job(job, resolved))
+            with patch.object(DownloadManager, "_start_workers"):
+                dm = DownloadManager(settings_getter=lambda: {"download_dir": tmp_dir})
+            dm.jobs[job.id] = job
+            with patch("downloader.manager.threading.Timer") as mock_timer:
+                dm._schedule_job_retry(job, "429 Client Error: Too Many Requests")
+                mock_timer.assert_called_once()
+                scheduled_delay = mock_timer.call_args[0][0]
+                self.assertGreaterEqual(scheduled_delay, 30.0)
+                self.assertIn("429", job.error_message)
+
+            # 6. Flask /api/settings gofile_proxy 스킴 검증
+            client = app_module.app.test_client()
+            with patch.object(
+                app_module, "load_settings", return_value={"auth_enabled": False}
+            ):
+                bad_resp = client.post(
+                    "/api/settings", json={"gofile_proxy": "ftp://invalid:21"}
+                )
+                self.assertEqual(bad_resp.status_code, 400)
+
+            # 7. GoFile 429 월간 무료 한도 초과 본문 감지 시 불필요한 재시도 없이 사용량 포함 즉시 실패 검증
+            quota_resp = MagicMock()
+            quota_resp.status_code = 429
+            quota_resp.url = "https://file-ap-tyo-3.gofile.io/download/web/abc/twcup98.zip"
+            quota_resp.raw.read.return_value = (
+                b"Monthly download limit exceeded (1009.96GB/1000GB per 30 days). "
+                b"Please upgrade to premium for higher download limits."
+            )
+            quota_calls = {"n": 0}
+
+            def _fake_quota_get(self_sess, *args, **kwargs):
+                quota_calls["n"] += 1
+                return quota_resp
+
+            qtask = DownloadTask(
+                url="https://file-ap-tyo-3.gofile.io/download/web/abc/twcup98.zip",
+                dest_dir=tmp_dir,
+                filename="twcup98.zip",
+                max_retries=5,
+            )
+            with patch("downloader.engine.requests.Session.get", new=_fake_quota_get):
+                qres = qtask.run()
+
+            self.assertFalse(qres["success"])
+            self.assertEqual(quota_calls["n"], 1)  # 재시도 없이 1회 만에 즉시 종료
+            self.assertIn("1009.96GB/1000GB per 30 days", qres["error"])
+            self.assertIn("월간 무료 다운로드 한도 초과", qres["error"])
+            self.assertFalse(DownloadManager._is_retryable_error(qres["error"]))
+
+    def test_outbound_security_proxy_egress_endpoint_and_vpn_compose(self):
+        """전역 아웃바운드 보안 프록시, 자격증명 마스킹, /api/network/egress-test 및 gluetun VPN 템플릿 검증."""
+        import os
+
+        import app as app_module
+        import config as config_module
+        from downloader.manager import DownloadJob
+        from downloader.transfer_policy import HttpTransferPolicy
+
+        # 1. 자격증명 마스킹 검증
+        self.assertEqual(
+            config_module.mask_proxy_url("socks5h://myuser:s3cr3t@127.0.0.1:1080"),
+            "socks5h://***@127.0.0.1:1080",
+        )
+        self.assertEqual(
+            config_module.mask_proxy_url("http://gluetun:8888"),
+            "http://gluetun:8888",
+        )
+
+        # 2. HttpTransferPolicy 전역 outbound_proxy 전달 + SOCKS 시 aria2 비활성화 검증
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            job = DownloadJob(url="https://example.com/archive.zip", download_dir=tmp_dir)
+            job.resolved_url = "https://example.com/archive.zip"
+            job.filename = "archive.zip"
+
+            policy_http = HttpTransferPolicy.from_job(
+                job,
+                {"url": job.resolved_url, "filename": job.filename},
+                {"aria2_http_enabled": True, "outbound_proxy": "http://gluetun:8888"},
+            )
+            self.assertEqual(policy_http.request_kwargs.get("proxy"), "http://gluetun:8888")
+            self.assertTrue(policy_http.use_aria2)
+
+            policy_socks = HttpTransferPolicy.from_job(
+                job,
+                {"url": job.resolved_url, "filename": job.filename},
+                {"aria2_http_enabled": True, "outbound_proxy": "socks5h://127.0.0.1:1080"},
+            )
+            self.assertEqual(
+                policy_socks.request_kwargs.get("proxy"), "socks5h://127.0.0.1:1080"
+            )
+            self.assertFalse(policy_socks.use_aria2)
+
+        # 3. /api/network/egress-test 엔드포인트 스킴 검증 및 마스킹된 성공 응답 검증
+        client = app_module.app.test_client()
+        mock_ip_resp = MagicMock()
+        mock_ip_resp.status_code = 200
+        mock_ip_resp.raise_for_status = Mock()
+        mock_ip_resp.json.return_value = {"ip": "203.0.113.42"}
+
+        with patch.object(
+            app_module, "load_settings", return_value={"auth_enabled": False}
+        ):
+            bad_scheme = client.post(
+                "/api/network/egress-test", json={"proxy": "ftp://bad:21"}
+            )
+            self.assertEqual(bad_scheme.status_code, 400)
+
+            with patch("requests.get", return_value=mock_ip_resp) as mock_get:
+                ok_resp = client.post(
+                    "/api/network/egress-test",
+                    json={"proxy": "http://user:pw@gluetun:8888"},
+                )
+                self.assertEqual(ok_resp.status_code, 200)
+                body = ok_resp.get_json()
+                self.assertTrue(body["success"])
+                self.assertEqual(body["egress_ip"], "203.0.113.42")
+                self.assertTrue(body["via_proxy"])
+                self.assertEqual(body["proxy_display"], "http://***@gluetun:8888")
+                self.assertNotIn("pw", body["proxy_display"])
+                self.assertEqual(
+                    mock_get.call_args.kwargs.get("proxies"),
+                    {
+                        "http": "http://user:pw@gluetun:8888",
+                        "https": "http://user:pw@gluetun:8888",
+                    },
+                )
+
+        # 4. docker-compose.vpn.yml 필수 보안 설정 검증
+        root_dir = Path(__file__).resolve().parent.parent
+        vpn_compose = (root_dir / "docker-compose.vpn.yml").read_text(encoding="utf-8")
+        self.assertIn("qmcgaw/gluetun", vpn_compose)
+        self.assertIn('network_mode: "service:gluetun"', vpn_compose)
+        self.assertIn("FIREWALL=on", vpn_compose)
+        self.assertIn("DOT=on", vpn_compose)
+        self.assertIn("FIREWALL_OUTBOUND_SUBNETS", vpn_compose)
+        with patch.dict(os.environ, {"OUTBOUND_PROXY": "http://127.0.0.1:8888"}, clear=False):
+            self.assertEqual(config_module.get_outbound_proxy({}), "http://127.0.0.1:8888")
+
+        # 5. outbound_proxy_enabled ON/OFF 토글 스위치 동작 검증 (주소 유지한 채 끄기/켜기)
+        self.assertEqual(
+            config_module.get_outbound_proxy(
+                {"outbound_proxy_enabled": False, "outbound_proxy": "socks5h://127.0.0.1:40000"}
+            ),
+            "",
+        )
+        self.assertEqual(
+            config_module.get_outbound_proxy(
+                {"outbound_proxy_enabled": True, "outbound_proxy": "socks5h://127.0.0.1:40000"}
+            ),
+            "socks5h://127.0.0.1:40000",
+        )
+        with patch.object(
+            app_module, "load_settings", return_value={"auth_enabled": False}
+        ):
+            with patch("requests.get", return_value=mock_ip_resp) as mock_get_off:
+                off_resp = client.post(
+                    "/api/network/egress-test",
+                    json={"enabled": False, "proxy": "socks5h://127.0.0.1:40000"},
+                )
+                self.assertEqual(off_resp.status_code, 200)
+                self.assertFalse(off_resp.get_json()["via_proxy"])
+                self.assertEqual(mock_get_off.call_args.kwargs.get("proxies"), {})
+
+        # 6. config.configure_outbound_proxy 전역 requests.Session 훅(리졸버 전체 적용 + 로컬/LAN 자동 제외) 검증
+        import requests as _req
+
+        try:
+            config_module.configure_outbound_proxy("socks5h://127.0.0.1:40000")
+            s = _req.Session()
+            ext_merged = s.merge_environment_settings(
+                "https://example.com/file.zip", None, None, None, None
+            )
+            self.assertEqual(
+                ext_merged["proxies"].get("https"), "socks5h://127.0.0.1:40000"
+            )
+            # 로컬/사설 LAN 주소(예: FlareSolverr, 로컬 Flask)는 프록시 자동 제외
+            local_merged = s.merge_environment_settings(
+                "http://127.0.0.1:8191/v1", None, None, None, None
+            )
+            self.assertNotIn("http", local_merged["proxies"])
+            lan_merged = s.merge_environment_settings(
+                "http://192.168.10.26:7971/api/health", None, None, None, None
+            )
+            self.assertNotIn("http", lan_merged["proxies"])
+            # 호출자가 proxies={} 명시 시 전역 프록시 미적용
+            explicit_direct = s.merge_environment_settings(
+                "https://api.ipify.org?format=json", {}, None, None, None
+            )
+            self.assertEqual(explicit_direct["proxies"], {})
+        finally:
+            config_module.configure_outbound_proxy("")
+
+    def test_proxy_on_failure_mode_settings_preservation_and_nas_warp_compose(self):
+        """'on_failure' 보조 프록시 모드, 기존 settings.json 무손실 보존, NAS WARP Compose 구성 검증."""
+        import json as _json
+        import os
+
+        import requests as _req
+
+        import config as config_module
+        from downloader.manager import DownloadJob, DownloadManager
+        from downloader.transfer_policy import HttpTransferPolicy
+
+        # 1. always vs on_failure 분기 및 HttpTransferPolicy 동작
+        s_always = {
+            "outbound_proxy_enabled": True,
+            "outbound_proxy_mode": "always",
+            "outbound_proxy": "socks5h://127.0.0.1:40000",
+        }
+        s_fallback = {
+            "outbound_proxy_enabled": True,
+            "outbound_proxy_mode": "on_failure",
+            "outbound_proxy": "socks5h://warp:1080",
+        }
+        self.assertEqual(
+            config_module.get_active_always_proxy(s_always), "socks5h://127.0.0.1:40000"
+        )
+        self.assertEqual(config_module.get_fallback_proxy(s_always), "")
+        self.assertEqual(config_module.get_active_always_proxy(s_fallback), "")
+        self.assertEqual(
+            config_module.get_fallback_proxy(s_fallback), "socks5h://warp:1080"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            job = DownloadJob(url="https://example.com/a.zip", download_dir=tmp_dir)
+            job.resolved_url = "https://example.com/a.zip"
+            job.filename = "a.zip"
+
+            # on_failure 초기 시도는 직접 연결(proxy=None)
+            p_initial = HttpTransferPolicy.from_job(
+                job, {"url": job.resolved_url, "filename": job.filename}, s_fallback
+            )
+            self.assertIsNone(p_initial.request_kwargs.get("proxy"))
+
+            # 장애 재시도 플래그(_use_fallback_proxy=True) 시 보조 프록시 적용
+            job.options["_use_fallback_proxy"] = True
+            p_retry = HttpTransferPolicy.from_job(
+                job, {"url": job.resolved_url, "filename": job.filename}, s_fallback
+            )
+            self.assertEqual(p_retry.request_kwargs.get("proxy"), "socks5h://warp:1080")
+
+            # 2. temporary_outbound_proxy 스레드 로컬 컨텍스트 검증
+            try:
+                config_module.configure_outbound_proxy("")
+                sess = _req.Session()
+                before = sess.merge_environment_settings(
+                    "https://example.com/x", None, None, None, None
+                )
+                self.assertNotIn("https", before["proxies"])
+                with config_module.temporary_outbound_proxy("socks5h://warp:1080"):
+                    inside = sess.merge_environment_settings(
+                        "https://example.com/x", None, None, None, None
+                    )
+                    self.assertEqual(
+                        inside["proxies"].get("https"), "socks5h://warp:1080"
+                    )
+                after = sess.merge_environment_settings(
+                    "https://example.com/x", None, None, None, None
+                )
+                self.assertNotIn("https", after["proxies"])
+            finally:
+                config_module.configure_outbound_proxy("")
+
+            # 3. _is_proxy_fallback_eligible_error 판별 (네트워크 장애만 허용, 한도/권한/404/429 차단)
+            self.assertTrue(
+                DownloadManager._is_proxy_fallback_eligible_error(
+                    _req.exceptions.ConnectTimeout("timed out")
+                )
+            )
+            self.assertTrue(
+                DownloadManager._is_proxy_fallback_eligible_error(
+                    "503 Service Unavailable"
+                )
+            )
+            self.assertFalse(
+                DownloadManager._is_proxy_fallback_eligible_error(
+                    PermissionError("GoFile 월간 무료 다운로드 한도 초과 (1009.96GB/1000GB)")
+                )
+            )
+            self.assertFalse(
+                DownloadManager._is_proxy_fallback_eligible_error(
+                    "429 Client Error: Too Many Requests"
+                )
+            )
+            self.assertFalse(
+                DownloadManager._is_proxy_fallback_eligible_error("404 Not Found")
+            )
+            self.assertFalse(
+                DownloadManager._is_proxy_fallback_eligible_error(
+                    "다운로드 링크가 아닌 웹페이지(HTML)가 수신되었습니다."
+                )
+            )
+
+            # 4. Docker 업데이트 시 기존 settings.json 무손실 보존 + 최초 실행 시 env 자동 시드 검증
+            fake_cfg = Path(tmp_dir) / "settings.json"
+            with (
+                patch.object(config_module, "CONFIG_FILE", fake_cfg),
+                patch.dict(
+                    os.environ,
+                    {
+                        "OUTBOUND_PROXY": "socks5h://warp:1080",
+                        "OUTBOUND_PROXY_MODE": "on_failure",
+                    },
+                    clear=False,
+                ),
+            ):
+                # 최초 부팅(settings.json 미존재): 환경변수로 초기 시드
+                seeded = config_module.load_settings()
+                self.assertTrue(seeded["outbound_proxy_enabled"])
+                self.assertEqual(seeded["outbound_proxy"], "socks5h://warp:1080")
+                self.assertEqual(seeded["outbound_proxy_mode"], "on_failure")
+
+                # 기존 settings.json이 존재하는 상태(업데이트 시나리오): 사용자의 OFF 설정 보존
+                fake_cfg.write_text(
+                    _json.dumps(
+                        {
+                            "outbound_proxy_enabled": False,
+                            "outbound_proxy": "socks5h://127.0.0.1:40000",
+                            "outbound_proxy_mode": "always",
+                            "auth_username": "my_nas_admin",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                preserved = config_module.load_settings()
+                self.assertFalse(preserved["outbound_proxy_enabled"])
+                self.assertEqual(preserved["outbound_proxy"], "socks5h://127.0.0.1:40000")
+                self.assertEqual(preserved["auth_username"], "my_nas_admin")
+                self.assertEqual(config_module.get_outbound_proxy(preserved), "")
+
+        # 5. Docker Compose(.env 보존) 및 NAS Cloudflare WARP 파일 검증
+        root_dir = Path(__file__).resolve().parent.parent
+        compose_main = (root_dir / "docker-compose.yml").read_text(encoding="utf-8")
+        compose_warp = (root_dir / "docker-compose.warp.yml").read_text(encoding="utf-8")
+        env_example = (root_dir / ".env.example").read_text(encoding="utf-8")
+
+        self.assertIn("${CONFIG_PATH:-./config}:/config", compose_main)
+        self.assertIn("caomingjun/warp:latest", compose_main)
+        self.assertIn("caomingjun/warp:latest", compose_warp)
+        self.assertIn("socks5h://warp:1080", compose_warp)
+        self.assertIn("/var/lib/cloudflare-warp", compose_warp)
+        self.assertNotIn('"1080:1080"', compose_warp)  # 외부 포트 미노출 보안
+        self.assertIn("CONFIG_PATH=", env_example)
+        self.assertIn("OUTBOUND_PROXY_MODE=", env_example)
+
 
 if __name__ == "__main__":
     unittest.main()

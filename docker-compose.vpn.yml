@@ -1,0 +1,98 @@
+# 시놀로지 NAS / Docker 보안 운용용 VPN 사이드카 구성 (gluetun + WireGuard/OpenVPN)
+#
+# [특징]
+# - Kill Switch(FIREWALL=on): VPN 터널이 끊기면 remote-downloader의 외부 통신을 자동 차단해 실제 NAS 공인 IP 유출 방지
+# - DNS-over-TLS(DOT=on): DNS 질의 암호화로 DNS 유출 차단
+# - LAN / Tailscale 접속 유지: FIREWALL_OUTBOUND_SUBNETS 설정으로 내부망 및 Tailscale에서 웹 대시보드 정상 접속
+#
+# [실행 예시]
+#   1. 아래 gluetun 환경변수에 본인이 보유한 WireGuard 또는 OpenVPN 계정 정보를 입력합니다.
+#   2. 실행: docker compose -f docker-compose.vpn.yml up -d
+#   3. 출구 IP 검증:
+#        docker exec remote-downloader curl -s https://api.ipify.org
+#      또는 웹 대시보드 [⚙️ 설정 -> 보안 -> 출구 IP 연결 확인] 버튼 클릭
+
+services:
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    container_name: remote-downloader-vpn
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      # remote-downloader가 network_mode: service:gluetun을 사용하므로 포트는 gluetun에 노출합니다.
+      - "${PORT:-7971}:${PORT:-7971}"
+      # [선택] gluetun 내장 HTTP 프록시를 다른 앱에서도 활용하려면 아래 주석 해제
+      # - "127.0.0.1:8888:8888"
+    environment:
+      - TZ=Asia/Seoul
+      # ------------------------------------------------------------------
+      # [필수] 본인 정식 VPN 서비스 설정 (기본 예시: custom WireGuard)
+      # 지원 공급자 목록: https://github.com/qdm12/gluetun-wiki
+      # ------------------------------------------------------------------
+      - VPN_SERVICE_PROVIDER=custom
+      - VPN_TYPE=wireguard
+      # WireGuard 설정 파일(/gluetun/wireguard/wg0.conf)을 마운트해 사용하는 방식 권장:
+      # 아래 volumes의 ./gluetun/wg0.conf 경로에 본인의 wg0.conf 파일을 넣어두면 됩니다.
+      # (또는 WIREGUARD_PRIVATE_KEY, WIREGUARD_ADDRESSES 등 환경변수로 직접 지정 가능)
+
+      # DNS 암호화(DoT) 및 방화벽(Kill Switch) 활성화
+      - DOT=on
+      - FIREWALL=on
+      # 시놀로지 내부 LAN(192.168.x.x / 10.x.x.x) 및 Tailscale(100.64.0.0/10) 웹 UI 접속 허용
+      - FIREWALL_OUTBOUND_SUBNETS=192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,100.64.0.0/10
+      - FIREWALL_VPN_INPUT_PORTS=
+
+      # [선택] 내장 HTTP 프록시 (선택적 프록시 모드로만 쓰고 싶을 때 on)
+      - HTTPPROXY=off
+    volumes:
+      - "${GLUETUN_DATA_PATH:-./gluetun}:/gluetun"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  remote-downloader:
+    container_name: remote-downloader
+    image: ghcr.io/x220volt/rmtdownloader:latest
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    # 모든 아웃바운드 다운로드 트래픽을 gluetun VPN 터널 + Kill Switch로 강제 격리
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      - PUID=${PUID:-1026}
+      - PGID=${PGID:-100}
+      - TZ=${TZ:-Asia/Seoul}
+      - UMASK=${UMASK:-022}
+      - CONFIG_DIR=/config
+      - DOWNLOAD_DIR=/downloads
+      - PORT=${PORT:-7971}
+      - PUBLIC_URL=${PUBLIC_URL:-}
+      - TRUST_PROXY_COUNT=${TRUST_PROXY_COUNT:-1}
+      - STORAGE_SCAN_TTL_SEC=${STORAGE_SCAN_TTL_SEC:-120}
+      - SKIP_FOLDER_SCAN=${SKIP_FOLDER_SCAN:-0}
+      - MAX_FILENAME_BYTES=${MAX_FILENAME_BYTES:-200}
+      - WSGI_SERVER=waitress
+      - WEB_THREADS=${WEB_THREADS:-16}
+    volumes:
+      - "${CONFIG_PATH:-./config}:/config"
+      - "${DOWNLOAD_PATH:-./downloads}:/downloads"
+    shm_size: "512mb"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${PORT:-7971}/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s

@@ -1,6 +1,5 @@
 """GoFile (gofile.io) 링크 리졸버."""
 
-import concurrent.futures
 import hashlib
 import json
 import logging
@@ -34,7 +33,6 @@ WT_FETCH_TIMEOUT = 5
 WT_PROBE_TOKEN = "RemoteDownloaderProbeToken"
 DEFAULT_WT_SECRET = "12af056dacea0b"
 GUEST_TOKEN_LIFETIME = 24 * 3600  # 24시간 토큰 보존
-AUTO_PROXY_CACHE_SECONDS = 3600  # 1시간 프록시 캐시
 
 _cached_secret = None
 _cached_at = 0.0
@@ -42,86 +40,6 @@ _cache_lock = threading.Lock()
 _guest_token_cache = None
 _guest_lock = threading.Lock()
 _qcore_app = None
-_auto_proxy_cache: str | None = None
-_auto_proxy_at: float = 0.0
-_auto_proxy_lock = threading.Lock()
-
-
-def get_auto_fallback_proxy(force_refresh: bool = False) -> str | None:
-    """GoFile API 접속 차단 또는 Rate Limit 발생 시 자동으로 사용 가능한 무료 우회 프록시를 탐색합니다."""
-    global _auto_proxy_cache, _auto_proxy_at
-    now = time.time()
-    with _auto_proxy_lock:
-        if (
-            not force_refresh
-            and _auto_proxy_cache
-            and (now - _auto_proxy_at < AUTO_PROXY_CACHE_SECONDS)
-        ):
-            return _auto_proxy_cache
-
-        logger.info("GoFile 자동 우회용 프록시 목록 탐색 중...")
-        proxy_sources = [
-            "https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=3000&country=all&ssl=yes&anonymity=elite",
-            "https://raw.githubusercontent.com/TheSpeedX/SOCKS-List/master/http.txt",
-        ]
-        candidates = []
-        for src in proxy_sources:
-            try:
-                resp = requests.get(src, timeout=4)
-                if resp.status_code == 200 and resp.text:
-                    lines = [
-                        line.strip()
-                        for line in resp.text.splitlines()
-                        if line.strip() and ":" in line and not line.startswith("#")
-                    ]
-                    candidates.extend(lines)
-                    if len(candidates) >= 30:
-                        break
-            except Exception:
-                continue
-
-        if not candidates:
-            logger.warning("GoFile 자동 우회 프록시 소스에서 목록을 가져오지 못했습니다.")
-            return None
-
-        def _test_proxy(addr: str) -> str | None:
-            px_dict = {"http": f"http://{addr}", "https": f"http://{addr}"}
-            try:
-                test_resp = requests.get(
-                    f"{GOFILE_API_ROOT}/accounts",
-                    proxies=px_dict,
-                    timeout=3.0,
-                )
-                if test_resp.status_code in (200, 400, 404):
-                    return addr
-            except Exception:
-                return None
-            return None
-
-        tested_pool = candidates[:25]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-            futures = [executor.submit(_test_proxy, p) for p in tested_pool]
-            for f in concurrent.futures.as_completed(futures):
-                try:
-                    res = f.result()
-                    if res:
-                        selected = f"http://{res}"
-                        _auto_proxy_cache = selected
-                        _auto_proxy_at = time.time()
-                        logger.info(f"GoFile 자동 우회 프록시 선택 완료: {selected}")
-                        return selected
-                except Exception:
-                    pass
-
-        logger.warning("유효한 GoFile 우회 프록시를 찾지 못했습니다.")
-        return None
-
-
-def clear_auto_fallback_proxy() -> None:
-    global _auto_proxy_cache, _auto_proxy_at
-    with _auto_proxy_lock:
-        _auto_proxy_cache = None
-        _auto_proxy_at = 0.0
 
 
 def _get_token_file_path() -> Path:
@@ -544,14 +462,28 @@ class GofileResolver(BaseResolver):
 
         options = options or {}
         configured_token = options.get("gofile_token", "").strip()
-        configured_proxy = options.get("gofile_proxy", "").strip()
+        opt_mode = str(options.get("outbound_proxy_mode") or "always").strip().lower()
+        opt_outbound = (
+            str(options.get("outbound_proxy") or "").strip()
+            if (
+                options.get("outbound_proxy_enabled", True)
+                and (opt_mode == "always" or options.get("_use_fallback_proxy"))
+            )
+            else ""
+        )
+        configured_proxy = (
+            str(options.get("gofile_proxy") or "").strip()
+            or opt_outbound
+        )
         if not configured_proxy:
             try:
-                from config import load_settings
+                from config import get_active_always_proxy, load_settings
 
+                loaded = load_settings()
                 configured_proxy = (
-                    load_settings().get("gofile_proxy") or ""
-                ).strip()
+                    str(loaded.get("gofile_proxy") or "").strip()
+                    or get_active_always_proxy(loaded)
+                )
             except Exception:
                 pass
 
@@ -888,19 +820,29 @@ class GofileResolver(BaseResolver):
                     "cookies": cookie_val,
                     "referer": referer_url,
                     "source_service": "GoFile",
+                    # GoFile CDN은 동시 다중 커넥션 분할 요청 시 429 제한을 걸므로 단일 커넥션 정책 적용
+                    "allow_parallel": False,
+                    "max_connections": 1,
                 }
+                if active_proxy:
+                    result["proxy"] = active_proxy
 
                 if len(collected_files) > 1:
                     formatted_files = []
                     for f in collected_files:
-                        formatted_files.append({
+                        item_entry = {
                             "url": f["url"],
                             "name": f["filename"],
                             "size": f.get("size"),
                             "headers": dict(headers),
                             "cookies": cookie_val,
                             "referer": referer_url,
-                        })
+                            "allow_parallel": False,
+                            "max_connections": 1,
+                        }
+                        if active_proxy:
+                            item_entry["proxy"] = active_proxy
+                        formatted_files.append(item_entry)
                     result["files"] = formatted_files
                     if clean_subfolder:
                         result["subfolder"] = clean_subfolder
@@ -911,37 +853,4 @@ class GofileResolver(BaseResolver):
 
                 return result
 
-        initial_proxy = configured_proxy or _auto_proxy_cache or ""
-        try:
-            return _execute_resolve(initial_proxy)
-        except Exception as first_err:
-            err_str = str(first_err).lower()
-            is_blocked = (
-                isinstance(first_err, (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError))
-                or "시간 초과" in str(first_err)
-                or "차단" in str(first_err)
-                or "rate limit" in err_str
-                or "429" in err_str
-                or "timed out" in err_str
-                or "timeout" in err_str
-                or "connection refused" in err_str
-            )
-            if not configured_proxy and is_blocked:
-                logger.info("GoFile 직접 연결 실패(IP 차단 또는 Rate Limit). 자동 우회 프록시를 탐색합니다...")
-                clear_auto_fallback_proxy()
-                auto_px = get_auto_fallback_proxy(force_refresh=True)
-                if auto_px:
-                    logger.info(f"GoFile 자동 우회 프록시 적용 중: {auto_px}")
-                    _clear_guest_token()
-                    try:
-                        return _execute_resolve(auto_px)
-                    except Exception as retry_err:
-                        logger.warning(
-                            f"자동 우회 프록시({auto_px}) 1차 실패({retry_err}). 2차 대체 프록시 재탐색..."
-                        )
-                        clear_auto_fallback_proxy()
-                        auto_px2 = get_auto_fallback_proxy(force_refresh=True)
-                        if auto_px2:
-                            logger.info(f"GoFile 자동 우회 2차 프록시 적용 중: {auto_px2}")
-                            return _execute_resolve(auto_px2)
-            raise first_err
+        return _execute_resolve(configured_proxy)

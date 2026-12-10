@@ -72,9 +72,11 @@ from config import (
     get_local_ip_addresses,
     get_or_create_api_token,
     get_or_create_secret_key,
+    get_outbound_proxy,
     get_public_url,
     is_docker_env,
     load_settings,
+    mask_proxy_url,
     save_settings,
 )
 from downloader.kone_watcher import KoneWatcher
@@ -1772,6 +1774,10 @@ def get_settings():
             "download_dir": s.get("download_dir"),
             "max_concurrent_downloads": s.get("max_concurrent_downloads", 3),
             "gofile_token": s.get("gofile_token", ""),
+            "gofile_proxy": s.get("gofile_proxy", ""),
+            "outbound_proxy_enabled": bool(s.get("outbound_proxy_enabled", False)),
+            "outbound_proxy_mode": s.get("outbound_proxy_mode", "always"),
+            "outbound_proxy": s.get("outbound_proxy", ""),
             "gdrive_cookie": s.get("gdrive_cookie", ""),
             "gdrive_sid": s.get("gdrive_sid", ""),
             "gdrive_hsid": s.get("gdrive_hsid", ""),
@@ -1896,6 +1902,8 @@ def update_settings():
     # 5. 쿠키/토큰 문자열 필드 정규화 (None 방지 및 앞뒤 공백 제거)
     for key in (
         "gofile_token",
+        "gofile_proxy",
+        "outbound_proxy",
         "terabox_cookie",
         "naver_cafe_cookie",
         "gdrive_cookie",
@@ -1908,12 +1916,42 @@ def update_settings():
         if key in data:
             data[key] = str(data.get(key) or "").strip()
 
+    for pkey, plabel in (
+        ("gofile_proxy", "GoFile 프록시"),
+        ("outbound_proxy", "전역 아웃바운드 프록시"),
+    ):
+        if pkey in data and data[pkey]:
+            if not data[pkey].lower().startswith(
+                ("http://", "https://", "socks5://", "socks5h://")
+            ):
+                return jsonify(
+                    {
+                        "success": False,
+                        "error": f"{plabel} 주소는 http://, https://, socks5:// 또는 socks5h:// 형식이어야 합니다.",
+                    }
+                ), 400
+
     # OAuth 토큰/계정 이메일은 전용 OAuth 엔드포인트에서만 갱신되도록 일반 설정 저장에서 덮어쓰기 방지
     data.pop("gdrive_refresh_token", None)
     data.pop("gdrive_account_email", None)
     data.pop("gdrive_oauth_connected", None)
 
-    for bkey in ("gdrive_auto_copy_on_quota", "gdrive_delete_temp_copy"):
+    if "outbound_proxy_mode" in data:
+        mode_val = str(data.get("outbound_proxy_mode") or "always").strip().lower()
+        if mode_val not in ("always", "on_failure"):
+            return jsonify(
+                {
+                    "success": False,
+                    "error": "프록시 동작 모드는 'always' 또는 'on_failure'여야 합니다.",
+                }
+            ), 400
+        data["outbound_proxy_mode"] = mode_val
+
+    for bkey in (
+        "gdrive_auto_copy_on_quota",
+        "gdrive_delete_temp_copy",
+        "outbound_proxy_enabled",
+    ):
         if bkey in data:
             data[bkey] = bool(data[bkey])
 
@@ -1949,6 +1987,12 @@ def update_settings():
                 "max_concurrent_downloads": updated.get("max_concurrent_downloads"),
                 "auth_username": updated.get("auth_username"),
                 "gofile_token": updated.get("gofile_token", ""),
+                "gofile_proxy": updated.get("gofile_proxy", ""),
+                "outbound_proxy_enabled": bool(
+                    updated.get("outbound_proxy_enabled", False)
+                ),
+                "outbound_proxy_mode": updated.get("outbound_proxy_mode", "always"),
+                "outbound_proxy": updated.get("outbound_proxy", ""),
                 "terabox_cookie": updated.get("terabox_cookie"),
                 "gdrive_cookie": updated.get("gdrive_cookie"),
                 "gdrive_sid": updated.get("gdrive_sid", ""),
@@ -2352,6 +2396,73 @@ def clear_download_history():
     """완료된 다운로드 URL 히스토리 캐시를 초기화합니다."""
     cleared = download_manager.clear_history()
     return jsonify({"success": True, "cleared_count": cleared})
+
+
+@app.route("/api/network/egress-test", methods=["POST"])
+@login_required
+def test_network_egress():
+    """현재 아웃바운드 프록시/VPN 터널을 통한 외부 출구 IP와 응답 지연을 확인합니다."""
+    import requests as _req
+
+    data = request.get_json(silent=True) or {}
+    if "enabled" in data and data.get("enabled") is False:
+        proxy_url = ""
+    elif "proxy" in data:
+        proxy_url = str(data.get("proxy") or "").strip()
+    else:
+        proxy_url = get_outbound_proxy(load_settings())
+
+    if proxy_url and not proxy_url.lower().startswith(
+        ("http://", "https://", "socks5://", "socks5h://")
+    ):
+        return jsonify(
+            {
+                "success": False,
+                "error": "프록시 주소는 http://, https://, socks5:// 또는 socks5h:// 형식이어야 합니다.",
+            }
+        ), 400
+
+    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
+    t0 = time.time()
+    last_err = ""
+    for probe_url, is_json in (
+        ("https://api.ipify.org?format=json", True),
+        ("https://ifconfig.me/ip", False),
+    ):
+        try:
+            resp = _req.get(
+                probe_url,
+                proxies=proxies,
+                timeout=8,
+                headers={"User-Agent": "RemoteDownloader/EgressCheck"},
+            )
+            resp.raise_for_status()
+            if is_json:
+                egress_ip = str((resp.json() or {}).get("ip") or "").strip()
+            else:
+                egress_ip = resp.text.strip()
+            if egress_ip:
+                latency_ms = int(round((time.time() - t0) * 1000))
+                return jsonify(
+                    {
+                        "success": True,
+                        "egress_ip": egress_ip,
+                        "via_proxy": bool(proxy_url),
+                        "proxy_display": mask_proxy_url(proxy_url),
+                        "latency_ms": latency_ms,
+                    }
+                )
+        except Exception as e:
+            last_err = str(e)
+
+    return jsonify(
+        {
+            "success": False,
+            "via_proxy": bool(proxy_url),
+            "proxy_display": mask_proxy_url(proxy_url),
+            "error": f"출구 IP 확인 실패: {last_err or '응답 없음'}",
+        }
+    ), 502
 
 
 @app.route("/api/open-folder", methods=["POST"])

@@ -9,7 +9,8 @@ import threading
 import time
 import unicodedata
 from collections.abc import Mapping
-from typing import Any
+from email.utils import parsedate_to_datetime
+from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 import requests
@@ -278,6 +279,92 @@ def _is_html_filename(name: str) -> bool:
     return clean_name.endswith((".html", ".htm"))
 
 
+def parse_retry_after_seconds(
+    headers: Mapping[str, Any] | None, max_seconds: float = 300.0
+) -> Optional[float]:
+    """HTTP Retry-After 헤더(초 단위 숫자 또는 HTTP-date)를 파싱해 대기 시간(초)을 반환합니다."""
+    if not headers:
+        return None
+    raw_val = None
+    for k, v in headers.items():
+        if str(k).lower() == "retry-after":
+            raw_val = str(v or "").strip()
+            break
+    if not raw_val:
+        return None
+    try:
+        secs = float(raw_val)
+        if secs >= 0:
+            return min(secs, max_seconds)
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw_val)
+        if dt is not None:
+            delta = dt.timestamp() - time.time()
+            return min(max(0.0, delta), max_seconds)
+    except Exception:
+        pass
+    return None
+
+
+def _extract_quota_limit_message(resp: Any, url: str = "") -> Optional[str]:
+    """HTTP 429 응답 본문에서 월간/일간 다운로드 한도 초과 및 사용량 안내 메시지를 추출합니다."""
+    if getattr(resp, "status_code", 0) != 429:
+        return None
+    body_text = ""
+    try:
+        raw_obj = getattr(resp, "raw", None)
+        read_fn = getattr(raw_obj, "read", None) if raw_obj is not None else None
+        if callable(read_fn):
+            try:
+                raw_bytes = read_fn(1024, decode_content=True)
+            except TypeError:
+                raw_bytes = read_fn(1024)
+            if isinstance(raw_bytes, (bytes, bytearray)):
+                body_text = bytes(raw_bytes).decode("utf-8", errors="replace").strip()
+        if not body_text:
+            raw_text = getattr(resp, "text", None)
+            if isinstance(raw_text, str):
+                body_text = raw_text[:1024].strip()
+    except Exception:
+        body_text = ""
+
+    if not body_text:
+        return None
+
+    low = body_text.lower()
+    quota_markers = (
+        "monthly download limit exceeded",
+        "daily download limit exceeded",
+        "download limit exceeded",
+        "bandwidth limit exceeded",
+        "quota exceeded",
+        "upgrade to premium",
+    )
+    if not any(m in low for m in quota_markers):
+        return None
+
+    is_gofile = "gofile.io" in str(url or getattr(resp, "url", "") or "").lower()
+    usage_match = re.search(r"\(([^)]{3,120})\)", body_text)
+    usage_detail = usage_match.group(1).strip() if usage_match else ""
+
+    if is_gofile:
+        if usage_detail:
+            return (
+                f"GoFile 월간 무료 다운로드 한도 초과 ({usage_detail}). "
+                "설정에서 GoFile 프리미엄 계정 토큰(gofile_token)을 입력하거나 한도 초기화 후 이용해 주세요."
+            )
+        return (
+            f"GoFile 무료 다운로드 한도 초과: {body_text} "
+            "(설정에서 GoFile 프리미엄 계정 토큰을 입력하거나 한도 초기화 후 이용해 주세요.)"
+        )
+
+    if usage_detail:
+        return f"서버 다운로드 한도 초과 ({usage_detail}): {body_text}"
+    return f"서버 다운로드 한도 초과: {body_text}"
+
+
 def _validate_file_response(
     response, url, filename: str = "", allow_html: bool = False
 ):
@@ -377,6 +464,7 @@ class DownloadTask:
         max_retries: int = 5,
         retry_delay_base: float = 0.5,
         allow_html: bool = False,
+        proxy: str | None = None,
     ):
         self.partial_id = re.sub(r"[^a-zA-Z0-9_-]", "", partial_id)
         self.url = url
@@ -393,6 +481,7 @@ class DownloadTask:
         self.max_retries = max(0, int(max_retries))
         self.retry_delay_base = max(0.0, float(retry_delay_base))
         self.allow_html = bool(allow_html)
+        self.proxy = (proxy or "").strip()
 
         self._is_stopped = False
         self._is_paused = False
@@ -428,8 +517,16 @@ class DownloadTask:
                 req_headers["Cookie"] = self.cookies
 
         # 1. 요청 세션 및 재개할 임시 파일 확인
-        session = requests.Session()
-        session.headers.update({k: v for k, v in req_headers.items() if k.lower() != "range"})
+        def _build_session() -> requests.Session:
+            s = requests.Session()
+            s.headers.update(
+                {k: v for k, v in req_headers.items() if k.lower() != "range"}
+            )
+            if self.proxy:
+                s.proxies = {"http": self.proxy, "https": self.proxy}
+            return s
+
+        session = _build_session()
 
         def _request_stream(req_h: dict):
             if self.method == "POST":
@@ -532,6 +629,11 @@ class DownloadTask:
                         downloaded_bytes = 0
                         resp = _request_stream(req_headers)
 
+                    if resp.status_code == 429:
+                        quota_msg = _extract_quota_limit_message(resp, self.url)
+                        if quota_msg:
+                            raise PermissionError(quota_msg)
+
                     resp.raise_for_status()
 
                     ct, is_explicit_html = _validate_file_response(
@@ -584,6 +686,10 @@ class DownloadTask:
                             attempt_start_bytes = 0
                             downloaded_bytes = 0
                             resp = _request_stream(req_headers)
+                            if resp.status_code == 429:
+                                quota_msg = _extract_quota_limit_message(resp, self.url)
+                                if quota_msg:
+                                    raise PermissionError(quota_msg)
                             resp.raise_for_status()
                             if resp.status_code == 206:
                                 retry_range = _parse_content_range(
@@ -756,6 +862,10 @@ class DownloadTask:
                         }
 
                     # 영구적인 오류는 재시도 없이 상위로 전달
+                    if isinstance(stream_err, PermissionError):
+                        session.close()
+                        raise stream_err
+
                     is_html_error = (
                         isinstance(stream_err, ValueError)
                         and "웹페이지(HTML)" in str(stream_err)
@@ -791,24 +901,58 @@ class DownloadTask:
                         session.close()
                         raise stream_err
 
-                    wait_sec = min(self.retry_delay_base * (0.5 * stream_retry_count), 5.0)
-                    logger.warning(
-                        f"다운로드 중단 발생 ({stream_err}). {wait_sec:.1f}초 후 이어받기 재시도 ({stream_retry_count}/{MAX_RETRIES})..."
+                    rate_limit_resp = (
+                        stream_err.response
+                        if isinstance(stream_err, requests.HTTPError)
+                        else None
                     )
-                    if self.status_callback:
-                        try:
-                            self.status_callback(
-                                f"연결 끊김 감지: {wait_sec:.0f}초 후 이어받기 재시도 ({stream_retry_count}/{MAX_RETRIES})"
+                    is_rate_limited = (
+                        rate_limit_resp is not None
+                        and getattr(rate_limit_resp, "status_code", 0) == 429
+                    )
+                    if is_rate_limited:
+                        retry_after = parse_retry_after_seconds(
+                            getattr(rate_limit_resp, "headers", None)
+                        )
+                        if self.retry_delay_base <= 0:
+                            wait_sec = retry_after if retry_after is not None else 0.0
+                        else:
+                            backoff = min(
+                                max(self.retry_delay_base, 1.0)
+                                * 10.0
+                                * (2 ** (stream_retry_count - 1)),
+                                120.0,
                             )
-                        except Exception:
-                            pass
+                            wait_sec = max(retry_after or 0.0, backoff)
+                        logger.warning(
+                            f"서버 요청 한도 초과(HTTP 429) 감지 ({stream_err}). "
+                            f"{wait_sec:.1f}초 대기 후 재시도 ({stream_retry_count}/{MAX_RETRIES})..."
+                        )
+                        if self.status_callback:
+                            try:
+                                self.status_callback(
+                                    f"서버 요청 한도 초과(429): {int(round(wait_sec))}초 대기 후 재시도 ({stream_retry_count}/{MAX_RETRIES})"
+                                )
+                            except Exception:
+                                pass
+                    else:
+                        wait_sec = min(self.retry_delay_base * (0.5 * stream_retry_count), 5.0)
+                        logger.warning(
+                            f"다운로드 중단 발생 ({stream_err}). {wait_sec:.1f}초 후 이어받기 재시도 ({stream_retry_count}/{MAX_RETRIES})..."
+                        )
+                        if self.status_callback:
+                            try:
+                                self.status_callback(
+                                    f"연결 끊김 감지: {wait_sec:.0f}초 후 이어받기 재시도 ({stream_retry_count}/{MAX_RETRIES})"
+                                )
+                            except Exception:
+                                pass
 
                     try:
                         session.close()
                     except Exception:
                         pass
-                    session = requests.Session()
-                    session.headers.update({k: v for k, v in req_headers.items() if k.lower() != "range"})
+                    session = _build_session()
 
                     if wait_sec > 0:
                         steps = int(wait_sec / 0.1)

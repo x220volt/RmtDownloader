@@ -4,6 +4,20 @@
 
 ---
 
+## [v0.2.1] - 2026-12-10
+- **✨ 신규 기능 및 보안·안정성 개선**:
+  - **전역 아웃바운드 보안 프록시(ON/OFF · 동작 모드) 및 출구 IP 확인 UI/API (`config.py`, `app.py`, `downloader/transfer_policy.py`, `downloader/manager.py`, `templates/index.html`, `static/js/app.js`)**:
+    - 웹 설정 **보안** 탭에 전역 아웃바운드 프록시(`HTTP`/`HTTPS`/`SOCKS5`/`SOCKS5H`, `PySocks` 포함)와 주소를 보존한 채 켜고 끌 수 있는 **ON/OFF 스위치(`outbound_proxy_enabled`)**, **원클릭 프리셋(Windows WARP · NAS Docker WARP · NAS gluetun)**, **출구 IP 연결 확인(`/api/network/egress-test`)**을 추가.
+    - `always`(항상 프록시 경유 — 모든 리졸버 HTTP 요청 및 파일 다운로드에 적용, `localhost`/사설 LAN/Tailscale 자동 제외)와 `on_failure`(기본 직접 다운로드 · 네트워크 연결 장애/타임아웃/5xx 시에만 보조 프록시로 재시도) 두 가지 동작 모드를 지원.
+  - **NAS / Docker 무손실 업데이트 및 Cloudflare WARP·VPN 사이드카 구성 (`.env.example`, `docker-compose.yml`, `docker-compose.warp.yml`, `docker-compose.vpn.yml`)**:
+    - `.env` 기반 경로·환경변수 분리와 `/config/settings.json` 우선 보존 로직으로 `docker compose pull && docker compose up -d` 업데이트 시 기존 설정과 WARP 등록 정보가 손실되지 않도록 정비.
+    - 시놀로지 NAS용 Cloudflare WARP 로컬 프록시 구성(`docker-compose.warp.yml` 및 `--profile warp`)과 `gluetun` 전체 격리 VPN(Kill Switch + DNS-over-TLS) 템플릿(`docker-compose.vpn.yml`)을 추가.
+  - **GoFile 정책 준수 다운로드 안정화 및 월간 무료 한도 사용량 즉시 표시 (`downloader/resolvers/gofile.py`, `downloader/engine.py`, `downloader/manager.py`)**:
+    - GoFile 링크에 단일 연결(`allow_parallel=False`, `max_connections=1`) 및 동시 1개 순차 다운로드(파일 간 2초 쿨다운) 정책을 적용해 `429` 빈도를 완화.
+    - `HTTP 429` 응답 시 `Retry-After` 헤더 존중 및 지수 백오프를 적용하고, 월간/일간 무료 다운로드 한도 초과 본문 감지 시 불필요한 재시도 없이 현재 사용량(예: `1009.96GB/1000GB per 30 days`)을 UI에 즉시 안내하도록 개선.
+
+---
+
 ## [v0.2.0] - 2026-12-10
 - **🐳 NAS / Docker 운용 고도화 및 공식 GHCR 이미지 자동 배포**:
   - **경량 멀티아키텍처 Docker 이미지 및 안전 엔트리포인트 (`Dockerfile`, `requirements-docker.txt`, `docker-entrypoint.sh`, `docker-compose.yml`)**:

@@ -1,5 +1,6 @@
 """원격 다운로더 설정 및 로컬 네트워크 환경 감지 모듈."""
 
+import ipaddress
 import json
 import logging
 import os
@@ -10,12 +11,14 @@ import ssl
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 import urllib3
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -46,6 +49,9 @@ DEFAULT_SETTINGS = {
     "chunk_size_kb": 256,
     "gofile_token": "",
     "gofile_proxy": "",
+    "outbound_proxy_enabled": False,
+    "outbound_proxy_mode": "always",
+    "outbound_proxy": "",
     "auth_enabled": True,
     "auth_username": "admin",
     "auth_password": "password1234",
@@ -104,6 +110,51 @@ def get_public_url() -> str:
     return ""
 
 
+def get_outbound_proxy(settings: dict | None = None) -> str:
+    """전역 아웃바운드 보안 프록시 URL(활성화 스위치 반영, 미지정 시 OUTBOUND_PROXY 환경변수)을 반환합니다."""
+    if isinstance(settings, dict):
+        if "outbound_proxy_enabled" in settings and not settings.get(
+            "outbound_proxy_enabled"
+        ):
+            return ""
+        val = str(settings.get("outbound_proxy") or "").strip()
+        if val:
+            return val
+    return str(os.environ.get("OUTBOUND_PROXY") or "").strip()
+
+
+def get_outbound_proxy_mode(settings: dict | None = None) -> str:
+    """전역 아웃바운드 프록시 동작 모드('always' 또는 'on_failure')를 반환합니다."""
+    raw = ""
+    if isinstance(settings, dict):
+        raw = str(settings.get("outbound_proxy_mode") or "").strip().lower()
+    if not raw:
+        raw = str(os.environ.get("OUTBOUND_PROXY_MODE") or "").strip().lower()
+    return raw if raw in ("always", "on_failure") else "always"
+
+
+def get_active_always_proxy(settings: dict | None = None) -> str:
+    """항상 적용('always') 모드일 때만 활성 아웃바운드 프록시 URL을 반환합니다."""
+    if get_outbound_proxy_mode(settings) != "always":
+        return ""
+    return get_outbound_proxy(settings)
+
+
+def get_fallback_proxy(settings: dict | None = None) -> str:
+    """연결 장애 시 보조 경로('on_failure') 모드일 때만 활성 보조 프록시 URL을 반환합니다."""
+    if get_outbound_proxy_mode(settings) != "on_failure":
+        return ""
+    return get_outbound_proxy(settings)
+
+
+def mask_proxy_url(proxy_url: str) -> str:
+    """로그 및 UI 표시를 위해 프록시 URL 내 사용자 인증 정보(user:pass@)를 마스킹합니다."""
+    raw = str(proxy_url or "").strip()
+    if not raw:
+        return ""
+    return re.sub(r"(^[a-zA-Z0-9+.-]+://)([^/@\s]+)@", r"\1***@", raw)
+
+
 def generate_api_token():
     """안전한 32자리 무작위 16진수 API 전용 전송 토큰을 생성합니다."""
     return secrets.token_hex(16)
@@ -134,6 +185,7 @@ def validate_settings(settings):
         "aria2_http_enabled",
         "gdrive_auto_copy_on_quota",
         "gdrive_delete_temp_copy",
+        "outbound_proxy_enabled",
     ):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"{key}: expected boolean")
@@ -153,12 +205,86 @@ def validate_settings(settings):
         "none",
     ):
         raise ValueError("Invalid subfolder_rule")
+    if settings.get("outbound_proxy_mode", "always") not in ("always", "on_failure"):
+        raise ValueError("outbound_proxy_mode: expected always or on_failure")
 
 
 _SSL_HOOKED = False
+_PROXY_HOOKED = False
 _ORIGINAL_SESSION_INIT = requests.Session.__init__
+_ORIGINAL_MERGE_ENV_SETTINGS = requests.Session.merge_environment_settings
 _ORIGINAL_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
 _IGNORE_SSL_CERTS = False
+_OUTBOUND_PROXY_URL = ""
+_THREAD_LOCAL_PROXY = threading.local()
+_TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_local_or_private_url(url: str) -> bool:
+    """로컬/사설망/루프백 주소(FlareSolverr, 로컬 API 등)는 아웃바운드 프록시 대상에서 자동 제외합니다."""
+    try:
+        host = (urlparse(str(url or "")).hostname or "").strip().lower().rstrip(".")
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "host.docker.internal") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_private or ip.is_link_local:
+            return True
+        if isinstance(ip, ipaddress.IPv4Address) and ip in _TAILSCALE_CGNAT:
+            return True
+    except ValueError:
+        pass
+    return False
+
+
+def configure_outbound_proxy(proxy_url: str):
+    """전역 아웃바운드 프록시 설정을 프로세스 전역 requests.Session 요청(모든 리졸버 포함)에 적용합니다."""
+    global _PROXY_HOOKED, _OUTBOUND_PROXY_URL
+    _OUTBOUND_PROXY_URL = str(proxy_url or "").strip()
+
+    if not _PROXY_HOOKED:
+
+        def _patched_merge_env_settings(self, url, proxies, stream, verify, cert):
+            # 호출자가 proxies를 명시적으로 전달(예: {}로 직접 연결 강제, 또는 개별 프록시 지정)한 경우 우선 존중
+            caller_explicit = proxies is not None
+            session_explicit = bool(getattr(self, "proxies", None))
+            merged = _ORIGINAL_MERGE_ENV_SETTINGS(
+                self, url, proxies, stream, verify, cert
+            )
+            effective_proxy = (
+                str(getattr(_THREAD_LOCAL_PROXY, "proxy_url", "") or "").strip()
+                or _OUTBOUND_PROXY_URL
+            )
+            if (
+                effective_proxy
+                and not caller_explicit
+                and not session_explicit
+                and not _is_local_or_private_url(url)
+            ):
+                merged_proxies = dict(merged.get("proxies") or {})
+                merged_proxies.setdefault("http", effective_proxy)
+                merged_proxies.setdefault("https", effective_proxy)
+                merged["proxies"] = merged_proxies
+            return merged
+
+        requests.Session.merge_environment_settings = _patched_merge_env_settings
+        _PROXY_HOOKED = True
+
+
+@contextmanager
+def temporary_outbound_proxy(proxy_url: str):
+    """현재 워커 스레드에만 일시적으로 보조 아웃바운드 프록시를 적용합니다 (다른 스레드 영향 없음)."""
+    configure_outbound_proxy(_OUTBOUND_PROXY_URL)
+    prev = getattr(_THREAD_LOCAL_PROXY, "proxy_url", "")
+    _THREAD_LOCAL_PROXY.proxy_url = str(proxy_url or "").strip()
+    try:
+        yield
+    finally:
+        _THREAD_LOCAL_PROXY.proxy_url = prev
 
 
 def configure_ssl_verification(ignore_ssl: bool):
@@ -217,6 +343,13 @@ def load_settings():
             env_port = str(os.environ.get("PORT") or "").strip()
             if env_port.isdigit() and 1 <= int(env_port) <= 65535:
                 settings["port"] = int(env_port)
+            env_proxy = str(os.environ.get("OUTBOUND_PROXY") or "").strip()
+            if env_proxy:
+                settings["outbound_proxy"] = env_proxy
+                settings["outbound_proxy_enabled"] = True
+            env_proxy_mode = str(os.environ.get("OUTBOUND_PROXY_MODE") or "").strip().lower()
+            if env_proxy_mode in ("always", "on_failure"):
+                settings["outbound_proxy_mode"] = env_proxy_mode
         except (OSError, ValueError, TypeError):
             logging.getLogger(__name__).warning(
                 "Invalid settings file; using defaults", exc_info=True
@@ -236,6 +369,7 @@ def load_settings():
                 settings["download_dir"] = fallback_dl
 
         configure_ssl_verification(bool(settings.get("ignore_ssl_certs", False)))
+        configure_outbound_proxy(get_active_always_proxy(settings))
         return settings
 
 
@@ -290,6 +424,7 @@ def save_settings(new_settings):
             if temp_path and os.path.exists(temp_path):
                 os.remove(temp_path)
         configure_ssl_verification(bool(settings.get("ignore_ssl_certs", False)))
+        configure_outbound_proxy(get_active_always_proxy(settings))
         return settings
 
 

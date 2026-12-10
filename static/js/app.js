@@ -1723,6 +1723,92 @@ function initEvents() {
     });
   }
 
+  // 아웃바운드 프록시 / VPN 출구 IP 연결 확인 및 ON/OFF 토글 UI
+  function updateOutboundProxyUI() {
+    const chk = document.getElementById('settingOutboundProxyEnabled');
+    const wrapper = document.getElementById('outboundProxyFieldsWrapper');
+    if (!chk || !wrapper) return;
+    wrapper.style.opacity = chk.checked ? '1' : '0.55';
+  }
+  window.updateOutboundProxyUI = updateOutboundProxyUI;
+
+  const chkOutboundProxy = document.getElementById('settingOutboundProxyEnabled');
+  if (chkOutboundProxy) {
+    chkOutboundProxy.addEventListener('change', updateOutboundProxyUI);
+  }
+
+  document.querySelectorAll('.btn-proxy-preset').forEach((presetBtn) => {
+    presetBtn.addEventListener('click', () => {
+      const val = presetBtn.getAttribute('data-proxy-preset') || '';
+      const proxyInput = document.getElementById('settingOutboundProxy');
+      const enabledChk = document.getElementById('settingOutboundProxyEnabled');
+      if (proxyInput && val) {
+        proxyInput.value = val;
+        if (enabledChk && !enabledChk.checked) {
+          enabledChk.checked = true;
+          updateOutboundProxyUI();
+        }
+        showToast(`프록시 주소 프리셋 입력됨: ${val}`);
+      }
+    });
+  });
+
+  const testOutboundProxyBtn = document.getElementById('testOutboundProxyBtn');
+  if (testOutboundProxyBtn) {
+    testOutboundProxyBtn.addEventListener('click', async () => {
+      const enabledChk = document.getElementById('settingOutboundProxyEnabled');
+      const proxyInput = document.getElementById('settingOutboundProxy');
+      const resultEl = document.getElementById('outboundProxyTestResult');
+      const isEnabled = enabledChk ? enabledChk.checked : true;
+      const proxyVal = proxyInput ? proxyInput.value.trim() : '';
+      if (isEnabled && !proxyVal) {
+        if (resultEl) {
+          resultEl.style.color = '#f87171';
+          resultEl.textContent = '❌ 프록시 스위치가 켜져 있습니다. 프록시 주소를 입력해 주세요.';
+        }
+        if (proxyInput) proxyInput.focus();
+        return;
+      }
+      testOutboundProxyBtn.disabled = true;
+      if (resultEl) {
+        resultEl.style.color = 'var(--text-muted)';
+        resultEl.textContent = '출구 IP 확인 중...';
+      }
+      try {
+        const res = await fetch('/api/network/egress-test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: isEnabled, proxy: isEnabled ? proxyVal : '' }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          const viaLabel = data.via_proxy
+            ? `프록시 경유 (${data.proxy_display})`
+            : '직접/기본 회선 (프록시 OFF)';
+          if (resultEl) {
+            resultEl.style.color = '#34d399';
+            resultEl.textContent = `✅ 출구 IP: ${data.egress_ip} · ${viaLabel} (${data.latency_ms}ms)`;
+          }
+          showToast(`출구 IP 확인 완료: ${data.egress_ip}`);
+        } else {
+          if (resultEl) {
+            resultEl.style.color = '#f87171';
+            resultEl.textContent = `❌ ${data.error || '연결 확인 실패'}`;
+          }
+          showToast(data.error || '출구 IP 확인 실패', true);
+        }
+      } catch (err) {
+        if (resultEl) {
+          resultEl.style.color = '#f87171';
+          resultEl.textContent = `❌ 연결 확인 오류: ${err.message}`;
+        }
+        showToast('출구 IP 확인 오류: ' + err.message, true);
+      } finally {
+        testOutboundProxyBtn.disabled = false;
+      }
+    });
+  }
+
   // Kone.gg 감시자 UI 이벤트 바인딩
   const settingKoneAutoCheck = document.getElementById('settingKoneAutoCheck');
   const koneOptionsContainer = document.getElementById('koneOptionsContainer');
@@ -2109,6 +2195,17 @@ async function openSettings() {
       if (settingPort) settingPort.value = data.port || 7971;
       settingMaxWorkers.value = data.max_concurrent_downloads || 3;
       settingGofileToken.value = data.gofile_token || '';
+      const settingGofileProxy = document.getElementById('settingGofileProxy');
+      if (settingGofileProxy) settingGofileProxy.value = data.gofile_proxy || '';
+      const settingOutboundProxyEnabled = document.getElementById('settingOutboundProxyEnabled');
+      if (settingOutboundProxyEnabled) settingOutboundProxyEnabled.checked = Boolean(data.outbound_proxy_enabled);
+      const settingOutboundProxyMode = document.getElementById('settingOutboundProxyMode');
+      if (settingOutboundProxyMode) settingOutboundProxyMode.value = data.outbound_proxy_mode || 'always';
+      const settingOutboundProxy = document.getElementById('settingOutboundProxy');
+      if (settingOutboundProxy) settingOutboundProxy.value = data.outbound_proxy || '';
+      const outboundProxyTestResult = document.getElementById('outboundProxyTestResult');
+      if (outboundProxyTestResult) outboundProxyTestResult.textContent = '';
+      if (typeof window.updateOutboundProxyUI === 'function') window.updateOutboundProxyUI();
       if (settingTeraboxCookie) settingTeraboxCookie.value = data.terabox_cookie || '';
       if (settingNaverCafeCookie) settingNaverCafeCookie.value = data.naver_cafe_cookie || '';
       if (settingGdriveCookie) settingGdriveCookie.value = data.gdrive_cookie || '';
@@ -2154,16 +2251,6 @@ async function openSettings() {
       if (settingSaveSourceUrlLink) settingSaveSourceUrlLink.checked = Boolean(data.save_source_url_link);
       const settingIgnoreSslCerts = document.getElementById('settingIgnoreSslCerts');
       if (settingIgnoreSslCerts) settingIgnoreSslCerts.checked = Boolean(data.ignore_ssl_certs);
-      const settingProxyEnabled = document.getElementById('settingProxyEnabled');
-      const settingProxyUrl = document.getElementById('settingProxyUrl');
-      const proxyTestResult = document.getElementById('proxyTestResult');
-      if (settingProxyEnabled) settingProxyEnabled.checked = Boolean(data.proxy_enabled);
-      if (settingProxyUrl) settingProxyUrl.value = data.proxy_url || '';
-      if (proxyTestResult) {
-        proxyTestResult.style.display = 'none';
-        proxyTestResult.textContent = '';
-      }
-      updateProxyConfigUI();
       const settingAria2HttpEnabled = document.getElementById('settingAria2HttpEnabled');
       if (settingAria2HttpEnabled) settingAria2HttpEnabled.checked = Boolean(data.aria2_http_enabled);
       const settingAria2HttpSplit = document.getElementById('settingAria2HttpSplit');
@@ -2241,6 +2328,10 @@ async function saveSettings(e) {
     download_dir: settingDownloadDir.value.trim(),
     max_concurrent_downloads: parseInt(settingMaxWorkers.value, 10) || 3,
     gofile_token: settingGofileToken.value.trim(),
+    gofile_proxy: document.getElementById('settingGofileProxy') ? document.getElementById('settingGofileProxy').value.trim() : '',
+    outbound_proxy_enabled: document.getElementById('settingOutboundProxyEnabled') ? document.getElementById('settingOutboundProxyEnabled').checked : false,
+    outbound_proxy_mode: document.getElementById('settingOutboundProxyMode') ? document.getElementById('settingOutboundProxyMode').value : 'always',
+    outbound_proxy: document.getElementById('settingOutboundProxy') ? document.getElementById('settingOutboundProxy').value.trim() : '',
     terabox_cookie: settingTeraboxCookie ? settingTeraboxCookie.value.trim() : '',
     naver_cafe_cookie: settingNaverCafeCookie ? settingNaverCafeCookie.value.trim() : '',
     auto_passwords: document.getElementById('settingAutoPasswords') ? document.getElementById('settingAutoPasswords').value.trim() : (document.getElementById('settingTeraboxPassword') ? document.getElementById('settingTeraboxPassword').value.trim() : ''),
@@ -2304,13 +2395,10 @@ async function saveSettings(e) {
   if (settingSaveSourceUrlLink) payload.save_source_url_link = settingSaveSourceUrlLink.checked;
   const settingIgnoreSslCerts = document.getElementById('settingIgnoreSslCerts');
   if (settingIgnoreSslCerts) payload.ignore_ssl_certs = settingIgnoreSslCerts.checked;
-  const settingProxyEnabled = document.getElementById('settingProxyEnabled');
-  const settingProxyUrl = document.getElementById('settingProxyUrl');
-  if (settingProxyEnabled) payload.proxy_enabled = settingProxyEnabled.checked;
-  if (settingProxyUrl) payload.proxy_url = settingProxyUrl.value.trim();
-  if (payload.proxy_enabled && !payload.proxy_url) {
-    showToast('프록시 서버를 활성화하려면 프록시 주소를 입력해 주세요.', true);
-    if (settingProxyUrl) settingProxyUrl.focus();
+  if (payload.outbound_proxy_enabled && !payload.outbound_proxy) {
+    showToast('전역 아웃바운드 프록시를 켜려면 프록시 주소를 입력해 주세요.', true);
+    const outInput = document.getElementById('settingOutboundProxy');
+    if (outInput) outInput.focus();
     return;
   }
   const settingAria2HttpEnabled = document.getElementById('settingAria2HttpEnabled');
@@ -2807,80 +2895,6 @@ function showRestartOverlay(targetTag) {
   }, 1000);
 }
 
-// ==========================================
-// 11-1. 프록시 서버 설정 UI 및 연결 테스트
-// ==========================================
-function updateProxyConfigUI() {
-  const chk = document.getElementById('settingProxyEnabled');
-  const wrapper = document.getElementById('settingProxyConfigWrapper');
-  if (!chk || !wrapper) return;
-  wrapper.style.opacity = chk.checked ? '1' : '0.55';
-}
-
-async function testProxySettingsConnection() {
-  const input = document.getElementById('settingProxyUrl');
-  const btn = document.getElementById('btnTestProxy');
-  const resultEl = document.getElementById('proxyTestResult');
-  if (!input || !resultEl) return;
-
-  const proxyUrl = input.value.trim();
-  if (!proxyUrl) {
-    resultEl.style.display = 'block';
-    resultEl.style.background = 'rgba(239, 68, 68, 0.14)';
-    resultEl.style.color = '#fca5a5';
-    resultEl.style.border = '1px solid rgba(239, 68, 68, 0.35)';
-    resultEl.textContent = '❌ 테스트할 프록시 서버 주소를 입력해 주세요.';
-    input.focus();
-    return;
-  }
-
-  const origText = btn ? btn.textContent : '연결 테스트';
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = '⏳ 테스트 중...';
-  }
-  resultEl.style.display = 'block';
-  resultEl.style.background = 'rgba(59, 130, 246, 0.14)';
-  resultEl.style.color = '#bfdbfe';
-  resultEl.style.border = '1px solid rgba(59, 130, 246, 0.35)';
-  resultEl.textContent = '프록시 서버 연결을 확인하는 중...';
-
-  try {
-    const res = await fetch('/api/settings/test-proxy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ proxy_url: proxyUrl }),
-    });
-    if (res.status === 401) {
-      window.location.href = '/login';
-      return;
-    }
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
-      if (data.proxy_url) input.value = data.proxy_url;
-      resultEl.style.background = 'rgba(16, 185, 129, 0.14)';
-      resultEl.style.color = '#6ee7b7';
-      resultEl.style.border = '1px solid rgba(16, 185, 129, 0.35)';
-      resultEl.textContent = `✅ ${data.message || '프록시 연결 성공'}`;
-    } else {
-      resultEl.style.background = 'rgba(239, 68, 68, 0.14)';
-      resultEl.style.color = '#fca5a5';
-      resultEl.style.border = '1px solid rgba(239, 68, 68, 0.35)';
-      resultEl.textContent = `❌ ${data.error || '프록시 연결 실패'}`;
-    }
-  } catch (err) {
-    resultEl.style.background = 'rgba(239, 68, 68, 0.14)';
-    resultEl.style.color = '#fca5a5';
-    resultEl.style.border = '1px solid rgba(239, 68, 68, 0.35)';
-    resultEl.textContent = `❌ 요청 오류: ${err && err.message ? err.message : '알 수 없는 오류'}`;
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = origText;
-    }
-  }
-}
-
 let lastGdriveRedirectUri = '';
 
 function updateGdriveOauthBadgeUI(connected, email) {
@@ -3038,15 +3052,6 @@ async function disconnectGdriveOauth() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  const chkProxy = document.getElementById('settingProxyEnabled');
-  if (chkProxy) {
-    chkProxy.addEventListener('change', updateProxyConfigUI);
-  }
-  const btnTestProxy = document.getElementById('btnTestProxy');
-  if (btnTestProxy) {
-    btnTestProxy.addEventListener('click', testProxySettingsConnection);
-  }
-
   const btnLoadJson = document.getElementById('btnLoadGdriveJson');
   const fileJson = document.getElementById('gdriveCredentialsFile');
   if (btnLoadJson && fileJson) {

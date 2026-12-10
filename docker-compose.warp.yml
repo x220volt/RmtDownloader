@@ -1,0 +1,87 @@
+# 시놀로지 NAS Container Manager GUI 전용: 원격 다운로더 + Cloudflare WARP 로컬 프록시 일체형 구성
+#
+# [특징]
+# - 별도 --profile 옵션 없이 Container Manager 프로젝트에서 바로 실행 가능
+# - WARP 프록시(1080)는 외부에 노출되지 않고 컨테이너 내부 네트워크(`socks5h://warp:1080`)로만 안전하게 통신
+# - 기존 /config/settings.json과 ./warp-data 등록 정보를 유지한 채 `docker compose -f docker-compose.warp.yml pull && docker compose -f docker-compose.warp.yml up -d`로 무손실 업데이트 가능
+# - 웹 대시보드 [⚙️ 설정 -> 보안 -> 아웃바운드 다운로드 트래픽 보안]에서 ON/OFF 및
+#   '항상 프록시 경유' / '기본 직접 다운로드 · 연결 장애 시에만 프록시 재시도' 모드를 자유롭게 전환 가능
+
+services:
+  warp:
+    image: caomingjun/warp:latest
+    container_name: remote-downloader-warp
+    restart: unless-stopped
+    device_cgroup_rules:
+      - "c 10:200 rwm"
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - MKNOD
+      - AUDIT_WRITE
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    environment:
+      - TZ=${TZ:-Asia/Seoul}
+      - WARP_SLEEP=2
+      - WARP_LICENSE_KEY=${WARP_LICENSE_KEY:-}
+    volumes:
+      - "${WARP_DATA_PATH:-./warp-data}:/var/lib/cloudflare-warp"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --socks5-hostname 127.0.0.1:1080 https://cloudflare.com/cdn-cgi/trace | grep -q 'warp=on\\|warp=plus' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 25s
+
+  remote-downloader:
+    container_name: remote-downloader
+    image: ghcr.io/x220volt/rmtdownloader:latest
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    depends_on:
+      warp:
+        condition: service_started
+    ports:
+      - "${PORT:-7971}:${PORT:-7971}"
+    environment:
+      - PUID=${PUID:-1026}
+      - PGID=${PGID:-100}
+      - TZ=${TZ:-Asia/Seoul}
+      - UMASK=${UMASK:-022}
+      - CONFIG_DIR=/config
+      - DOWNLOAD_DIR=/downloads
+      - PORT=${PORT:-7971}
+      - PUBLIC_URL=${PUBLIC_URL:-}
+      - TRUST_PROXY_COUNT=${TRUST_PROXY_COUNT:-1}
+      - STORAGE_SCAN_TTL_SEC=${STORAGE_SCAN_TTL_SEC:-120}
+      - SKIP_FOLDER_SCAN=${SKIP_FOLDER_SCAN:-0}
+      - MAX_FILENAME_BYTES=${MAX_FILENAME_BYTES:-200}
+      # 최초 부팅(settings.json 미존재) 시 자동 시드 — 이미 settings.json이 있으면 기존 웹 설정 100% 보존
+      - OUTBOUND_PROXY=${OUTBOUND_PROXY:-socks5h://warp:1080}
+      - OUTBOUND_PROXY_MODE=${OUTBOUND_PROXY_MODE:-on_failure}
+      - WSGI_SERVER=waitress
+      - WEB_THREADS=${WEB_THREADS:-16}
+    volumes:
+      - "${CONFIG_PATH:-./config}:/config"
+      - "${DOWNLOAD_PATH:-./downloads}:/downloads"
+    shm_size: "512mb"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${PORT:-7971}/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s

@@ -19,12 +19,15 @@ dist/
 .idea/
 
 # Local data & caches (sensitive configs & personal histories)
+.env
 settings.json
 jobs.json
 download_history.json
 kone_seen_posts.json
 kone_watcher_state.json
 data/
+warp-data/
+gluetun/
 scratch*
 
 # Technical review & analysis documents

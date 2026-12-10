@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.2.0') }}">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.2.1') }}">
 </head>
 
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div>
           <h1 class="logo-title">Remote Downloader</h1>
-          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.2.0') }}</p>
+          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.2.1') }}</p>
         </div>
       </div>
 
@@ -439,30 +439,6 @@
               <div class="form-group" style="margin-top: 12px; margin-bottom: 0;">
                 <label class="form-label"
                   style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0;">
-                  <input type="checkbox" id="settingProxyEnabled"
-                    style="accent-color: var(--accent-primary); width: 16px; height: 16px;">
-                  <span style="font-weight: 600; color: #fff;">🌐 프록시 서버 사용 (HTTP / HTTPS / SOCKS5)</span>
-                </label>
-                <span class="form-help" style="margin-left: 24px; margin-top: 4px;">지정한 프록시 서버를 통해 링크 분석 및 다운로드를 수행합니다.
-                  (로컬 주소 <code>localhost</code> / <code>127.0.0.1</code>은 자동 제외)</span>
-                <div id="settingProxyConfigWrapper"
-                  style="margin-left: 24px; margin-top: 8px; display: flex; flex-direction: column; gap: 6px;">
-                  <div style="display: flex; gap: 8px; align-items: center;">
-                    <input type="text" id="settingProxyUrl" class="form-input"
-                      placeholder="http://127.0.0.1:7890 또는 socks5h://127.0.0.1:1080" style="flex: 1;">
-                    <button type="button" class="btn btn-secondary" id="btnTestProxy"
-                      style="white-space: nowrap; padding: 8px 12px; font-size: 0.85rem;">연결 테스트</button>
-                  </div>
-                  <span class="form-help" style="margin: 0;">인증이 필요한 경우 <code>http://아이디:비밀번호@호스트:포트</code> 형식으로 입력하세요.
-                    SOCKS5 프록시 사용 시 안정성을 위해 표준 엔진으로 자동 전송됩니다.</span>
-                  <div id="proxyTestResult"
-                    style="display: none; font-size: 0.82rem; padding: 6px 10px; border-radius: 6px;"></div>
-                </div>
-              </div>
-
-              <div class="form-group" style="margin-top: 12px; margin-bottom: 0;">
-                <label class="form-label"
-                  style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0;">
                   <input type="checkbox" id="settingAria2HttpEnabled"
                     style="accent-color: var(--accent-primary); width: 16px; height: 16px;">
                   <span style="font-weight: 600; color: #fff;">⚡ aria2c 고속 분할 다운로드 가속 (HTTP/HTTPS)</span>
@@ -493,7 +469,7 @@
               <div class="settings-update-row">
                 <div class="settings-update-vers">
                   <span style="color: var(--text-muted);">현재 버전: </span><strong style="color: #fff;"
-                    id="modalCurrentAppVer">{{ app_version | default('v0.2.0') }}</strong>
+                    id="modalCurrentAppVer">{{ app_version | default('v0.2.1') }}</strong>
                   <span style="margin: 0 8px; color: var(--border-color);">|</span>
                   <span style="color: var(--text-muted);">최신 버전: </span><strong style="color: #34d399;"
                     id="modalLatestAppVer">-</strong>
@@ -671,10 +647,15 @@
                 <span class="badge badge-gofile" style="font-size: 0.8rem; padding: 4px 8px;">GoFile</span>
                 <span>고파일 계정 연동</span>
               </div>
-              <div class="form-group" style="margin-bottom: 0;">
+              <div class="form-group">
                 <label class="form-label" for="settingGofileToken">GoFile API 계정 토큰 (선택사항)</label>
                 <input type="text" id="settingGofileToken" class="form-input" placeholder="비워두면 무료 게스트 토큰을 자동 사용합니다">
                 <span class="form-help">GoFile 프리미엄/VIP 계정이 있는 경우 토큰을 입력하면 최고 속도로 다운로드됩니다.</span>
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label" for="settingGofileProxy">GoFile 전용 프록시 서버 (선택사항)</label>
+                <input type="text" id="settingGofileProxy" class="form-input" placeholder="예: http://127.0.0.1:8080 또는 socks5h://user:pass@host:1080">
+                <span class="form-help">회사/사설망 등 프록시 경유가 필요한 환경에서 본인이 운영하는 단일 프록시를 지정하면 GoFile 링크 분석과 파일 다운로드 모두 해당 프록시로 연결됩니다.</span>
               </div>
             </div>
 
@@ -948,6 +929,63 @@
                   <option value="365">365일 (1년 / 장기 유지)</option>
                 </select>
                 <span class="form-help">브라우저를 닫아도 설정한 기간 동안 로그인 상태가 안전하게 유지됩니다.</span>
+              </div>
+            </div>
+
+            <!-- 아웃바운드 다운로드 트래픽 보안 (VPN / 프록시) 카드 -->
+            <div class="settings-card" style="margin-top: 16px; margin-bottom: 0;">
+              <div class="settings-card-title">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  style="width:18px;height:18px;color:#38bdf8;">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                </svg>
+                <span>🛡️ 아웃바운드 다운로드 트래픽 보안 (VPN / 프록시)</span>
+              </div>
+              <div class="form-group" style="margin-bottom: 12px;">
+                <label class="form-label"
+                  style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0;">
+                  <input type="checkbox" id="settingOutboundProxyEnabled"
+                    style="accent-color: var(--accent-primary); width: 16px; height: 16px;">
+                  <span style="font-weight: 600; color: #fff;">전역 아웃바운드 프록시 사용 (ON / OFF)</span>
+                </label>
+                <span class="form-help" style="margin-left: 24px; margin-top: 4px;">
+                  스위치를 끄면 아래 입력된 프록시 주소를 그대로 보존한 채 기본 회선으로 다운로드합니다.
+                </span>
+              </div>
+              <div id="outboundProxyFieldsWrapper" style="transition: opacity 0.15s ease;">
+                <div class="form-group">
+                  <label class="form-label" for="settingOutboundProxyMode">프록시 적용 모드</label>
+                  <select id="settingOutboundProxyMode" class="form-input">
+                    <option value="always">항상 프록시 경유 (모든 리졸버·다운로드 보안 적용)</option>
+                    <option value="on_failure">기본 직접 다운로드 · 연결 장애 시에만 프록시로 재시도</option>
+                  </select>
+                  <span class="form-help">
+                    <strong>연결 장애 시에만 재시도</strong> 모드는 평소에는 최고 속도의 직접 회선을 사용하고, 네트워크 타임아웃·연결 끊김·5xx 장애 시에만 보조 프록시로 자동 전환합니다.
+                  </span>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="settingOutboundProxy">전역 아웃바운드 프록시 주소</label>
+                  <input type="text" id="settingOutboundProxy" class="form-input"
+                    placeholder="예: socks5h://127.0.0.1:40000 (Windows WARP) 또는 socks5h://warp:1080 (NAS Docker WARP)" autocomplete="off">
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                    <button type="button" class="btn btn-secondary btn-proxy-preset" data-proxy-preset="socks5h://127.0.0.1:40000"
+                      style="font-size:0.74rem; padding:4px 9px;">🪟 Windows WARP</button>
+                    <button type="button" class="btn btn-secondary btn-proxy-preset" data-proxy-preset="socks5h://warp:1080"
+                      style="font-size:0.74rem; padding:4px 9px;">🐳 NAS Docker WARP</button>
+                    <button type="button" class="btn btn-secondary btn-proxy-preset" data-proxy-preset="http://gluetun:8888"
+                      style="font-size:0.74rem; padding:4px 9px;">🛡️ NAS gluetun</button>
+                  </div>
+                  <span class="form-help">
+                    Cloudflare WARP 로컬 프록시(Windows: <code>socks5h://127.0.0.1:40000</code>, NAS Docker: <code>socks5h://warp:1080</code>) 또는 VPN 사이드카 프록시를 지정하면 모든 리졸버 HTTP 요청과 파일 다운로드에 적용됩니다. (<code>localhost</code> 및 사설 LAN 주소는 자동 제외)
+                  </span>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary" id="testOutboundProxyBtn"
+                  style="font-size:0.82rem; padding:7px 14px;">
+                  🔍 현재 출구 IP / 프록시 연결 확인
+                </button>
+                <span id="outboundProxyTestResult" style="font-size:0.82rem; color:var(--text-muted);"></span>
               </div>
             </div>
           </div>
@@ -1307,7 +1345,7 @@
   <!-- 토스트 알림 컨테이너 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/js/app.js?v={{ app_version | default('v0.2.0') }}"></script>
+  <script src="/static/js/app.js?v={{ app_version | default('v0.2.1') }}"></script>
 </body>
 
 </html>

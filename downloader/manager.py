@@ -303,6 +303,10 @@ class DownloadManager:
         self._stop_event = threading.Event()
         self._last_progress_save_time = 0.0
         self._completed_history: Dict[str, dict] = {}
+        # GoFile 서버 정책 준수: 동시 다운로드 1개 직렬화 및 연속 요청 간 짧은 쿨다운
+        self._gofile_transfer_lock = threading.Lock()
+        self._gofile_last_finished_at = 0.0
+        self._gofile_cooldown_sec = 2.0
 
         # 1. 완료 히스토리 로드
         self._load_history()
@@ -340,6 +344,10 @@ class DownloadManager:
             "no space left",
             "웹페이지(html)",
             "turnstile",
+            "한도 초과",
+            "할당량 초과",
+            "download limit exceeded",
+            "monthly download limit",
         )
         return any(k in msg for k in permanent_keywords)
 
@@ -348,6 +356,8 @@ class DownloadManager:
         """다운로드 중단 시 자동 이어받기 재시도가 가능한 네트워크/서버 오류인지 확인합니다."""
         if exc is None:
             return True
+        if isinstance(exc, PermissionError):
+            return False
         if cls._is_permanent_error(str(exc)):
             return False
         # 버그성 프로그래밍 예외는 재시도 대상에서 제외 (즉시 실패 처리)
@@ -385,11 +395,95 @@ class DownloadManager:
             "502",
             "503",
             "504",
+            "429",
+            "too many requests",
+            "rate limit",
             "403",
             "401",
             "410",
         )
         return any(k in err_str for k in retryable_keywords)
+
+    @classmethod
+    def _is_proxy_fallback_eligible_error(cls, exc: Any) -> bool:
+        """연결 장애 시 보조 프록시('on_failure') 재시도가 적합한 순수 네트워크/전송 장애인지 판별합니다.
+
+        할당량/한도 초과(PermissionError/429), 권한/인증 오류(401/403), 404/410, 비밀번호 오류,
+        HTML 차단 등은 프록시 우회 대상에서 엄격히 제외합니다.
+        """
+        if exc is None:
+            return False
+        if isinstance(exc, PermissionError):
+            return False
+        msg = str(exc)
+        if cls._is_permanent_error(msg):
+            return False
+        low = msg.lower()
+        blocked_markers = (
+            "401",
+            "403",
+            "404",
+            "410",
+            "429",
+            "too many requests",
+            "rate limit",
+            "quota",
+            "limit exceeded",
+            "한도 초과",
+            "할당량",
+            "비밀번호",
+            "password",
+            "웹페이지(html)",
+            "permission",
+        )
+        if any(m in low for m in blocked_markers):
+            return False
+        if isinstance(
+            exc,
+            (
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+                requests.exceptions.SSLError,
+                socket.error,
+                TimeoutError,
+                ConnectionError,
+            ),
+        ):
+            return True
+        net_keywords = (
+            "connection",
+            "timed out",
+            "timeout",
+            "reset",
+            "broken pipe",
+            "eof",
+            "ssl",
+            "tls",
+            "dns",
+            "name resolution",
+            "getaddrinfo",
+            "network",
+            "502",
+            "503",
+            "504",
+        )
+        return any(k in low for k in net_keywords)
+
+    @staticmethod
+    def _is_gofile_job(job: DownloadJob, resolved: Optional[dict] = None) -> bool:
+        svc = str(
+            (resolved or {}).get("source_service") or job.service_name or ""
+        ).strip().lower()
+        if svc == "gofile":
+            return True
+        for candidate in (
+            (resolved or {}).get("url"),
+            job.resolved_url,
+            job.original_url,
+        ):
+            if candidate and "gofile.io" in str(candidate).lower():
+                return True
+        return False
 
     def _load_history(self):
         """이전에 다운로드 완료된 URL 히스토리를 로드합니다."""
@@ -1630,11 +1724,23 @@ class DownloadManager:
     def _schedule_job_retry(self, job: DownloadJob, err_msg: str) -> None:
         """재시도 가능한 오류 발생 시 지연 타이머를 등록해 작업을 재큐잉합니다."""
         job.retry_count += 1
-        delay_sec = min(3 * job.retry_count, 15)
-        job.status = "queued"
-        job.error_message = (
-            f"다운로드 중단: {delay_sec}초 후 이어받기 재시도 ({job.retry_count}/{job.max_retries})"
+        err_lower = str(err_msg or "").lower()
+        is_rate_limit = (
+            "429" in err_lower
+            or "too many requests" in err_lower
+            or "rate limit" in err_lower
         )
+        if is_rate_limit:
+            delay_sec = min(30 * job.retry_count, 180)
+            job.error_message = (
+                f"서버 요청 한도 초과(429): {delay_sec}초 대기 후 재시도 ({job.retry_count}/{job.max_retries})"
+            )
+        else:
+            delay_sec = min(3 * job.retry_count, 15)
+            job.error_message = (
+                f"다운로드 중단: {delay_sec}초 후 이어받기 재시도 ({job.retry_count}/{job.max_retries})"
+            )
+        job.status = "queued"
         job.speed_bps = 0.0
         job.speed_str = "0 KB/s"
         # 이전 만료되었을 수 있는 직링크 정보 정리하여 리졸버 재호출 유도
@@ -1797,9 +1903,41 @@ class DownloadManager:
                 pre_resolved = (
                     job.options.pop("_pre_resolved", None) if job.options else None
                 )
-                resolved = pre_resolved or default_dispatcher.resolve(
-                    job.original_url, options=resolve_opts
-                )
+                try:
+                    resolved = pre_resolved or default_dispatcher.resolve(
+                        job.original_url, options=resolve_opts
+                    )
+                except Exception as resolve_err:
+                    from config import (
+                        get_fallback_proxy,
+                        mask_proxy_url,
+                        temporary_outbound_proxy,
+                    )
+
+                    fb_proxy = get_fallback_proxy(settings)
+                    if (
+                        not pre_resolved
+                        and fb_proxy
+                        and self._is_proxy_fallback_eligible_error(resolve_err)
+                    ):
+                        logger.warning(
+                            "작업 %s 직접 링크 분석 연결 장애(%s) -> 보조 프록시(%s)로 재시도합니다.",
+                            job_id,
+                            resolve_err,
+                            mask_proxy_url(fb_proxy),
+                        )
+                        fb_opts = dict(resolve_opts)
+                        fb_opts["outbound_proxy"] = fb_proxy
+                        fb_opts["outbound_proxy_enabled"] = True
+                        fb_opts["_use_fallback_proxy"] = True
+                        with temporary_outbound_proxy(fb_proxy):
+                            resolved = default_dispatcher.resolve(
+                                job.original_url, options=fb_opts
+                            )
+                        job.options["_use_fallback_proxy"] = True
+                        job.options["proxy"] = fb_proxy
+                    else:
+                        raise
                 with self._lock:
                     if (
                         self._stop_event.is_set()
@@ -2002,6 +2140,7 @@ class DownloadManager:
                             "headers",
                             "cookies",
                             "referer",
+                            "proxy",
                             "gdrive_temp_copy_id",
                         ):
                             if key in resolved:
@@ -2038,7 +2177,38 @@ class DownloadManager:
             on_status = self._make_status_callback(job_id, job)
 
             task_exc = None
+            is_gofile = self._is_gofile_job(job, resolved)
+            gofile_lock_acquired = False
             try:
+                if is_gofile:
+                    if not self._gofile_transfer_lock.acquire(blocking=False):
+                        on_status("GoFile 순차 다운로드 대기 중 (동시 1개 정책)...")
+                        while not self._stop_event.is_set():
+                            with self._lock:
+                                if self.jobs.get(job_id) is not job or job.status != "downloading":
+                                    break
+                            if self._gofile_transfer_lock.acquire(timeout=0.3):
+                                gofile_lock_acquired = True
+                                break
+                    else:
+                        gofile_lock_acquired = True
+
+                    if not gofile_lock_acquired:
+                        job.thread = None
+                        self.queue.task_done()
+                        continue
+
+                    elapsed_since_last = time.time() - self._gofile_last_finished_at
+                    cooldown_left = self._gofile_cooldown_sec - elapsed_since_last
+                    if self._gofile_last_finished_at > 0 and cooldown_left > 0:
+                        on_status(f"GoFile 요청 간격 조절 중 ({cooldown_left:.1f}초 대기)...")
+                        deadline = time.time() + cooldown_left
+                        while time.time() < deadline and not self._stop_event.is_set():
+                            with self._lock:
+                                if self.jobs.get(job_id) is not job or job.status != "downloading":
+                                    break
+                            time.sleep(0.1)
+
                 task, policy, use_aria2 = self._build_download_task(
                     job, resolved, settings, on_progress, on_status
                 )
@@ -2092,6 +2262,46 @@ class DownloadManager:
                             logger.warning("aria2 임시 파일 정리 실패: %s", cleanup_error)
                 if not isinstance(result, dict):
                     raise ValueError("Download task returned an invalid result")
+
+                # 'on_failure' 모드: 직접 다운로드가 순수 네트워크/연결 장애로 실패한 경우에만 보조 프록시로 1회 재시도
+                if (
+                    result.get("status") == "failed"
+                    and policy is not None
+                    and not getattr(task, "_is_stopped", False)
+                    and not job.options.get("_fallback_proxy_tried")
+                    and not (policy.request_kwargs.get("proxy") or "")
+                ):
+                    from config import get_fallback_proxy, mask_proxy_url
+
+                    fb_proxy = get_fallback_proxy(settings)
+                    if fb_proxy and self._is_proxy_fallback_eligible_error(
+                        result.get("error") or ""
+                    ):
+                        job.options["_fallback_proxy_tried"] = True
+                        logger.warning(
+                            "작업 %s 직접 다운로드 연결 장애(%s) -> 보조 프록시(%s)로 이어받기 재시도합니다.",
+                            job_id,
+                            result.get("error"),
+                            mask_proxy_url(fb_proxy),
+                        )
+                        on_status("직접 연결 장애 감지 -> 보조 프록시로 재시도 중...")
+                        proxy_kwargs = dict(policy.standard_kwargs)
+                        proxy_kwargs["proxy"] = fb_proxy
+                        proxy_task = DownloadTask(
+                            **proxy_kwargs,
+                            progress_callback=on_progress,
+                            status_callback=on_status,
+                        )
+                        with self._lock:
+                            if self.jobs.get(job_id) is not job or job.status != "downloading":
+                                job.thread = None
+                                self.queue.task_done()
+                                continue
+                            job.task = proxy_task
+                        result = proxy_task.run()
+                        if not isinstance(result, dict):
+                            raise ValueError("Download task returned an invalid result")
+
                 if result.get("status") == "failed" and "웹페이지(HTML)" in result.get(
                     "error", ""
                 ):
@@ -2120,6 +2330,10 @@ class DownloadManager:
                     "downloaded_bytes": part_size or job.downloaded_bytes,
                     "total_bytes": job.total_bytes,
                 }
+            finally:
+                if gofile_lock_acquired:
+                    self._gofile_last_finished_at = time.time()
+                    self._gofile_transfer_lock.release()
 
             self._finalize_job_result(job_id, job, result, task_exc)
             self.queue.task_done()

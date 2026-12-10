@@ -1,5 +1,6 @@
 """Shared HTTP engine selection and request options, independent of queue management."""
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +35,24 @@ class HttpTransferPolicy:
         effective_referer = (
             resolved_referer if resolved_referer else job.options.get("referer")
         )
+        effective_proxy = str(option("proxy") or "").strip()
+        if not effective_proxy:
+            svc_name = str(
+                resolved.get("source_service") or getattr(job, "service_name", "") or ""
+            ).strip().lower()
+            target_url_lower = str(job.resolved_url or "").lower()
+            if svc_name == "gofile" or "gofile.io" in target_url_lower:
+                effective_proxy = str(settings.get("gofile_proxy") or "").strip()
+        if not effective_proxy:
+            from config import get_active_always_proxy, get_fallback_proxy
+
+            if job.options.get("_use_fallback_proxy"):
+                effective_proxy = get_fallback_proxy(settings) or get_active_always_proxy(
+                    settings
+                )
+            else:
+                effective_proxy = get_active_always_proxy(settings)
+
         request = dict(
             url=job.resolved_url,
             dest_dir=job.download_dir,
@@ -43,12 +62,16 @@ class HttpTransferPolicy:
             cookies=option("cookies"),
             referer=effective_referer,
             allow_html=bool(option("allow_html", False)),
+            proxy=effective_proxy or None,
         )
+        # aria2c는 SOCKS 프록시를 직접 지원하지 않으므로 SOCKS 프록시 사용 시 requests 엔진 사용
+        is_socks_proxy = effective_proxy.lower().startswith(("socks5://", "socks5h://", "socks4://"))
         use_aria2 = bool(
             settings.get("aria2_http_enabled", False)
             and method == "GET"
             and not post_data
             and option("allow_parallel", True)
+            and not is_socks_proxy
             and (job.resolved_url or "").lower().startswith(("http://", "https://"))
         )
         return cls(

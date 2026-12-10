@@ -35,6 +35,7 @@ class Aria2HttpDownloadTask:
         progress_callback: Optional[Callable] = None,
         status_callback: Optional[Callable] = None,
         allow_html: bool = False,
+        proxy: str | None = None,
     ):
         self.url = url
         self.dest_dir = dest_dir
@@ -49,6 +50,7 @@ class Aria2HttpDownloadTask:
         self.progress_callback = safe_callback(progress_callback)
         self.status_callback = safe_callback(status_callback)
         self.allow_html = bool(allow_html)
+        self.proxy = (proxy or "").strip()
 
         self._process: Optional[subprocess.Popen] = None
         self._is_stopped = False
@@ -139,6 +141,9 @@ class Aria2HttpDownloadTask:
 
         if self.referer:
             cmd.append(f"--referer={self.referer}")
+
+        if self.proxy and self.proxy.lower().startswith(("http://", "https://")):
+            cmd.append(f"--all-proxy={self.proxy}")
 
         if self.cookies:
             if isinstance(self.cookies, str):
