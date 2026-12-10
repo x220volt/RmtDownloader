@@ -11,7 +11,7 @@
     - `always`(항상 프록시 경유 — 모든 리졸버 HTTP 요청 및 파일 다운로드에 적용, `localhost`/사설 LAN/Tailscale 자동 제외)와 `on_failure`(기본 직접 다운로드 · 네트워크 연결 장애/타임아웃/5xx 시에만 보조 프록시로 재시도) 두 가지 동작 모드를 지원.
   - **NAS / Docker 무손실 업데이트 및 Cloudflare WARP·VPN 사이드카 구성 (`.env.example`, `docker-compose.yml`, `docker-compose.warp.yml`, `docker-compose.vpn.yml`)**:
     - `.env` 기반 경로·환경변수 분리와 `/config/settings.json` 우선 보존 로직으로 `docker compose pull && docker compose up -d` 업데이트 시 기존 설정과 작업 기록이 손실되지 않도록 정비.
-    - 시놀로지 DSM 구형 커널(`nftables` 미지원)에서도 특수 권한 없이 동작하는 순수 유저스페이스 Cloudflare WARP 로컬 프록시 구성(`bigbugcc/warp-plus`, `docker-compose.warp.yml` 및 `--profile warp`)과 `gluetun` 전체 격리 VPN(Kill Switch + DNS-over-TLS) 템플릿(`docker-compose.vpn.yml`)을 추가.
+    - 시놀로지 DSM 구형 커널(`nftables` 미지원)에서도 특수 권한 없이 동작하는 순수 유저스페이스 Cloudflare WARP 로컬 프록시 구성(`ghcr.io/kingcc/warproxy`, `docker-compose.warp.yml` 및 `--profile warp`)과 `gluetun` 전체 격리 VPN(Kill Switch + DNS-over-TLS) 템플릿(`docker-compose.vpn.yml`)을 추가.
   - **GoFile 정책 준수 다운로드 안정화 및 월간 무료 한도 사용량 즉시 표시 (`downloader/resolvers/gofile.py`, `downloader/engine.py`, `downloader/manager.py`)**:
     - GoFile 링크에 단일 연결(`allow_parallel=False`, `max_connections=1`) 및 동시 1개 순차 다운로드(파일 간 2초 쿨다운) 정책을 적용해 `429` 빈도를 완화.
     - `HTTP 429` 응답 시 `Retry-After` 헤더 존중 및 지수 백오프를 적용하고, 월간/일간 무료 다운로드 한도 초과 본문 감지 시 불필요한 재시도 없이 현재 사용량(예: `1009.96GB/1000GB per 30 days`)을 UI에 즉시 안내하도록 개선.

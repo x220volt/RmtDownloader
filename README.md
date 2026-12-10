@@ -174,7 +174,7 @@ docker compose pull && docker compose up -d
   - `settings.json`이 생성되기 전 첫 실행 시 `AUTH_USERNAME`, `AUTH_PASSWORD` 환경변수를 지정하면 초기 비밀번호가 해시 저장되어 바로 보호됩니다.
 - **아웃바운드 다운로드 트래픽 보안 (Windows / NAS 공통 프록시 & VPN)**:
   - **Windows + Cloudflare WARP**: WARP 로컬 프록시(`socks5h://127.0.0.1:40000`) 실행 후 웹 대시보드 **⚙️ 설정 ➔ 보안**에서 `🪟 Windows WARP` 프리셋 클릭 ➔ 출구 IP 확인 후 저장.
-  - **NAS + Cloudflare WARP (시놀로지 DSM 커널 완전 호환)**: [docker-compose.warp.yml](file:///c:/_coding/remote_downloader/docker-compose.warp.yml)(또는 `docker compose --profile warp up -d`)은 순수 유저스페이스(`bigbugcc/warp-plus`) 방식을 사용해 시놀로지 DSM 구형 커널(`nftables` 미지원)에서도 특수 권한 없이 동작합니다. 실행 후 웹 대시보드 **⚙️ 설정 ➔ 보안**에서 `🐳 NAS Docker WARP`(`socks5h://warp:1080`) 선택 후 출구 IP를 확인하세요.
+  - **NAS + Cloudflare WARP (시놀로지 DSM 커널 완전 호환)**: [docker-compose.warp.yml](file:///c:/_coding/remote_downloader/docker-compose.warp.yml)(또는 `docker compose --profile warp up -d`)은 순수 유저스페이스(`ghcr.io/kingcc/warproxy`, `wgcf` + `wireproxy`) 방식을 사용해 시놀로지 DSM 구형 커널(`nftables` 미지원)에서도 특수 권한 없이 동작합니다. 실행 후 웹 대시보드 **⚙️ 설정 ➔ 보안**에서 `🐳 NAS Docker WARP`(`socks5h://warp:1080`) 선택 후 출구 IP를 확인하세요.
   - **동작 모드 선택**: **항상 프록시 경유(`always`)** 또는 **기본 직접 다운로드 · 연결 장애 시에만 프록시 재시도(`on_failure`)** 중 선택할 수 있으며, ON/OFF 스위치로 저장된 주소를 유지한 채 언제든 켜고 끌 수 있습니다.
   - **NAS 전체 격리 VPN (Kill Switch + DoT)**: 본인의 WireGuard/OpenVPN 계정으로 모든 트래픽을 완전 격리하려면 [docker-compose.vpn.yml](file:///c:/_coding/remote_downloader/docker-compose.vpn.yml)을 사용하세요.
 
