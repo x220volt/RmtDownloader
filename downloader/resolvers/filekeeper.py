@@ -92,6 +92,21 @@ class FileKeeperResolver(BaseResolver):
         filename_hint = path_parts[1] if len(path_parts) > 1 else None
 
         session = requests.Session()
+        try:
+            return self._resolve_with_session(
+                session, url, file_code_hint, filename_hint, options
+            )
+        finally:
+            session.close()
+
+    def _resolve_with_session(
+        self,
+        session: requests.Session,
+        url: str,
+        file_code_hint: str,
+        filename_hint: Optional[str],
+        options: dict | None = None,
+    ) -> dict:
         req_headers = {
             "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",

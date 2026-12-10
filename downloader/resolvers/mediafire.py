@@ -78,6 +78,12 @@ class MediaFireResolver(BaseResolver):
         logger.info(f"[MediaFire] 파일 상세 페이지 분석 시작: {url}")
 
         session = requests.Session()
+        try:
+            return self._resolve_with_session(session, url)
+        finally:
+            session.close()
+
+    def _resolve_with_session(self, session: requests.Session, url: str) -> dict:
         req_headers = {
             "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",

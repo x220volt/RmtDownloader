@@ -546,6 +546,7 @@ class GoogleDriveResolver(BaseResolver):
 
                     # 발급된 직링크 유효성 및 Quota 초과 여부 즉시 검증
                     if final_url and ("confirm=" in final_url or "uuid=" in final_url):
+                        chk_resp = None
                         try:
                             chk_resp = session.get(final_url, stream=True, timeout=10)
                             chk_ct = chk_resp.headers.get("Content-Type", "").lower()
@@ -561,6 +562,7 @@ class GoogleDriveResolver(BaseResolver):
                                     or "용량 초과" in chk_text
                                 ):
                                     chk_resp.close()
+                                    chk_resp = None
                                     api_res = self._try_resolve_via_official_api(
                                         file_id,
                                         resource_key=resource_key,
@@ -589,6 +591,7 @@ class GoogleDriveResolver(BaseResolver):
                                     or "액세스 권한 필요" in chk_text
                                 ):
                                     chk_resp.close()
+                                    chk_resp = None
                                     api_res = self._try_resolve_via_official_api(
                                         file_id,
                                         resource_key=resource_key,
@@ -608,11 +611,16 @@ class GoogleDriveResolver(BaseResolver):
                                 cl = chk_resp.headers.get("Content-Length")
                                 if cl and str(cl).isdigit():
                                     file_size = int(cl)
-                            chk_resp.close()
                         except PermissionError:
                             raise
                         except Exception as e:
                             logger.debug(f"[GoogleDriveResolver] 최종 직링크 사전 검증 중 예외 (무시): {e}")
+                        finally:
+                            if chk_resp is not None:
+                                try:
+                                    chk_resp.close()
+                                except Exception:
+                                    pass
                     else:
                         # 링크 기반 확인 토큰 추출 (#uc-download-link 등)
                         link = soup.select_one("#uc-download-link") or soup.select_one(

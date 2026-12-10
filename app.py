@@ -78,9 +78,11 @@ from config import (
     load_settings,
     mask_proxy_url,
     save_settings,
+    serialize_public_settings,
 )
 from downloader.kone_watcher import KoneWatcher
 from downloader.manager import DownloadManager
+from downloader.storage import validate_proxy_url
 from downloader.url_helper import clean_url, parse_download_candidates
 
 # 로깅 설정
@@ -337,6 +339,7 @@ def web_manifest():
 
 
 _storage_cache: dict = {"data": None, "expires_at": 0.0}
+_STORAGE_CACHE_LOCK = threading.Lock()
 
 
 def get_storage_info(download_dir: str | None = None, force_refresh: bool = False) -> dict:
@@ -350,23 +353,25 @@ def get_storage_info(download_dir: str | None = None, force_refresh: bool = Fals
         logger.warning(f"저장 폴더 생성/확인 실패 ({target_dir}): {e}")
 
     now = time.time()
-    cached = _storage_cache["data"]
+    with _STORAGE_CACHE_LOCK:
+        cached = dict(_storage_cache["data"]) if isinstance(_storage_cache["data"], dict) else None
+        expires_at = float(_storage_cache["expires_at"] or 0.0)
     if (
         not force_refresh
         and cached
         and cached.get("download_dir") == target_dir
-        and now < _storage_cache["expires_at"]
+        and now < expires_at
     ):
-        # 디스크 용량은 즉시 갱신하고 폴더 스캔 결과는 캐시 유지
+        # 디스크 용량은 즉시 갱신하고 폴더 스캔 결과는 복사본으로 안전하게 반환
         try:
             total, used, free = shutil.disk_usage(target_dir)
             cached["disk_total"] = total
             cached["disk_used"] = used
             cached["disk_free"] = free
             cached["disk_percent"] = round((used / total * 100), 1) if total > 0 else 0.0
-            return cached
         except Exception:
-            return cached
+            pass
+        return cached
 
     total, used, free = 0, 0, 0
     try:
@@ -423,8 +428,9 @@ def get_storage_info(download_dir: str | None = None, force_refresh: bool = Fals
         "file_count": file_count,
         "folder_scan_skipped": folder_scan_skipped,
     }
-    _storage_cache["data"] = dict(result)
-    _storage_cache["expires_at"] = now + scan_ttl
+    with _STORAGE_CACHE_LOCK:
+        _storage_cache["data"] = dict(result)
+        _storage_cache["expires_at"] = now + scan_ttl
     return result
 
 
@@ -1294,6 +1300,9 @@ def update_extension():
     tag_name = (data.get("tag") or data.get("tag_name") or "").strip()
     ext_id = (data.get("extension_id") or "").strip()
 
+    if tag_name and not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", tag_name):
+        return jsonify({"status": "error", "success": False, "error": "유효하지 않은 릴리즈 태그 형식입니다."}), 400
+
     # 1. 깃허브 API에서 릴리즈 정보 조회
     release_api = (
         f"https://api.github.com/repos/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}/releases/tags/{tag_name}"
@@ -1371,8 +1380,8 @@ def update_extension():
         )
 
     # 5. [보안 안전장치 2 & 3] Zip Slip 방어 및 파일 확장자 화이트리스트 검사 후 압축 해제 및 파일 맵 추출
-    forwarded_for = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-    client_ip = forwarded_for or (request.remote_addr or "")
+    # ProxyFix가 신뢰 프록시를 정규화한 request.remote_addr만 사용 (임의 X-Forwarded-For 스푸핑 차단)
+    client_ip = (request.remote_addr or "").strip()
     is_local_client = client_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
     updated_dirs: list[str] = []
@@ -1514,19 +1523,19 @@ def check_app_update():
 @login_required
 def update_app():
     """GitHub 공식 릴리즈에서 최신 RemoteDownloader.exe를 다운로드받아 안전하게 자가 업데이트 및 재시작합니다."""
-    import threading
     from urllib.parse import urlparse
 
     import requests
 
     data = request.get_json(silent=True) or {}
     tag_name = (data.get("tag") or data.get("tag_name") or "").strip()
-    ext_id = (data.get("extension_id") or "").strip()
+    if tag_name and not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", tag_name):
+        return jsonify({"status": "error", "error": "유효하지 않은 릴리즈 태그 형식입니다."}), 400
 
     is_frozen = getattr(sys, "frozen", False)
 
     # 도커(Docker/NAS) 환경 감지 시 컨테이너 전용 업데이트 안내
-    if os.path.exists("/.dockerenv") or os.environ.get("IS_DOCKER"):
+    if is_docker_env():
         return jsonify(
             {
                 "status": "info",
@@ -1767,52 +1776,12 @@ def get_settings():
     from downloader.gdrive_api import is_gdrive_oauth_configured
 
     s = load_settings()
-    # 보안상 현재 비밀번호 값은 비워서 전송
     return jsonify(
-        {
-            "port": s.get("port", 7971),
-            "download_dir": s.get("download_dir"),
-            "max_concurrent_downloads": s.get("max_concurrent_downloads", 3),
-            "gofile_token": s.get("gofile_token", ""),
-            "gofile_proxy": s.get("gofile_proxy", ""),
-            "outbound_proxy_enabled": bool(s.get("outbound_proxy_enabled", False)),
-            "outbound_proxy_mode": s.get("outbound_proxy_mode", "always"),
-            "outbound_proxy": s.get("outbound_proxy", ""),
-            "gdrive_cookie": s.get("gdrive_cookie", ""),
-            "gdrive_sid": s.get("gdrive_sid", ""),
-            "gdrive_hsid": s.get("gdrive_hsid", ""),
-            "gdrive_ssid": s.get("gdrive_ssid", ""),
-            "gdrive_client_id": s.get("gdrive_client_id", ""),
-            "gdrive_client_secret": s.get("gdrive_client_secret", ""),
-            "gdrive_oauth_connected": is_gdrive_oauth_configured(s),
-            "gdrive_account_email": s.get("gdrive_account_email", ""),
-            "gdrive_auto_copy_on_quota": bool(s.get("gdrive_auto_copy_on_quota", True)),
-            "gdrive_delete_temp_copy": bool(s.get("gdrive_delete_temp_copy", True)),
-            "terabox_cookie": s.get("terabox_cookie", ""),
-            "naver_cafe_cookie": s.get("naver_cafe_cookie", ""),
-            "terabox_password": s.get("terabox_password", ""),
-            "auto_passwords": s.get(
-                "auto_passwords", s.get("terabox_password", "")
-            ),
-            "terabox_mode": s.get("terabox_mode", "download"),
-            "terabox_save_path": s.get("terabox_save_path", "/"),
-            "auth_enabled": s.get("auth_enabled", True),
-            "auth_username": s.get("auth_username", "admin"),
-            "auto_subfolder": s.get("auto_subfolder", True),
-            "subfolder_rule": s.get("subfolder_rule", "package_or_title"),
-            "kone_auto_check": s.get("kone_auto_check", False),
-            "kone_board_url": s.get("kone_board_url", "https://kone.gg/s/retrogame"),
-            "kone_check_interval_sec": s.get("kone_check_interval_sec", 180),
-            "kone_subfolder": s.get("kone_subfolder", True),
-            "check_duplicate_url": s.get("check_duplicate_url", True),
-            "capture_source_page": s.get("capture_source_page", False),
-            "save_source_url_link": bool(s.get("save_source_url_link", False)),
-            "ignore_ssl_certs": s.get("ignore_ssl_certs", False),
-            "aria2_http_enabled": s.get("aria2_http_enabled", False),
-            "aria2_http_split": s.get("aria2_http_split", 8),
-            "session_lifetime_days": s.get("session_lifetime_days", 30),
-            "api_token": s.get("api_token") or get_or_create_api_token(),
-        }
+        serialize_public_settings(
+            s,
+            gdrive_oauth_connected=is_gdrive_oauth_configured(s),
+            api_token=s.get("api_token") or get_or_create_api_token(),
+        )
     )
 
 
@@ -1920,16 +1889,11 @@ def update_settings():
         ("gofile_proxy", "GoFile 프록시"),
         ("outbound_proxy", "전역 아웃바운드 프록시"),
     ):
-        if pkey in data and data[pkey]:
-            if not data[pkey].lower().startswith(
-                ("http://", "https://", "socks5://", "socks5h://")
-            ):
-                return jsonify(
-                    {
-                        "success": False,
-                        "error": f"{plabel} 주소는 http://, https://, socks5:// 또는 socks5h:// 형식이어야 합니다.",
-                    }
-                ), 400
+        if pkey in data:
+            try:
+                data[pkey] = validate_proxy_url(data[pkey], label=plabel)
+            except ValueError as ve:
+                return jsonify({"success": False, "error": str(ve)}), 400
 
     # OAuth 토큰/계정 이메일은 전용 OAuth 엔드포인트에서만 갱신되도록 일반 설정 저장에서 덮어쓰기 방지
     data.pop("gdrive_refresh_token", None)
@@ -1981,56 +1945,10 @@ def update_settings():
     return jsonify(
         {
             "success": True,
-            "settings": {
-                "port": updated.get("port", 7971),
-                "download_dir": updated.get("download_dir"),
-                "max_concurrent_downloads": updated.get("max_concurrent_downloads"),
-                "auth_username": updated.get("auth_username"),
-                "gofile_token": updated.get("gofile_token", ""),
-                "gofile_proxy": updated.get("gofile_proxy", ""),
-                "outbound_proxy_enabled": bool(
-                    updated.get("outbound_proxy_enabled", False)
-                ),
-                "outbound_proxy_mode": updated.get("outbound_proxy_mode", "always"),
-                "outbound_proxy": updated.get("outbound_proxy", ""),
-                "terabox_cookie": updated.get("terabox_cookie"),
-                "gdrive_cookie": updated.get("gdrive_cookie"),
-                "gdrive_sid": updated.get("gdrive_sid", ""),
-                "gdrive_hsid": updated.get("gdrive_hsid", ""),
-                "gdrive_ssid": updated.get("gdrive_ssid", ""),
-                "gdrive_client_id": updated.get("gdrive_client_id", ""),
-                "gdrive_client_secret": updated.get("gdrive_client_secret", ""),
-                "gdrive_oauth_connected": is_gdrive_oauth_configured(updated),
-                "gdrive_account_email": updated.get("gdrive_account_email", ""),
-                "gdrive_auto_copy_on_quota": bool(
-                    updated.get("gdrive_auto_copy_on_quota", True)
-                ),
-                "gdrive_delete_temp_copy": bool(
-                    updated.get("gdrive_delete_temp_copy", True)
-                ),
-                "naver_cafe_cookie": updated.get("naver_cafe_cookie"),
-                "terabox_password": updated.get("terabox_password"),
-                "auto_passwords": updated.get(
-                    "auto_passwords", updated.get("terabox_password", "")
-                ),
-                "terabox_mode": updated.get("terabox_mode"),
-                "terabox_save_path": updated.get("terabox_save_path"),
-                "auto_subfolder": updated.get("auto_subfolder"),
-                "subfolder_rule": updated.get("subfolder_rule"),
-                "kone_auto_check": updated.get("kone_auto_check"),
-                "kone_board_url": updated.get("kone_board_url"),
-                "kone_check_interval_sec": updated.get("kone_check_interval_sec"),
-                "kone_subfolder": updated.get("kone_subfolder"),
-                "check_duplicate_url": updated.get("check_duplicate_url"),
-                "capture_source_page": updated.get("capture_source_page", False),
-                "save_source_url_link": bool(
-                    updated.get("save_source_url_link", False)
-                ),
-                "ignore_ssl_certs": updated.get("ignore_ssl_certs", False),
-                "aria2_http_enabled": updated.get("aria2_http_enabled", False),
-                "aria2_http_split": updated.get("aria2_http_split", 8),
-                "session_lifetime_days": updated.get("session_lifetime_days", 30),
-            },
+            "settings": serialize_public_settings(
+                updated,
+                gdrive_oauth_connected=is_gdrive_oauth_configured(updated),
+            ),
         }
     )
 
@@ -2125,9 +2043,19 @@ def gdrive_oauth_callback():
 
     def _render_popup_html(ok: bool, title: str, msg: str, email: str = "") -> tuple[str, int]:
         color = "#34d399" if ok else "#f87171"
-        payload_js = json.dumps(
-            {"type": "gdrive-oauth-done", "success": ok, "message": msg, "email": email},
-            ensure_ascii=False,
+        payload_js = (
+            json.dumps(
+                {
+                    "type": "gdrive-oauth-done",
+                    "success": ok,
+                    "message": msg,
+                    "email": email,
+                },
+                ensure_ascii=False,
+            )
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
         )
         body = f"""<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><title>{_html.escape(title)}</title>
@@ -2142,7 +2070,10 @@ button {{ background: #3b82f6; color: #fff; border: none; border-radius: 8px; pa
 <p>{_html.escape(msg)}</p>
 <button onclick="window.close()">창 닫기</button>
 </div><script>
-try {{ if (window.opener) window.opener.postMessage({payload_js}, '*'); }} catch (e) {{}}
+try {{
+  var targetOrigin = (window.location && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+  if (window.opener) window.opener.postMessage({payload_js}, targetOrigin);
+}} catch (e) {{}}
 { "setTimeout(function(){ try { window.close(); } catch(e){} }, 1800);" if ok else "" }
 </script></body></html>"""
         return body, (200 if ok else 400)
@@ -2412,15 +2343,10 @@ def test_network_egress():
     else:
         proxy_url = get_outbound_proxy(load_settings())
 
-    if proxy_url and not proxy_url.lower().startswith(
-        ("http://", "https://", "socks5://", "socks5h://")
-    ):
-        return jsonify(
-            {
-                "success": False,
-                "error": "프록시 주소는 http://, https://, socks5:// 또는 socks5h:// 형식이어야 합니다.",
-            }
-        ), 400
+    try:
+        proxy_url = validate_proxy_url(proxy_url, label="프록시")
+    except ValueError as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
 
     proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
     t0 = time.time()
@@ -2475,7 +2401,7 @@ def open_download_folder():
         return jsonify(
             {"success": False, "error": "다운로드 경로가 설정되지 않았습니다."}
         ), 400
-    if os.path.exists("/.dockerenv") or os.environ.get("IS_DOCKER"):
+    if is_docker_env():
         return jsonify(
             {
                 "success": True,
@@ -2511,9 +2437,13 @@ def download_extension_zip():
         )
 
     ext_dir = os.path.join(BASE_DIR, "extension")
+    if not os.path.isdir(ext_dir):
+        return jsonify(
+            {"success": False, "error": "확장 프로그램 리소스를 찾을 수 없습니다."}
+        ), 404
     memory_file = io.BytesIO()
     with zipfile.ZipFile(memory_file, "w", zipfile.ZIP_DEFLATED) as zf:
-        for root, dirs, files in os.walk(ext_dir):
+        for root, _dirs, files in os.walk(ext_dir):
             for file in files:
                 abs_path = os.path.join(root, file)
                 rel_path = os.path.relpath(abs_path, ext_dir)
@@ -2571,9 +2501,10 @@ def ensure_single_instance():
     if sys.platform == "win32":
         import ctypes
 
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         mutex_name = "Local\\RemoteDownloader_SingleInstance_Mutex"
-        handle = ctypes.windll.kernel32.CreateMutexW(None, False, mutex_name)
-        if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        handle = kernel32.CreateMutexW(None, False, mutex_name)
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
             print("\n" + "=" * 65)
             print("⚠️  [경고] 원격 다운로더 (Remote Downloader)가 이미 실행 중입니다!")
             print("    다른 터미널 창 또는 백그라운드 프로세스에서 서버가 이미 동작하고 있습니다.")
@@ -2609,8 +2540,17 @@ def ensure_single_instance():
                 logging.getLogger(__name__).warning("싱글 인스턴스 파일 락 획득 실패 (무시됨): %s", lock_err)
 
 
+_SHUTDOWN_LOCK = threading.Lock()
+_SHUTDOWN_DONE = False
+
+
 def shutdown_server():
-    """서버 종료 시 백그라운드 워커 및 상태를 안전하게 저장하고 정리합니다."""
+    """서버 종료 시 백그라운드 워커 및 상태를 안전하게 저장하고 정리합니다 (중복 호출 방지)."""
+    global _SHUTDOWN_DONE
+    with _SHUTDOWN_LOCK:
+        if _SHUTDOWN_DONE:
+            return
+        _SHUTDOWN_DONE = True
     logger.info("원격 다운로더 서버를 정상 종료합니다...")
     try:
         kone_watcher.stop()

@@ -85,6 +85,14 @@ class TeeTeeTeeResolver(BaseResolver):
                 slug = qs["project"][0].lower()
 
         session = requests.Session()
+        try:
+            return self._resolve_with_session(session, url, parsed, slug)
+        finally:
+            session.close()
+
+    def _resolve_with_session(
+        self, session: requests.Session, url: str, parsed, slug: str
+    ) -> dict[str, Any]:
         session.headers.update({
             "User-Agent": USER_AGENT,
             "Referer": "https://teeteetee-korean.com/",
@@ -145,38 +153,41 @@ class TeeTeeTeeResolver(BaseResolver):
         try:
             logger.info(f"[TeeTeeTeeResolver] 모바일 xdelta 엔드포인트 확인: {mobile_api}")
             r = session.get(mobile_api, stream=True, timeout=10)
-            if r.status_code == 200:
-                cd = r.headers.get("Content-Disposition", "")
-                if cd and "attachment" in cd.lower():
-                    fn = _extract_filename_from_cd(cd)
-                    cl = r.headers.get("Content-Length")
-                    return {
-                        "url": mobile_api,
-                        "filename": sanitize_filename(fn or f"{slug}.xdelta"),
-                        "size": int(cl) if cl and cl.isdigit() else None,
-                        "headers": {
-                            "User-Agent": USER_AGENT,
-                            "Referer": url,
-                        },
-                        "subfolder": subfolder_name,
-                        "article_title": clean_title,
-                        "source_service": "TeeTeeTee",
-                        "source_page_url": url,
-                    }
-            elif r.status_code == 503:
-                try:
-                    meta_r = session.get(
-                        f"https://teeteetee-korean.com/api/patch-releases?project={slug}",
-                        timeout=5,
-                    )
-                    if meta_r.status_code == 200:
-                        meta_data = meta_r.json()
-                        delivery = meta_data.get("manifest", {}).get("delivery", {})
-                        exclusion_reason = (
-                            delivery.get("mobileExclusionReason") or r.text.strip()
+            try:
+                if r.status_code == 200:
+                    cd = r.headers.get("Content-Disposition", "")
+                    if cd and "attachment" in cd.lower():
+                        fn = _extract_filename_from_cd(cd)
+                        cl = r.headers.get("Content-Length")
+                        return {
+                            "url": mobile_api,
+                            "filename": sanitize_filename(fn or f"{slug}.xdelta"),
+                            "size": int(cl) if cl and cl.isdigit() else None,
+                            "headers": {
+                                "User-Agent": USER_AGENT,
+                                "Referer": url,
+                            },
+                            "subfolder": subfolder_name,
+                            "article_title": clean_title,
+                            "source_service": "TeeTeeTee",
+                            "source_page_url": url,
+                        }
+                elif r.status_code == 503:
+                    try:
+                        meta_r = session.get(
+                            f"https://teeteetee-korean.com/api/patch-releases?project={slug}",
+                            timeout=5,
                         )
-                except Exception:
-                    exclusion_reason = r.text.strip()
+                        if meta_r.status_code == 200:
+                            meta_data = meta_r.json()
+                            delivery = meta_data.get("manifest", {}).get("delivery", {})
+                            exclusion_reason = (
+                                delivery.get("mobileExclusionReason") or r.text.strip()
+                            )
+                    except Exception:
+                        exclusion_reason = r.text.strip()
+            finally:
+                r.close()
         except Exception as e:
             logger.debug(f"[TeeTeeTeeResolver] 모바일 API 확인 실패 (폴백 시도): {e}")
 
@@ -209,24 +220,27 @@ class TeeTeeTeeResolver(BaseResolver):
         try:
             logger.info(f"[TeeTeeTeeResolver] 레거시 xdelta 엔드포인트 확인: {legacy_url}")
             r = session.get(legacy_url, stream=True, timeout=10)
-            if r.status_code == 200:
-                cd = r.headers.get("Content-Disposition", "")
-                if cd and "attachment" in cd.lower():
-                    fn = _extract_filename_from_cd(cd)
-                    cl = r.headers.get("Content-Length")
-                    return {
-                        "url": legacy_url,
-                        "filename": sanitize_filename(fn or f"{slug}.xdelta"),
-                        "size": int(cl) if cl and cl.isdigit() else None,
-                        "headers": {
-                            "User-Agent": USER_AGENT,
-                            "Referer": url,
-                        },
-                        "subfolder": subfolder_name,
-                        "article_title": clean_title,
-                        "source_service": "TeeTeeTee",
-                        "source_page_url": url,
-                    }
+            try:
+                if r.status_code == 200:
+                    cd = r.headers.get("Content-Disposition", "")
+                    if cd and "attachment" in cd.lower():
+                        fn = _extract_filename_from_cd(cd)
+                        cl = r.headers.get("Content-Length")
+                        return {
+                            "url": legacy_url,
+                            "filename": sanitize_filename(fn or f"{slug}.xdelta"),
+                            "size": int(cl) if cl and cl.isdigit() else None,
+                            "headers": {
+                                "User-Agent": USER_AGENT,
+                                "Referer": url,
+                            },
+                            "subfolder": subfolder_name,
+                            "article_title": clean_title,
+                            "source_service": "TeeTeeTee",
+                            "source_page_url": url,
+                        }
+            finally:
+                r.close()
         except Exception as e:
             logger.debug(f"[TeeTeeTeeResolver] 레거시 API 확인 실패: {e}")
 

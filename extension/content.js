@@ -59,7 +59,6 @@
   let clipboardPromptEnabled = true;
   let hideTimer = null;
   let copyTimer = null;
-  let clipboardCheckTimers = [];
   let lastPromptRawText = "";
   let lastPromptAt = 0;
   let lastShownRetroDbToastKey = "";
@@ -220,7 +219,8 @@
 
   function isRemoteDownloaderDashboard() {
     return Boolean(
-      document.getElementById("jobsContainer") && document.getElementById("urlInput")
+      (document.getElementById("jobsList") || document.getElementById("jobsContainer")) &&
+        document.getElementById("urlInput")
     );
   }
 
@@ -1092,32 +1092,6 @@
     return { ok: shown, reason: shown ? "shown" : "no_container" };
   }
 
-  function clearClipboardCheckTimers() {
-    while (clipboardCheckTimers.length > 0) {
-      clearTimeout(clipboardCheckTimers.pop());
-    }
-  }
-
-  function requestBackgroundClipboardCheck() {
-    if (!clipboardPromptEnabled || isRemoteDownloaderDashboard()) return;
-    try {
-      chrome.runtime.sendMessage({ action: "checkClipboardNow" }, () => {
-        void chrome.runtime.lastError;
-      });
-    } catch (e) {}
-  }
-
-  function scheduleClipboardCheck() {
-    if (!clipboardPromptEnabled || isRemoteDownloaderDashboard()) return;
-    clearClipboardCheckTimers();
-    for (const delay of [80, 450, 1100]) {
-      const tid = setTimeout(() => {
-        requestBackgroundClipboardCheck();
-      }, delay);
-      clipboardCheckTimers.push(tid);
-    }
-  }
-
   function onCopyEvent(event) {
     if (isRemoteDownloaderDashboard()) return;
 
@@ -1177,10 +1151,6 @@
     captureRetroDbContextFromEvent(event);
   }
 
-  function onContextMenuEvent() {
-    // 백그라운드 클립보드 폴링을 사용하지 않습니다.
-  }
-
   function onRuntimeMessage(request, _sender, sendResponse) {
     if (!request || request.action !== "showClipboardToast") {
       return false;
@@ -1194,7 +1164,6 @@
   document.addEventListener("copy", onCopyEvent, true);
   document.addEventListener("click", onClickEvent, true);
   document.addEventListener("auxclick", onAuxClickEvent, true);
-  document.addEventListener("contextmenu", onContextMenuEvent, true);
 
   checkPendingRetroDbArrival();
 
@@ -1208,7 +1177,6 @@
     document.removeEventListener("copy", onCopyEvent, true);
     document.removeEventListener("click", onClickEvent, true);
     document.removeEventListener("auxclick", onAuxClickEvent, true);
-    document.removeEventListener("contextmenu", onContextMenuEvent, true);
     try {
       if (chrome.storage && chrome.storage.onChanged) {
         chrome.storage.onChanged.removeListener(onStorageChanged);
@@ -1223,7 +1191,6 @@
       clearTimeout(copyTimer);
       copyTimer = null;
     }
-    clearClipboardCheckTimers();
     removeToast();
   };
 })();

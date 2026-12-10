@@ -53,16 +53,17 @@ def sync_version_files(version: str) -> str:
     )
     cfg_path.write_text(cfg_text, encoding="utf-8")
 
-    # 2. templates/index.html
-    idx_path = ROOT_DIR / "templates" / "index.html"
-    if idx_path.exists():
-        idx_text = idx_path.read_text(encoding="utf-8")
-        idx_text = re.sub(
-            r"default\('v\d+\.\d+\.\d+'\)",
-            f"default('{vtag}')",
-            idx_text,
-        )
-        idx_path.write_text(idx_text, encoding="utf-8")
+    # 2. templates/index.html 및 templates/login.html
+    for tpl_name in ("index.html", "login.html"):
+        tpl_path = ROOT_DIR / "templates" / tpl_name
+        if tpl_path.exists():
+            tpl_text = tpl_path.read_text(encoding="utf-8")
+            tpl_text = re.sub(
+                r"default\('v\d+\.\d+\.\d+'\)",
+                f"default('{vtag}')",
+                tpl_text,
+            )
+            tpl_path.write_text(tpl_text, encoding="utf-8")
 
     # 3. extension/manifest.json
     manifest_path = EXT_DIR / "manifest.json"
@@ -208,6 +209,10 @@ def build_pyinstaller_exe(version_tag: str) -> Path:
         "downloader.aria2_http_engine",
         "--hidden-import",
         "downloader.gdrive_api",
+        "--hidden-import",
+        "downloader.storage",
+        "--hidden-import",
+        "downloader.error_classifier",
         "--hidden-import",
         "downloader.resolvers",
         "--collect-submodules",

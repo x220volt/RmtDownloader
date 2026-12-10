@@ -7,7 +7,6 @@ import urllib.parse
 from typing import Any
 
 import requests
-from bs4 import BeautifulSoup
 
 from ..engine import sanitize_filename, sanitize_folder_name
 from .base import BaseResolver
@@ -63,29 +62,32 @@ class HangulteoResolver(BaseResolver):
                 "특정 게임 패치 페이지 링크(예: https://hangulteo.com/lhzero)를 입력해주세요."
             )
 
-        session = requests.Session()
-        session.headers.update({
-            "User-Agent": USER_AGENT,
-            "Referer": "https://hangulteo.com/",
-        })
-
         target_url = f"https://hangulteo.com/{patch_id}"
         logger.info(f"[HangulteoResolver] 한글터 페이지 요청: {target_url}")
-        resp = session.get(target_url, timeout=15)
-        if resp.status_code == 404:
-            raise FileNotFoundError(
-                f"한글터 패치 페이지를 찾을 수 없습니다 (404 Not Found): {target_url}"
-            )
-        resp.raise_for_status()
+        session = requests.Session()
+        try:
+            session.headers.update({
+                "User-Agent": USER_AGENT,
+                "Referer": "https://hangulteo.com/",
+            })
+            resp = session.get(target_url, timeout=15)
+            if resp.status_code == 404:
+                raise FileNotFoundError(
+                    f"한글터 패치 페이지를 찾을 수 없습니다 (404 Not Found): {target_url}"
+                )
+            resp.raise_for_status()
+            resp_text = resp.text
+        finally:
+            session.close()
 
         # HTML 내 window.__DATA 추출
         m = re.search(
             r"window\.__DATA\s*=\s*(\{.*?\});\s*(?:window\.|\n|</script>)",
-            resp.text,
+            resp_text,
             re.DOTALL,
         )
         if not m:
-            m = re.search(r"window\.__DATA\s*=\s*(\{.*)", resp.text)
+            m = re.search(r"window\.__DATA\s*=\s*(\{.*)", resp_text)
         if not m:
             raise RuntimeError("한글터 페이지에서 패치 데이터(window.__DATA)를 추출할 수 없습니다.")
 

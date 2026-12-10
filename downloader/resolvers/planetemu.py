@@ -69,6 +69,14 @@ class PlanetEmuResolver(BaseResolver):
             }
 
         session = requests.Session()
+        try:
+            return self._resolve_with_session(session, url, base_origin)
+        finally:
+            session.close()
+
+    def _resolve_with_session(
+        self, session: requests.Session, url: str, base_origin: str
+    ) -> dict:
         headers = {
             "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",

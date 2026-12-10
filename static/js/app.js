@@ -50,10 +50,6 @@ const settingMaxWorkers = document.getElementById('settingMaxWorkers');
 const settingGofileToken = document.getElementById('settingGofileToken');
 const settingTeraboxCookie = document.getElementById('settingTeraboxCookie');
 const settingNaverCafeCookie = document.getElementById('settingNaverCafeCookie');
-const settingGdriveCookie = document.getElementById('settingGdriveCookie');
-const settingGdriveSid = document.getElementById('settingGdriveSid');
-const settingGdriveHsid = document.getElementById('settingGdriveHsid');
-const settingGdriveSsid = document.getElementById('settingGdriveSsid');
 const toastContainer = document.getElementById('toastContainer');
 
 // ==========================================
@@ -67,7 +63,17 @@ document.addEventListener('DOMContentLoaded', () => {
   initSSE();
   initTabs();
   initEvents();
+  initGdriveOauthEvents();
   checkAppUpdate();
+});
+
+window.addEventListener('pagehide', () => {
+  if (sseSource) {
+    try {
+      sseSource.close();
+    } catch (e) {}
+    sseSource = null;
+  }
 });
 
 async function initAddons() {
@@ -665,22 +671,6 @@ function getFilteredJobs() {
   return filtered;
 }
 
-function checkEmptyState() {
-  const filtered = getFilteredJobs();
-  if (filtered.length === 0) {
-    if (!jobsList.contains(emptyState)) {
-      jobsList.appendChild(emptyState);
-    }
-    emptyState.style.display = 'flex';
-    updateEmptyStateText();
-  } else {
-    emptyState.style.display = 'none';
-  }
-  if (jobsPaginationWrapper) {
-    jobsPaginationWrapper.style.display = filtered.length > pageSize ? 'flex' : 'none';
-  }
-}
-
 function getDomainFromUrl(url) {
   try {
     const u = new URL(url);
@@ -704,14 +694,31 @@ function escapeJsString(str) {
     .replace(/\\/g, '\\\\')
     .replace(/'/g, "\\'")
     .replace(/"/g, '&quot;')
+    .replace(/`/g, '\\`')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/&/g, '&amp;')
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '');
 }
 
-window.copyTextToClipboard = async function (text, btn) {
+window.copyTextToClipboard = async function (text, btn, customToast = '') {
   if (!text) return;
   try {
-    await navigator.clipboard.writeText(text);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (!copied) throw new Error('execCommand copy failed');
+    }
     if (btn) {
       const origText = btn.innerHTML;
       btn.innerHTML = '✓ 복사됨';
@@ -719,7 +726,7 @@ window.copyTextToClipboard = async function (text, btn) {
         btn.innerHTML = origText;
       }, 1500);
     }
-    showToast('클립보드에 복사되었습니다.');
+    showToast(customToast || '클립보드에 복사되었습니다.');
   } catch (err) {
     console.error('클립보드 복사 실패:', err);
     showToast('복사에 실패했습니다.', true);
@@ -727,11 +734,12 @@ window.copyTextToClipboard = async function (text, btn) {
 };
 
 document.addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-copy-url]');
+  const btn = e.target.closest('[data-copy-url], [data-copy-text]');
   if (btn) {
-    const text = btn.getAttribute('data-copy-url');
+    const text = btn.getAttribute('data-copy-url') || btn.getAttribute('data-copy-text');
+    const customToast = btn.getAttribute('data-copy-toast') || '';
     if (text) {
-      window.copyTextToClipboard(text, btn);
+      window.copyTextToClipboard(text, btn, customToast);
     }
   }
 });
@@ -753,14 +761,13 @@ function createJobCard(job) {
   const safeOriginalUrl = safeLinkUrl(job.original_url);
 
   // 서브폴더명 추출
-  let subfolderName = '';
-  if (job.download_dir && serverInfo && serverInfo.download_dir) {
-    const normJobDir = job.download_dir.replace(/\\/g, '/').replace(/\/+$/, '');
-    const normBaseDir = serverInfo.download_dir.replace(/\\/g, '/').replace(/\/+$/, '');
-    if (normJobDir.startsWith(normBaseDir) && normJobDir.length > normBaseDir.length) {
-      subfolderName = normJobDir.slice(normBaseDir.length).replace(/^\/+/, '');
-    }
-  }
+  const subfolderName = extractSubfolderLabel(job);
+  const jobIdJs = escapeJsString(job.id);
+  const jobIdAttr = escapeHtml(job.id);
+  const bytesDisplay = isCloud && job.status === 'completed'
+    ? escapeHtml(job.total_str || formatBytes(job.total_bytes))
+    : `${escapeHtml(job.downloaded_str || '0 B')} / ${escapeHtml(job.total_str || '알 수 없음')}`;
+  const resumeSizeText = escapeHtml(job.downloaded_str || formatBytes(job.downloaded_bytes));
 
   // 타임스탬프 라벨 및 툴팁
   let timeLabel = '';
@@ -812,19 +819,19 @@ function createJobCard(job) {
 
     <div class="progress-bar-container ${job.status === 'completed' ? 'completed' : ''}">
       <div class="progress-bar-fill ${isResolving ? 'indeterminate' : ''} ${job.status}" 
-           id="prog-fill-${job.id}" 
+           id="prog-fill-${jobIdAttr}" 
            style="width: ${progressPercent}%"></div>
     </div>
 
     <div class="job-meta">
       <div class="job-meta-left">
-        <span class="job-status-badge ${statusBadge.className}" id="status-badge-${job.id}">${statusBadge.text}</span>
-        <span class="job-bytes" id="bytes-${job.id}">${isCloud && job.status === 'completed' ? (job.total_str || formatBytes(job.total_bytes)) : ((job.downloaded_str || '0 B') + ' / ' + (job.total_str || '알 수 없음'))}</span>
+        <span class="job-status-badge ${statusBadge.className}" id="status-badge-${jobIdAttr}">${statusBadge.text}</span>
+        <span class="job-bytes" id="bytes-${jobIdAttr}">${bytesDisplay}</span>
       </div>
       <div class="job-meta-right">
-        ${job.status === 'downloading' ? `<span class="job-speed" id="speed-${job.id}">${job.speed_str}</span>` : ''}
-        ${job.status === 'downloading' && job.eta_str ? `<span class="job-eta" id="eta-${job.id}">남음: ${job.eta_str}</span>` : ''}
-        <span class="job-time" id="time-${job.id}" title="${escapeHtml(fullTimeTooltip)}">
+        ${job.status === 'downloading' ? `<span class="job-speed" id="speed-${jobIdAttr}">${escapeHtml(job.speed_str || '')}</span>` : ''}
+        ${job.status === 'downloading' && job.eta_str ? `<span class="job-eta" id="eta-${jobIdAttr}">남음: ${escapeHtml(job.eta_str)}</span>` : ''}
+        <span class="job-time" id="time-${jobIdAttr}" title="${escapeHtml(fullTimeTooltip)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="time-icon">
             <circle cx="12" cy="12" r="10"></circle>
             <polyline points="12 6 12 12 16 14"></polyline>
@@ -837,13 +844,13 @@ function createJobCard(job) {
       <div class="job-error-text">
         <div class="job-error-header">
           <span>${job.status === 'queued' ? '⚠️ 다운로드 일시 중단 (재시도 대기)' : (job.error_message && job.error_message.includes('중복') ? '⚠️ 중복 다운로드 제외' : '❌ 다운로드 실패')}</span>
-          ${(job.downloaded_bytes && job.downloaded_bytes > 0) ? `<span class="job-resume-tag" title="이전에 다운로드된 데이터(${job.downloaded_str || formatBytes(job.downloaded_bytes)})가 보관되어 이어받기가 가능합니다">📦 이어받기 가능 (${job.downloaded_str || formatBytes(job.downloaded_bytes)})</span>` : ''}
+          ${(job.downloaded_bytes && job.downloaded_bytes > 0) ? `<span class="job-resume-tag" title="이전에 다운로드된 데이터(${resumeSizeText})가 보관되어 이어받기가 가능합니다">📦 이어받기 가능 (${resumeSizeText})</span>` : ''}
           ${displaySource ? `
             <span class="job-error-source">
               [출처: ${sourceHref ? `<a href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer" class="job-error-link">${escapeHtml(displaySource)} ↗</a>` : escapeHtml(displaySource)}]
             </span>` : ''}
-          <button type="button" class="btn-retry-mini" onclick="retryJob('${job.id}')" title="이 작업을 다시 다운로드합니다">${(job.downloaded_bytes && job.downloaded_bytes > 0) ? '🔄 이어받기 (재시도)' : '🔄 다시 다운로드'}</button>
-          ${isForceDownloadEligible(job) ? `<button type="button" class="btn-force-dl-mini" onclick="forceDownloadJob('${job.id}')" title="HTML/콘텐츠 차단을 무시하고 파일을 강제 다운로드합니다">⚡ 강제 다운로드</button>` : ''}
+          <button type="button" class="btn-retry-mini" onclick="retryJob('${jobIdJs}')" title="이 작업을 다시 다운로드합니다">${(job.downloaded_bytes && job.downloaded_bytes > 0) ? '🔄 이어받기 (재시도)' : '🔄 다시 다운로드'}</button>
+          ${isForceDownloadEligible(job) ? `<button type="button" class="btn-force-dl-mini" onclick="forceDownloadJob('${jobIdJs}')" title="HTML/콘텐츠 차단을 무시하고 파일을 강제 다운로드합니다">⚡ 강제 다운로드</button>` : ''}
         </div>
         ${job.original_url ? `
           <div class="job-error-link-row">
@@ -1020,7 +1027,7 @@ function createGroupJobCard(group) {
           ${showChildErr ? `
             <div class="job-group-child-error">
               <span class="job-group-child-error-msg">${escapeHtml(child.error_message)}</span>
-              ${isForceDownloadEligible(child) ? `<button type="button" class="btn-force-dl-mini compact" onclick="forceDownloadJob('${child.id}')" title="HTML/콘텐츠 차단을 무시하고 강제 다운로드">⚡ 강제 다운로드</button>` : ''}
+              ${isForceDownloadEligible(child) ? `<button type="button" class="btn-force-dl-mini compact" onclick="forceDownloadJob('${escapeJsString(child.id)}')" title="HTML/콘텐츠 차단을 무시하고 강제 다운로드">⚡ 강제 다운로드</button>` : ''}
             </div>` : ''}
         </div>
       `;
@@ -1154,39 +1161,40 @@ function updateJobProgressOnly(data) {
 }
 
 function renderActionButtons(job) {
+  const jid = escapeJsString(job.id);
   let btns = '';
 
   if (job.status === 'downloading') {
-    btns += `<button class="action-btn" onclick="pauseJob('${job.id}')" title="일시정지">
+    btns += `<button class="action-btn" onclick="pauseJob('${jid}')" title="일시정지">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
     </button>`;
   } else if (job.status === 'paused') {
-    btns += `<button class="action-btn" onclick="resumeJob('${job.id}')" title="재개">
+    btns += `<button class="action-btn" onclick="resumeJob('${jid}')" title="재개">
       <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
     </button>`;
   } else if (job.status === 'failed' || job.status === 'cancelled') {
     const isResume = (job.downloaded_bytes && job.downloaded_bytes > 0);
     if (isForceDownloadEligible(job)) {
-      btns += `<button class="action-btn force-dl" onclick="forceDownloadJob('${job.id}')" title="HTML/콘텐츠 차단을 무시하고 강제 다운로드">
+      btns += `<button class="action-btn force-dl" onclick="forceDownloadJob('${jid}')" title="HTML/콘텐츠 차단을 무시하고 강제 다운로드">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
       </button>`;
     }
-    btns += `<button class="action-btn" onclick="retryJob('${job.id}')" title="${isResume ? '이어받기 (다시 시도)' : '다시 시도'}">
+    btns += `<button class="action-btn" onclick="retryJob('${jid}')" title="${isResume ? '이어받기 (다시 시도)' : '다시 시도'}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
     </button>`;
   } else if (job.status === 'completed') {
-    btns += `<button class="action-btn" onclick="retryJob('${job.id}')" title="다시 다운로드">
+    btns += `<button class="action-btn" onclick="retryJob('${jid}')" title="다시 다운로드">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
     </button>`;
   }
 
   if (['downloading', 'queued', 'resolving', 'paused'].includes(job.status)) {
-    btns += `<button class="action-btn" onclick="cancelJob('${job.id}')" title="취소">
+    btns += `<button class="action-btn" onclick="cancelJob('${jid}')" title="취소">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
     </button>`;
   }
 
-  btns += `<button class="action-btn delete" onclick="deleteJob('${job.id}')" title="목록에서 삭제">
+  btns += `<button class="action-btn delete" onclick="deleteJob('${jid}')" title="목록에서 삭제">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
   </button>`;
 
@@ -1232,6 +1240,7 @@ function getServiceTagClass(service) {
   if (lower.includes('filekeeper')) return 'badge-filekeeper';
   if (lower.includes('datanodes')) return 'badge-datanodes';
   if (lower.includes('buzzheavier') || lower.includes('bzzhr')) return 'badge-buzzheavier';
+  if (lower.includes('akirabox')) return 'badge-akirabox';
   if (lower.includes('pixeldrain')) return 'badge-pixeldrain';
   if (lower.includes('rootz')) return 'badge-rootz';
   if (lower.includes('github')) return 'badge-github';
@@ -1905,47 +1914,19 @@ function initEvents() {
       }
     });
   }
-  if (false) {
-    (() => {
-      try {
-      } finally {
-      }
-    });
-  }
 
-  // 크롬 확장 모달
-  const extensionBtn = document.getElementById('extensionBtn');
-  const extensionModal = document.getElementById('extensionModal');
-  const closeExtensionModal = document.getElementById('closeExtensionModal');
-
-  if (extensionBtn && extensionModal) {
-    extensionBtn.addEventListener('click', () => {
-      extensionModal.classList.add('show');
-    });
-  }
-  if (closeExtensionModal && extensionModal) {
-    closeExtensionModal.addEventListener('click', () => extensionModal.classList.remove('show'));
-  }
-
-  // 스마트폰 모달 초기화
+  // 스마트폰 연동 안내 필드 초기화
   initIphoneModal();
 
   // 모달 배경 클릭 시 닫기
-  const iphoneModal = document.getElementById('iphoneModal');
-  [settingsModal, extensionModal, iphoneModal].forEach((m) => {
-    if (m) {
-      m.addEventListener('click', (e) => {
-        if (e.target === m) m.classList.remove('show');
-      });
-    }
-  });
+  if (settingsModal) {
+    settingsModal.addEventListener('click', (e) => {
+      if (e.target === settingsModal) settingsModal.classList.remove('show');
+    });
+  }
 }
 
 function initIphoneModal() {
-  const iphoneBtn = document.getElementById('iphoneBtn');
-  const iphoneQuickBtn = document.getElementById('iphoneQuickBtn');
-  const iphoneModal = document.getElementById('iphoneModal');
-  const closeIphoneModal = document.getElementById('closeIphoneModal');
   const shortcutPreview = document.getElementById('shortcutUrlPreview');
   const bookmarkletPreview = document.getElementById('bookmarkletCodePreview');
   const androidBookmarkletPreview = document.getElementById('androidBookmarkletPreview');
@@ -1986,17 +1967,6 @@ function initIphoneModal() {
   }
 
   window.updateIphoneFields = updateIphoneFields;
-
-  function openIphoneModal() {
-    updateIphoneFields();
-    if (iphoneModal) iphoneModal.classList.add('show');
-  }
-
-  if (iphoneBtn) iphoneBtn.addEventListener('click', openIphoneModal);
-  if (iphoneQuickBtn) iphoneQuickBtn.addEventListener('click', openIphoneModal);
-  if (closeIphoneModal && iphoneModal) {
-    closeIphoneModal.addEventListener('click', () => iphoneModal.classList.remove('show'));
-  }
 
   // 탭 전환
   const iphoneTabs = document.querySelectorAll('[data-iphone-tab]');
@@ -2069,38 +2039,57 @@ function switchTab(tab) {
 }
 
 // 작업 제어 API 호출 함수들
+async function runJobApiAction(url, method = 'POST', body = null, errorLabel = '작업 처리에 실패했습니다.') {
+  try {
+    const opts = { method };
+    if (body !== null) {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || errorLabel, true);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    showToast(`${errorLabel} (${err.message})`, true);
+    return false;
+  }
+}
+
 window.pauseJob = async function (id) {
-  await fetch(`/api/jobs/${id}/pause`, { method: 'POST' });
+  await runJobApiAction(`/api/jobs/${id}/pause`, 'POST', null, '일시정지 요청 실패');
 };
 
 window.resumeJob = async function (id) {
-  await fetch(`/api/jobs/${id}/resume`, { method: 'POST' });
+  await runJobApiAction(`/api/jobs/${id}/resume`, 'POST', null, '재개 요청 실패');
 };
 
 window.cancelJob = async function (id) {
-  await fetch(`/api/jobs/${id}/cancel`, { method: 'POST' });
+  await runJobApiAction(`/api/jobs/${id}/cancel`, 'POST', null, '취소 요청 실패');
 };
 
 window.retryJob = async function (id) {
-  await fetch(`/api/jobs/${id}/retry`, { method: 'POST' });
+  await runJobApiAction(`/api/jobs/${id}/retry`, 'POST', null, '재시도 요청 실패');
 };
 
 window.forceDownloadJob = async function (id) {
-  const res = await fetch(`/api/jobs/${id}/retry`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ force: true, allow_html: true }),
-  });
-  if (res.ok) {
+  const ok = await runJobApiAction(
+    `/api/jobs/${id}/retry`,
+    'POST',
+    { force: true, allow_html: true },
+    '강제 다운로드 요청에 실패했습니다.'
+  );
+  if (ok) {
     showToast('HTML/콘텐츠 차단을 무시하고 강제 다운로드를 시작합니다.');
-  } else {
-    showToast('강제 다운로드 요청에 실패했습니다.', true);
   }
 };
 
 window.deleteJob = async function (id) {
   if (confirm('이 작업을 목록에서 삭제하시겠습니까?')) {
-    await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
+    await runJobApiAction(`/api/jobs/${id}`, 'DELETE', null, '작업 삭제 실패');
   }
 };
 
@@ -2132,41 +2121,45 @@ window.toggleJobGroup = function (groupId) {
 
 window.pauseGroup = async function (groupId) {
   const targets = getGroupJobs(groupId).filter((j) => ['downloading', 'queued'].includes(j.status));
-  await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/pause`, { method: 'POST' })));
+  await Promise.all(targets.map((j) => runJobApiAction(`/api/jobs/${j.id}/pause`, 'POST', null, '일시정지 요청 실패')));
 };
 
 window.resumeGroup = async function (groupId) {
   const targets = getGroupJobs(groupId).filter((j) => j.status === 'paused');
-  await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/resume`, { method: 'POST' })));
+  await Promise.all(targets.map((j) => runJobApiAction(`/api/jobs/${j.id}/resume`, 'POST', null, '재개 요청 실패')));
 };
 
 window.retryGroup = async function (groupId) {
   const all = getGroupJobs(groupId);
   const failed = all.filter((j) => ['failed', 'cancelled'].includes(j.status));
   const targets = failed.length > 0 ? failed : all;
-  await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/retry`, { method: 'POST' })));
+  await Promise.all(targets.map((j) => runJobApiAction(`/api/jobs/${j.id}/retry`, 'POST', null, '재시도 요청 실패')));
 };
 
 window.forceDownloadGroup = async function (groupId) {
   const targets = getGroupJobs(groupId).filter((j) => isForceDownloadEligible(j));
   if (targets.length === 0) return;
-  await Promise.all(
+  const results = await Promise.all(
     targets.map((j) =>
-      fetch(`/api/jobs/${j.id}/retry`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ force: true, allow_html: true }),
-      })
+      runJobApiAction(
+        `/api/jobs/${j.id}/retry`,
+        'POST',
+        { force: true, allow_html: true },
+        '강제 다운로드 요청 실패'
+      )
     )
   );
-  showToast(`차단된 ${targets.length}개 항목을 강제 다운로드합니다.`);
+  const okCount = results.filter(Boolean).length;
+  if (okCount > 0) {
+    showToast(`차단된 ${okCount}개 항목을 강제 다운로드합니다.`);
+  }
 };
 
 window.cancelGroup = async function (groupId) {
   const targets = getGroupJobs(groupId).filter((j) =>
     ['downloading', 'queued', 'resolving', 'paused'].includes(j.status)
   );
-  await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}/cancel`, { method: 'POST' })));
+  await Promise.all(targets.map((j) => runJobApiAction(`/api/jobs/${j.id}/cancel`, 'POST', null, '취소 요청 실패')));
 };
 
 window.deleteGroup = async function (groupId) {
@@ -2174,7 +2167,7 @@ window.deleteGroup = async function (groupId) {
   if (targets.length === 0) return;
   if (confirm(`이 다운로드 그룹(${targets.length}개 파일)을 목록에서 모두 삭제하시겠습니까?`)) {
     expandedGroups.delete(groupId);
-    await Promise.all(targets.map((j) => fetch(`/api/jobs/${j.id}`, { method: 'DELETE' })));
+    await Promise.all(targets.map((j) => runJobApiAction(`/api/jobs/${j.id}`, 'DELETE', null, '그룹 삭제 실패')));
   }
 };
 
@@ -2208,10 +2201,6 @@ async function openSettings() {
       if (typeof window.updateOutboundProxyUI === 'function') window.updateOutboundProxyUI();
       if (settingTeraboxCookie) settingTeraboxCookie.value = data.terabox_cookie || '';
       if (settingNaverCafeCookie) settingNaverCafeCookie.value = data.naver_cafe_cookie || '';
-      if (settingGdriveCookie) settingGdriveCookie.value = data.gdrive_cookie || '';
-      if (settingGdriveSid) settingGdriveSid.value = data.gdrive_sid || '';
-      if (settingGdriveHsid) settingGdriveHsid.value = data.gdrive_hsid || '';
-      if (settingGdriveSsid) settingGdriveSsid.value = data.gdrive_ssid || '';
       const settingGdriveClientId = document.getElementById('settingGdriveClientId');
       const settingGdriveClientSecret = document.getElementById('settingGdriveClientSecret');
       const settingGdriveAutoCopyOnQuota = document.getElementById('settingGdriveAutoCopyOnQuota');
@@ -2291,7 +2280,7 @@ async function openSettings() {
       if (settingKoneSubfolder) settingKoneSubfolder.checked = data.kone_subfolder !== false;
 
       updateKoneStatusUI();
-      if (typeof data !== 'undefined' && data && data.api_token && serverInfo) {
+      if (data && data.api_token && serverInfo) {
         serverInfo.api_token = data.api_token;
         serverInfo.auth_token = data.api_token;
       }
@@ -2414,10 +2403,6 @@ async function saveSettings(e) {
   if (settingGdriveClientSecret) payload.gdrive_client_secret = settingGdriveClientSecret.value.trim();
   if (settingGdriveAutoCopyOnQuota) payload.gdrive_auto_copy_on_quota = settingGdriveAutoCopyOnQuota.checked;
   if (settingGdriveDeleteTempCopy) payload.gdrive_delete_temp_copy = settingGdriveDeleteTempCopy.checked;
-  if (settingGdriveCookie) payload.gdrive_cookie = settingGdriveCookie.value.trim();
-  if (settingGdriveSid) payload.gdrive_sid = settingGdriveSid.value.trim();
-  if (settingGdriveHsid) payload.gdrive_hsid = settingGdriveHsid.value.trim();
-  if (settingGdriveSsid) payload.gdrive_ssid = settingGdriveSsid.value.trim();
 
   try {
     const res = await fetch('/api/settings', {
@@ -2461,9 +2446,9 @@ async function saveSettings(e) {
         if (serverInfo) serverInfo.username = payload.auth_username;
       }
       updateKoneStatusUI();
-      if (typeof data !== 'undefined' && data && data.api_token && serverInfo) {
-        serverInfo.api_token = data.api_token;
-        serverInfo.auth_token = data.api_token;
+      if (resData && resData.api_token && serverInfo) {
+        serverInfo.api_token = resData.api_token;
+        serverInfo.auth_token = resData.api_token;
       }
       if (typeof window.updateIphoneFields === 'function') {
         window.updateIphoneFields();
@@ -2536,8 +2521,9 @@ async function updateKoneStatusUI() {
         const catBadge = cp.category
           ? `<span style="display:inline-block; padding:1px 6px; border-radius:4px; background:rgba(99,102,241,0.2); color:#a5b4fc; font-size:0.72rem; font-weight:600; margin-right:6px;">${escapeHtml(cp.category)}</span>`
           : '';
-        const titleHtml = cp.url
-          ? `<a href="${escapeHtml(cp.url)}" target="_blank" rel="noopener noreferrer" style="color:#fff; font-weight:700; text-decoration:underline;">${escapeHtml(cp.title)} ↗</a>`
+        const safeCpUrl = safeLinkUrl(cp.url);
+        const titleHtml = safeCpUrl
+          ? `<a href="${escapeHtml(safeCpUrl)}" target="_blank" rel="noopener noreferrer" style="color:#fff; font-weight:700; text-decoration:underline;">${escapeHtml(cp.title)} ↗</a>`
           : `<strong style="color:#fff;">${escapeHtml(cp.title)}</strong>`;
         const metaParts = [];
         if (cp.id) metaParts.push(`ID: ${escapeHtml(cp.id)}`);
@@ -2579,9 +2565,10 @@ async function updateKoneStatusUI() {
             ? `<button type="button" class="btn btn-secondary" style="font-size:0.68rem; padding:1px 6px; margin-left:4px; flex-shrink:0;" data-kone-url="${escapeHtml(log.url || '')}" data-kone-title="${escapeHtml(log.title || '')}" data-kone-id="${escapeHtml(log.id || '')}" onclick="window.downloadKonePostFromBtn(this)">⬇️ 받기</button>`
             : '';
 
+          const safeLogUrl = safeLinkUrl(log.url);
           return `<div style="display:flex; justify-content:space-between; align-items:center; padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.04); gap:6px;">
             <span style="color:${color}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:80%;">
-              ${icon} ${log.url ? `<a href="${escapeHtml(log.url)}" target="_blank" rel="noopener noreferrer" style="color:inherit; font-weight:600; text-decoration:none;">${escapeHtml(log.title || '게시글')} ↗</a>` : `<strong>${escapeHtml(log.title || '게시글')}</strong>`}: ${escapeHtml(log.message || '')}
+              ${icon} ${safeLogUrl ? `<a href="${escapeHtml(safeLogUrl)}" target="_blank" rel="noopener noreferrer" style="color:inherit; font-weight:600; text-decoration:none;">${escapeHtml(log.title || '게시글')} ↗</a>` : `<strong>${escapeHtml(log.title || '게시글')}</strong>`}: ${escapeHtml(log.message || '')}
             </span>
             <span style="color:var(--text-muted); font-size:0.7rem; flex-shrink:0; display:flex; align-items:center; gap:4px;">${dlBtnHtml}${escapeHtml(log.time || '')}</span>
           </div>`;
@@ -2643,12 +2630,25 @@ window.downloadKonePost = async function (url, title, id) {
 // ==========================================
 // 6. 유틸리티 함수
 // ==========================================
-function showToast(message, isError = false) {
+function showToast(message, levelOrError = false) {
+  if (!toastContainer) return;
+  const level =
+    typeof levelOrError === 'string'
+      ? levelOrError.toLowerCase()
+      : levelOrError
+        ? 'error'
+        : 'default';
   const toast = document.createElement('div');
   toast.className = 'toast';
-  if (isError) {
+  if (level === 'error') {
     toast.style.borderColor = 'rgba(239, 68, 68, 0.4)';
     toast.style.background = '#2a1215';
+  } else if (level === 'success') {
+    toast.style.borderColor = 'rgba(16, 185, 129, 0.45)';
+    toast.style.background = '#0f2922';
+  } else if (level === 'info') {
+    toast.style.borderColor = 'rgba(59, 130, 246, 0.45)';
+    toast.style.background = '#10203a';
   }
   toast.textContent = message;
   toastContainer.appendChild(toast);
@@ -2731,7 +2731,8 @@ async function checkAppUpdate(force = false) {
           appUpdateSub.textContent = `현재 버전: ${data.current_version} · 최신 실행 파일로 즉시 업데이트할 수 있습니다.`;
         }
         if (appUpdateNotesLink && data.release_url) {
-          appUpdateNotesLink.href = data.release_url;
+          const safeReleaseUrl = safeLinkUrl(data.release_url);
+          if (safeReleaseUrl) appUpdateNotesLink.href = safeReleaseUrl;
         }
         appUpdateBanner.style.display = 'flex';
         appUpdateBanner.classList.remove('hidden');
@@ -3051,7 +3052,7 @@ async function disconnectGdriveOauth() {
   }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+function initGdriveOauthEvents() {
   const btnLoadJson = document.getElementById('btnLoadGdriveJson');
   const fileJson = document.getElementById('gdriveCredentialsFile');
   if (btnLoadJson && fileJson) {
@@ -3095,6 +3096,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (btnExchange) btnExchange.addEventListener('click', exchangeGdriveManualCode);
 
   window.addEventListener('message', (event) => {
+    if (event.origin !== window.location.origin) return;
     const msg = event && event.data;
     if (!msg || msg.type !== 'gdrive-oauth-done') return;
     if (msg.success) {
@@ -3107,11 +3109,13 @@ document.addEventListener('DOMContentLoaded', () => {
       showGdriveOauthStatusMsg(`❌ ${msg.message || 'Google Drive 연결 실패'}`, 'error');
     }
   });
-});
+}
 
 // ==========================================
 // 12. 백그라운드 주기적 저장소 용량 동기화 (30초)
 // ==========================================
 setInterval(() => {
-  refreshStorageInfo();
+  if (!document.hidden) {
+    refreshStorageInfo();
+  }
 }, 30000);

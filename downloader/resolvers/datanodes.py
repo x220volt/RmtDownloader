@@ -99,6 +99,21 @@ class DataNodesResolver(BaseResolver):
         # 2. 초기 requests GET으로 파일 삭제 여부 신속 사전 확인
         session = requests.Session()
         try:
+            return self._resolve_with_session(
+                session, url, req_headers, file_code_hint, filename_hint
+            )
+        finally:
+            session.close()
+
+    def _resolve_with_session(
+        self,
+        session: requests.Session,
+        url: str,
+        req_headers: dict,
+        file_code_hint: str,
+        filename_hint: Optional[str],
+    ) -> dict:
+        try:
             resp = session.get(url, headers=req_headers, timeout=REQUEST_TIMEOUT, allow_redirects=True)
             if resp.status_code == 404:
                 raise FileNotFoundError(f"DataNodes 파일을 찾을 수 없습니다 (404): {url}")

@@ -122,15 +122,18 @@ class NaverMyBoxResolver(BaseResolver):
     name: str = "Naver MYBOX"
 
     def can_handle(self, url: str) -> bool:
-        if not url:
+        if not url or "mybox.naver.com" not in url.lower():
             return False
         try:
-            from ..url_helper import extract_service_password
-
-            clean_u, _ = extract_service_password(url)
-            parsed = urlparse(clean_u)
+            head = url.strip().split()[0]
+            parsed = urlparse(head)
             if not _is_mybox_host(parsed.hostname):
-                return False
+                from ..url_helper import extract_service_password
+
+                clean_u, _ = extract_service_password(url)
+                parsed = urlparse(clean_u)
+                if not _is_mybox_host(parsed.hostname):
+                    return False
             qs = parse_qs(parsed.query)
             if "shareKey" in qs or "fileKey" in qs:
                 return True
@@ -179,6 +182,22 @@ class NaverMyBoxResolver(BaseResolver):
         )
 
         session = requests.Session()
+        try:
+            return self._resolve_with_session(
+                session, url, target_key, share_key, file_key, manual_pwd
+            )
+        finally:
+            session.close()
+
+    def _resolve_with_session(
+        self,
+        session: requests.Session,
+        url: str,
+        target_key: str,
+        share_key: Optional[str],
+        file_key: Optional[str],
+        manual_pwd: str,
+    ) -> dict:
         session.headers.update(
             {
                 "User-Agent": USER_AGENT,

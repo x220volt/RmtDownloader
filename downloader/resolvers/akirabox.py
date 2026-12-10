@@ -4,13 +4,11 @@ Cloudflare Turnstile 보호를 DrissionPage(로컬 스텔스 브라우저) 또�
 연동하고 고속 직링크를 추출합니다.
 """
 
-import json
 import logging
-import os
 import re
 import time
 from typing import Any, Optional
-from urllib.parse import unquote, unquote_plus, urljoin, urlparse
+from urllib.parse import unquote, unquote_plus, urlparse
 
 import requests
 from bs4 import BeautifulSoup

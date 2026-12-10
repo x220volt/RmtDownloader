@@ -277,9 +277,8 @@ class MegaDownloadTask:
                 logger.warning(f"MEGA 파일명 속성 복호화 경고: {e}")
 
         dest_filename = sanitize_filename(self.filename or f"mega_{self.file_id}.bin")
-        part_path = os.path.join(
-            self.dest_dir, f"{dest_filename}.{self.partial_id}.part"
-        )
+        part_suffix = f".{self.partial_id}.part" if self.partial_id else ".part"
+        part_path = os.path.join(self.dest_dir, f"{dest_filename}{part_suffix}")
 
         # 이어받기(Resume) 계산 (AES-CTR 16바이트 블록 정렬)
         existing_size = os.path.getsize(part_path) if os.path.exists(part_path) else 0
@@ -306,14 +305,32 @@ class MegaDownloadTask:
         bytes_since_calc = 0
         current_speed = 0.0
 
+        always_proxy: str | None = None
+        try:
+            from config import get_active_always_proxy, load_settings
+
+            always_proxy = get_active_always_proxy(load_settings()) or None
+        except Exception:
+            always_proxy = None
+
+        stream_kwargs: dict = {
+            "headers": req_headers,
+            "timeout": httpx.Timeout(60.0, connect=30.0),
+        }
+        retry_stream_kwargs: dict = {
+            "timeout": httpx.Timeout(60.0, connect=30.0),
+        }
+        if always_proxy:
+            stream_kwargs["proxy"] = always_proxy
+            retry_stream_kwargs["proxy"] = always_proxy
+
         try:
             with ExitStack() as stack:
                 stream_resp = stack.enter_context(
                     httpx.stream(
                         "GET",
                         dl_url,
-                        headers=req_headers,
-                        timeout=httpx.Timeout(60.0, connect=30.0),
+                        **stream_kwargs,
                     )
                 )
 
@@ -325,9 +342,7 @@ class MegaDownloadTask:
                     cipher = AES.new(aes_key, AES.MODE_CTR, counter=ctr)
                     stream_resp.close()
                     stream_resp = stack.enter_context(
-                        httpx.stream(
-                            "GET", dl_url, timeout=httpx.Timeout(60.0, connect=30.0)
-                        )
+                        httpx.stream("GET", dl_url, **retry_stream_kwargs)
                     )
 
                 stream_resp.raise_for_status()

@@ -16,6 +16,7 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
+from ..storage import atomic_write_json
 from .base import BaseResolver
 
 logger = logging.getLogger(__name__)
@@ -72,9 +73,8 @@ def _load_persisted_token() -> str | None:
 def _save_persisted_token(token: str) -> None:
     try:
         p = _get_token_file_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
         payload = {"token": token, "created_at": time.time()}
-        p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        atomic_write_json(p, payload)
     except Exception as e:
         logger.debug(f"GoFile 토큰 저장 실패: {e}")
 
@@ -83,12 +83,12 @@ def _clear_guest_token() -> None:
     global _guest_token_cache
     with _guest_lock:
         _guest_token_cache = None
-    try:
-        p = _get_token_file_path()
-        if p.exists():
-            p.unlink()
-    except Exception:
-        pass
+        try:
+            p = _get_token_file_path()
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
 
 
 def _ensure_qcore_app():
@@ -431,8 +431,6 @@ def _check_password_status(payload: dict) -> tuple[bool, str]:
             return True, pwd_status or "passwordRequired"
         if pwd_status in ("passwordRequired", "passwordWrong"):
             return True, pwd_status
-        if can_access is False and is_password:
-            return True, "passwordRequired"
     return False, ""
 
 
@@ -442,14 +440,17 @@ class GofileResolver(BaseResolver):
     name = "GoFile"
 
     def can_handle(self, url: str) -> bool:
-        if not url:
+        if not url or "gofile.io" not in url.lower():
             return False
+        if parse_gofile_content_id(url) is not None:
+            return True
+        head = url.strip().split()[0]
+        if parse_gofile_content_id(head) is not None:
+            return True
         from ..url_helper import extract_service_password
 
         clean_u, _ = extract_service_password(url)
-        return (parse_gofile_content_id(clean_u) is not None) or (
-            parse_gofile_content_id(url) is not None
-        )
+        return parse_gofile_content_id(clean_u) is not None
 
     def resolve(self, url: str, options: dict | None = None) -> dict:
         from ..url_helper import extract_service_password, get_candidate_passwords

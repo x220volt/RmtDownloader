@@ -160,14 +160,32 @@ class TransferitDownloadTask:
         bytes_since_calc = 0
         current_speed = 0.0
 
+        always_proxy: str | None = None
+        try:
+            from config import get_active_always_proxy, load_settings
+
+            always_proxy = get_active_always_proxy(load_settings()) or None
+        except Exception:
+            always_proxy = None
+
+        stream_kwargs: dict = {
+            "headers": req_headers,
+            "timeout": httpx.Timeout(60.0, connect=30.0),
+        }
+        retry_stream_kwargs: dict = {
+            "timeout": httpx.Timeout(60.0, connect=30.0),
+        }
+        if always_proxy:
+            stream_kwargs["proxy"] = always_proxy
+            retry_stream_kwargs["proxy"] = always_proxy
+
         try:
             with ExitStack() as stack:
                 resp = stack.enter_context(
                     httpx.stream(
                         "GET",
                         dl_url,
-                        headers=req_headers,
-                        timeout=httpx.Timeout(60.0, connect=30.0),
+                        **stream_kwargs,
                     )
                 )
                 if resp.status_code == 416 and existing_size > 0:
@@ -181,9 +199,7 @@ class TransferitDownloadTask:
                     cipher = AES.new(aes_key, AES.MODE_CTR, counter=ctr)
                     resp.close()
                     resp = stack.enter_context(
-                        httpx.stream(
-                            "GET", dl_url, timeout=httpx.Timeout(60.0, connect=30.0)
-                        )
+                        httpx.stream("GET", dl_url, **retry_stream_kwargs)
                     )
 
                 resp.raise_for_status()

@@ -127,6 +127,7 @@ class SelicaResolver(BaseResolver):
         }
         session_to_use = session or requests.Session()
         close_session = session is None
+        head_resp = None
 
         try:
             head_resp = session_to_use.head(
@@ -138,6 +139,7 @@ class SelicaResolver(BaseResolver):
             # HEAD가 405 등으로 거부되거나 오류인 경우 GET 스트리밍으로 폴백
             status_code = getattr(head_resp, "status_code", 200)
             if isinstance(status_code, int) and status_code >= 400:
+                head_resp.close()
                 head_resp = session_to_use.get(
                     dl_url,
                     headers=headers,
@@ -178,6 +180,11 @@ class SelicaResolver(BaseResolver):
                 "allow_parallel": False,
             }
         finally:
+            if head_resp is not None:
+                try:
+                    head_resp.close()
+                except Exception:
+                    pass
             if close_session:
                 session_to_use.close()
 

@@ -1,6 +1,5 @@
 """Shared HTTP engine selection and request options, independent of queue management."""
 
-import os
 from dataclasses import dataclass
 from typing import Any
 

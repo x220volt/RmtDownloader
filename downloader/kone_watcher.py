@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from bs4 import BeautifulSoup
 
 from config import CONFIG_DIR
 from downloader.engine import fix_mojibake, sanitize_folder_name
+from downloader.storage import atomic_write_json
 from downloader.url_helper import (
     decode_base64_string,
     is_shortened_url,
@@ -26,7 +26,6 @@ from downloader.url_helper import (
 logger = logging.getLogger("remote_downloader.kone_watcher")
 
 SEEN_POSTS_FILE = CONFIG_DIR / "kone_seen_posts.json"
-KONE_STATE_FILE = CONFIG_DIR / "kone_watcher_state.json"
 MAX_SEEN_CACHE = 1000
 
 # Base64 인코딩된 URL(http, https, magnet) 패턴
@@ -207,30 +206,12 @@ class KoneWatcher:
                 keys_to_keep = list(self._seen_posts.keys())[-MAX_SEEN_CACHE:]
                 self._seen_posts = {k: None for k in keys_to_keep}
             posts_list = list(self._seen_posts.keys())
-            temp_path = None
             try:
-                SEEN_POSTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=SEEN_POSTS_FILE.parent,
-                    suffix=".tmp",
-                    delete=False,
-                ) as stream:
-                    temp_path = stream.name
-                    json.dump(posts_list, stream, indent=2, ensure_ascii=False)
-                os.replace(temp_path, SEEN_POSTS_FILE)
+                atomic_write_json(SEEN_POSTS_FILE, posts_list)
             except Exception as e:
                 logger.warning("Kone.gg 확인 완료 목록 저장 실패: %s", e)
-            finally:
-                if temp_path and os.path.exists(temp_path):
-                    try:
-                        os.remove(temp_path)
-                    except OSError:
-                        pass
 
             state_file = self._get_state_file()
-            state_temp = None
             try:
                 state_payload = {
                     "last_checked_post": self._last_checked_post,
@@ -238,24 +219,9 @@ class KoneWatcher:
                     "last_check_time": self._last_check_time,
                     "last_status": self._last_status,
                 }
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=state_file.parent,
-                    suffix=".tmp",
-                    delete=False,
-                ) as stream:
-                    state_temp = stream.name
-                    json.dump(state_payload, stream, indent=2, ensure_ascii=False)
-                os.replace(state_temp, state_file)
+                atomic_write_json(state_file, state_payload)
             except Exception as e:
                 logger.warning("Kone.gg 감시 상태 파일 저장 실패: %s", e)
-            finally:
-                if state_temp and os.path.exists(state_temp):
-                    try:
-                        os.remove(state_temp)
-                    except OSError:
-                        pass
 
     def mark_post_seen(self, post_id_or_url: str):
         """지정된 게시글 ID 또는 URL을 이미 확인 완료된 게시글로 등록합니다."""
@@ -901,25 +867,42 @@ class KoneWatcher:
                 pass
 
             try:
-                jobs_dict = getattr(dm, "jobs", None)
-                if isinstance(jobs_dict, dict):
-                    for job in jobs_dict.values():
-                        if (
-                            getattr(job, "source_url", "") == post_url
-                            or getattr(job, "original_url", "") == post_url
-                        ):
-                            st = getattr(job, "status", "")
-                            if st == "completed":
-                                fname = (
-                                    str(getattr(job, "filename", "") or "").strip()
-                                    or "파일"
-                                )
-                                if fname not in completed_files:
-                                    completed_files.append(fname)
-                            elif st in ("queued", "resolving", "downloading", "paused"):
-                                active_count += 1
-                            elif st == "failed":
-                                failed_count += 1
+                job_items = []
+                if hasattr(dm, "get_all_jobs"):
+                    snapshot = dm.get_all_jobs()
+                    if isinstance(snapshot, list):
+                        job_items = snapshot
+                if not job_items:
+                    dm_lock = getattr(dm, "_lock", None)
+                    jobs_dict = getattr(dm, "jobs", None)
+                    if isinstance(jobs_dict, dict):
+                        if dm_lock is not None:
+                            with dm_lock:
+                                job_items = list(jobs_dict.values())
+                        else:
+                            job_items = list(jobs_dict.values())
+
+                for job in job_items:
+                    if isinstance(job, dict):
+                        src_u = job.get("source_url", "")
+                        orig_u = job.get("original_url", "")
+                        st = job.get("status", "")
+                        raw_fname = job.get("filename", "")
+                    else:
+                        src_u = getattr(job, "source_url", "")
+                        orig_u = getattr(job, "original_url", "")
+                        st = getattr(job, "status", "")
+                        raw_fname = getattr(job, "filename", "")
+
+                    if src_u == post_url or orig_u == post_url:
+                        if st == "completed":
+                            fname = str(raw_fname or "").strip() or "파일"
+                            if fname not in completed_files:
+                                completed_files.append(fname)
+                        elif st in ("queued", "resolving", "downloading", "paused"):
+                            active_count += 1
+                        elif st == "failed":
+                            failed_count += 1
             except Exception:
                 pass
 

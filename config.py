@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -190,7 +190,7 @@ def validate_settings(settings):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"{key}: expected boolean")
     for key, default in DEFAULT_SETTINGS.items():
-        if isinstance(default, str) and not isinstance(settings[key], str):
+        if key in settings and isinstance(default, str) and not isinstance(settings[key], str):
             raise ValueError(f"{key}: expected string")
     if not settings["download_dir"].strip():
         raise ValueError("download_dir must not be empty")
@@ -244,35 +244,36 @@ def _is_local_or_private_url(url: str) -> bool:
 def configure_outbound_proxy(proxy_url: str):
     """전역 아웃바운드 프록시 설정을 프로세스 전역 requests.Session 요청(모든 리졸버 포함)에 적용합니다."""
     global _PROXY_HOOKED, _OUTBOUND_PROXY_URL
-    _OUTBOUND_PROXY_URL = str(proxy_url or "").strip()
+    with _SETTINGS_LOCK:
+        _OUTBOUND_PROXY_URL = str(proxy_url or "").strip()
 
-    if not _PROXY_HOOKED:
+        if not _PROXY_HOOKED:
 
-        def _patched_merge_env_settings(self, url, proxies, stream, verify, cert):
-            # 호출자가 proxies를 명시적으로 전달(예: {}로 직접 연결 강제, 또는 개별 프록시 지정)한 경우 우선 존중
-            caller_explicit = proxies is not None
-            session_explicit = bool(getattr(self, "proxies", None))
-            merged = _ORIGINAL_MERGE_ENV_SETTINGS(
-                self, url, proxies, stream, verify, cert
-            )
-            effective_proxy = (
-                str(getattr(_THREAD_LOCAL_PROXY, "proxy_url", "") or "").strip()
-                or _OUTBOUND_PROXY_URL
-            )
-            if (
-                effective_proxy
-                and not caller_explicit
-                and not session_explicit
-                and not _is_local_or_private_url(url)
-            ):
-                merged_proxies = dict(merged.get("proxies") or {})
-                merged_proxies.setdefault("http", effective_proxy)
-                merged_proxies.setdefault("https", effective_proxy)
-                merged["proxies"] = merged_proxies
-            return merged
+            def _patched_merge_env_settings(self, url, proxies, stream, verify, cert):
+                # 호출자가 proxies를 명시적으로 전달(예: {}로 직접 연결 강제, 또는 개별 프록시 지정)한 경우 우선 존중
+                caller_explicit = proxies is not None
+                session_explicit = bool(getattr(self, "proxies", None))
+                merged = _ORIGINAL_MERGE_ENV_SETTINGS(
+                    self, url, proxies, stream, verify, cert
+                )
+                effective_proxy = (
+                    str(getattr(_THREAD_LOCAL_PROXY, "proxy_url", "") or "").strip()
+                    or _OUTBOUND_PROXY_URL
+                )
+                if (
+                    effective_proxy
+                    and not caller_explicit
+                    and not session_explicit
+                    and not _is_local_or_private_url(url)
+                ):
+                    merged_proxies = dict(merged.get("proxies") or {})
+                    merged_proxies.setdefault("http", effective_proxy)
+                    merged_proxies.setdefault("https", effective_proxy)
+                    merged["proxies"] = merged_proxies
+                return merged
 
-        requests.Session.merge_environment_settings = _patched_merge_env_settings
-        _PROXY_HOOKED = True
+            requests.Session.merge_environment_settings = _patched_merge_env_settings
+            _PROXY_HOOKED = True
 
 
 @contextmanager
@@ -290,26 +291,27 @@ def temporary_outbound_proxy(proxy_url: str):
 def configure_ssl_verification(ignore_ssl: bool):
     """SSL 인증서 검증 무시 설정을 프로세스 전역(requests/ssl)에 적용합니다."""
     global _SSL_HOOKED, _IGNORE_SSL_CERTS
-    _IGNORE_SSL_CERTS = bool(ignore_ssl)
+    with _SETTINGS_LOCK:
+        _IGNORE_SSL_CERTS = bool(ignore_ssl)
 
-    if not _SSL_HOOKED:
+        if not _SSL_HOOKED:
 
-        def _patched_session_init(self, *args, **kwargs):
-            _ORIGINAL_SESSION_INIT(self, *args, **kwargs)
-            if _IGNORE_SSL_CERTS:
-                self.verify = False
+            def _patched_session_init(self, *args, **kwargs):
+                _ORIGINAL_SESSION_INIT(self, *args, **kwargs)
+                if _IGNORE_SSL_CERTS:
+                    self.verify = False
 
-        requests.Session.__init__ = _patched_session_init
+            requests.Session.__init__ = _patched_session_init
 
-        def _patched_create_default_context(*args, **kwargs):
-            ctx = _ORIGINAL_CREATE_DEFAULT_CONTEXT(*args, **kwargs)
-            if _IGNORE_SSL_CERTS:
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-            return ctx
+            def _patched_create_default_context(*args, **kwargs):
+                ctx = _ORIGINAL_CREATE_DEFAULT_CONTEXT(*args, **kwargs)
+                if _IGNORE_SSL_CERTS:
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                return ctx
 
-        ssl.create_default_context = _patched_create_default_context
-        _SSL_HOOKED = True
+            ssl.create_default_context = _patched_create_default_context
+            _SSL_HOOKED = True
 
     if _IGNORE_SSL_CERTS:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -407,25 +409,70 @@ def save_settings(new_settings):
             os.makedirs(str(settings["download_dir"]), exist_ok=True)
         except OSError as e:
             logging.getLogger(__name__).warning("다운로드 디렉터리 생성 실패: %s", e)
-        temp_path = None
-        try:
-            CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=CONFIG_FILE.parent,
-                suffix=".tmp",
-                delete=False,
-            ) as stream:
-                temp_path = stream.name
-                json.dump(settings, stream, indent=2, ensure_ascii=False)
-            os.replace(temp_path, CONFIG_FILE)
-        finally:
-            if temp_path and os.path.exists(temp_path):
-                os.remove(temp_path)
+        from downloader.storage import atomic_write_json
+
+        atomic_write_json(CONFIG_FILE, settings)
         configure_ssl_verification(bool(settings.get("ignore_ssl_certs", False)))
         configure_outbound_proxy(get_active_always_proxy(settings))
         return settings
+
+
+def serialize_public_settings(
+    settings: dict,
+    *,
+    gdrive_oauth_connected: bool = False,
+    api_token: str | None = None,
+) -> dict:
+    """API 응답용 공개 설정 딕셔너리를 일관된 스키마로 직렬화합니다(비밀번호 해시 제외)."""
+    result = {
+        "port": settings.get("port", 7971),
+        "download_dir": settings.get("download_dir"),
+        "max_concurrent_downloads": settings.get("max_concurrent_downloads", 3),
+        "gofile_token": settings.get("gofile_token", ""),
+        "gofile_proxy": settings.get("gofile_proxy", ""),
+        "outbound_proxy_enabled": bool(settings.get("outbound_proxy_enabled", False)),
+        "outbound_proxy_mode": settings.get("outbound_proxy_mode", "always"),
+        "outbound_proxy": settings.get("outbound_proxy", ""),
+        "gdrive_cookie": settings.get("gdrive_cookie", ""),
+        "gdrive_sid": settings.get("gdrive_sid", ""),
+        "gdrive_hsid": settings.get("gdrive_hsid", ""),
+        "gdrive_ssid": settings.get("gdrive_ssid", ""),
+        "gdrive_client_id": settings.get("gdrive_client_id", ""),
+        "gdrive_client_secret": settings.get("gdrive_client_secret", ""),
+        "gdrive_oauth_connected": bool(gdrive_oauth_connected),
+        "gdrive_account_email": settings.get("gdrive_account_email", ""),
+        "gdrive_auto_copy_on_quota": bool(
+            settings.get("gdrive_auto_copy_on_quota", True)
+        ),
+        "gdrive_delete_temp_copy": bool(settings.get("gdrive_delete_temp_copy", True)),
+        "terabox_cookie": settings.get("terabox_cookie", ""),
+        "naver_cafe_cookie": settings.get("naver_cafe_cookie", ""),
+        "terabox_password": settings.get("terabox_password", ""),
+        "auto_passwords": settings.get(
+            "auto_passwords", settings.get("terabox_password", "")
+        ),
+        "terabox_mode": settings.get("terabox_mode", "download"),
+        "terabox_save_path": settings.get("terabox_save_path", "/"),
+        "auth_enabled": settings.get("auth_enabled", True),
+        "auth_username": settings.get("auth_username", "admin"),
+        "auto_subfolder": settings.get("auto_subfolder", True),
+        "subfolder_rule": settings.get("subfolder_rule", "package_or_title"),
+        "kone_auto_check": settings.get("kone_auto_check", False),
+        "kone_board_url": settings.get("kone_board_url", "https://kone.gg/s/retrogame"),
+        "kone_check_interval_sec": settings.get("kone_check_interval_sec", 180),
+        "kone_subfolder": settings.get("kone_subfolder", True),
+        "check_duplicate_url": settings.get("check_duplicate_url", True),
+        "capture_source_page": settings.get("capture_source_page", False),
+        "save_source_url_link": bool(settings.get("save_source_url_link", False)),
+        "ignore_ssl_certs": settings.get("ignore_ssl_certs", False),
+        "aria2_http_enabled": settings.get("aria2_http_enabled", False),
+        "aria2_http_split": settings.get("aria2_http_split", 8),
+        "session_lifetime_days": settings.get("session_lifetime_days", 30),
+        "flaresolverr_url": settings.get("flaresolverr_url", ""),
+    }
+    if api_token is not None:
+        result["api_token"] = api_token
+    return result
 
 
 def get_local_ip_addresses():
@@ -433,12 +480,11 @@ def get_local_ip_addresses():
     ip_list = []
     try:
         # 외부 통신용 기본 라우트 IP 감지 시도
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.5)
-        # 8.8.8.8에 실제 패킷을 보내지 않고 라우팅 테이블 기준 로컬 IP 결정
-        s.connect(("8.8.8.8", 80))
-        primary_ip = s.getsockname()[0]
-        s.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.5)
+            # 8.8.8.8에 실제 패킷을 보내지 않고 라우팅 테이블 기준 로컬 IP 결정
+            s.connect(("8.8.8.8", 80))
+            primary_ip = s.getsockname()[0]
         if primary_ip and not primary_ip.startswith("127."):
             ip_list.append(primary_ip)
     except Exception:

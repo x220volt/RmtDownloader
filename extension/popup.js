@@ -47,8 +47,6 @@ const manualSubfolderInput = document.getElementById("manualSubfolderInput");
 const manualPasswordInput = document.getElementById("manualPasswordInput");
 const sendManualBtn = document.getElementById("sendManualBtn");
 
-const settingsContent = document.getElementById("settingsContent");
-
 const serverUrlInput = document.getElementById("serverUrlInput");
 const usernameInput = document.getElementById("usernameInput");
 const passwordInput = document.getElementById("passwordInput");
@@ -188,7 +186,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 });
 
-window.addEventListener("unload", () => {
+window.addEventListener("pagehide", () => {
   stopPolling();
 });
 
@@ -1185,7 +1183,8 @@ function renderJobs() {
     if (group.isGroup) {
       const domId = `group-${group.id}`;
       const existing = document.getElementById(domId);
-      const groupSig = `${group.status}:${group.totalCount}:${group.completedCount}:${group.failedCount}:${popupExpandedGroups.has(group.id) ? 1 : 0}`;
+      const childStatusSig = group.items.map((j) => `${j.id}:${j.status}`).join(",");
+      const groupSig = `${group.status}:${group.totalCount}:${group.completedCount}:${group.failedCount}:${group.cancelledCount || 0}:${popupExpandedGroups.has(group.id) ? 1 : 0}:${childStatusSig}`;
       if (existing && existing.dataset.groupSig === groupSig) {
         updateGroupCardInPlace(existing, group);
         const currentAtIdx = jobsList.children[idx + 1];
@@ -1312,7 +1311,8 @@ function createJobCard(job) {
     : `${escapeHtml(job.downloaded_str || "0 B")} / ${escapeHtml(job.total_str || "알 수 없음")}`;
 
   const displaySource = job.source_title || (job.source_url ? getDomainFromUrl(job.source_url) : "");
-  const sourceHref = job.source_url || job.referer || "";
+  const sourceHref = safeLinkUrl(job.source_url || job.referer || "");
+  const safeOriginalUrl = safeLinkUrl(job.original_url);
 
   card.innerHTML = `
     <div class="job-header">
@@ -1330,7 +1330,7 @@ function createJobCard(job) {
       <span class="job-title" title="${safeFilename}">${safeFilename}</span>
       ${job.original_url ? `
         <div class="job-url-sub">
-          <a href="${escapeHtml(job.original_url)}" target="_blank" rel="noopener noreferrer" class="job-url-link" title="다운로드 주소: ${escapeHtml(job.original_url)}">🔗 ${escapeHtml(job.original_url)}</a>
+          ${safeOriginalUrl ? `<a href="${escapeHtml(safeOriginalUrl)}" target="_blank" rel="noopener noreferrer" class="job-url-link" title="다운로드 주소: ${escapeHtml(job.original_url)}">🔗 ${escapeHtml(job.original_url)}</a>` : `<span class="job-url-link" title="다운로드 주소: ${escapeHtml(job.original_url)}">🔗 ${escapeHtml(job.original_url)}</span>`}
           <button type="button" class="btn-copy-url" data-url="${escapeHtml(job.original_url)}" title="링크 복사">📋</button>
         </div>
       ` : ""}
@@ -1365,7 +1365,7 @@ function createJobCard(job) {
         ${job.original_url ? `
           <div class="job-error-url-row">
             <span class="job-error-url-label">요청 주소:</span>
-            <a href="${escapeHtml(job.original_url)}" target="_blank" rel="noopener noreferrer" class="job-error-url-link" title="${escapeHtml(job.original_url)}">${escapeHtml(job.original_url)} ↗</a>
+            ${safeOriginalUrl ? `<a href="${escapeHtml(safeOriginalUrl)}" target="_blank" rel="noopener noreferrer" class="job-error-url-link" title="${escapeHtml(job.original_url)}">${escapeHtml(job.original_url)} ↗</a>` : `<span class="job-error-url-link" title="${escapeHtml(job.original_url)}">${escapeHtml(job.original_url)}</span>`}
             <button type="button" class="btn-copy-url" data-url="${escapeHtml(job.original_url)}" title="주소 복사">📋</button>
           </div>
         ` : ""}
@@ -1469,14 +1469,15 @@ function createGroupCard(group) {
   card.className = "job-card job-group-card";
   card.id = `group-${group.id}`;
   card.dataset.status = group.status;
-  card.dataset.groupSig = `${group.status}:${group.totalCount}:${group.completedCount}:${group.failedCount}:${isExpanded ? 1 : 0}`;
+  const childStatusSig = group.items.map((j) => `${j.id}:${j.status}`).join(",");
+  card.dataset.groupSig = `${group.status}:${group.totalCount}:${group.completedCount}:${group.failedCount}:${group.cancelledCount || 0}:${isExpanded ? 1 : 0}:${childStatusSig}`;
 
   const isCloud = Boolean(primary.is_cloud);
   const serviceTagClass = getServiceTagClass(primary.service_name, isCloud);
   const statusInfo = getStatusInfo(group.status, isCloud);
   const subfolderName = extractSubfolderName(primary);
   const displaySource = primary.source_title || (primary.source_url ? getDomainFromUrl(primary.source_url) : "");
-  const sourceHref = primary.source_url || primary.referer || "";
+  const sourceHref = safeLinkUrl(primary.source_url || primary.referer || "");
 
   const pillText =
     group.failedCount + group.cancelledCount > 0
@@ -1609,9 +1610,18 @@ function createGroupCard(group) {
       targets = group.items.filter((j) => ["downloading", "queued", "resolving", "paused"].includes(j.status));
     }
     if (action === "delete") popupExpandedGroups.delete(group.id);
-    for (const t of targets) {
-      await handleJobAction(t.id, action);
-    }
+    if (targets.length === 0) return;
+    await Promise.all(targets.map((t) => handleJobAction(t.id, action, { silent: true, skipRefresh: true })));
+    await fetchJobs();
+    const actionLabels = {
+      pause: "일시정지",
+      resume: "재개",
+      retry: "재시도",
+      force_retry: "강제 다운로드",
+      cancel: "취소",
+      delete: "삭제",
+    };
+    showPopupToast(`그룹 ${targets.length}개 항목 ${actionLabels[action] || "처리"} 요청 완료`);
   };
 
   const gPause = card.querySelector(".group-action-pause");
@@ -1671,9 +1681,10 @@ function isPopupForceDownloadEligible(job) {
 function renderActionButtons(job) {
   let btns = "";
 
-  if (job.is_cloud && job.status === "completed" && job.cloud_url) {
+  const safeCloudUrl = safeLinkUrl(job.cloud_url);
+  if (job.is_cloud && job.status === "completed" && safeCloudUrl) {
     btns += `
-      <a href="${escapeHtml(job.cloud_url)}" target="_blank" rel="noopener noreferrer" class="job-cloud-link" title="내 클라우드 드라이브 열기">
+      <a href="${escapeHtml(safeCloudUrl)}" target="_blank" rel="noopener noreferrer" class="job-cloud-link" title="내 클라우드 드라이브 열기">
         ☁️ 열기 ↗
       </a>
     `;
@@ -1727,9 +1738,10 @@ function renderActionButtons(job) {
   return btns;
 }
 
-async function handleJobAction(jobId, action) {
+async function handleJobAction(jobId, action, opts = {}) {
+  const { silent = false, skipRefresh = false } = opts || {};
   const serverUrl = normalizeServerUrl(serverUrlInput.value);
-  if (!serverUrl) return;
+  if (!serverUrl) return false;
 
   try {
     let url = `${serverUrl}/api/jobs/${jobId}/${action}`;
@@ -1759,23 +1771,34 @@ async function handleJobAction(jobId, action) {
     const res = await fetchWithTimeout(url, fetchOpts, 2500);
 
     if (res.ok) {
-      await fetchJobs();
-      if (action === "cancel") {
-        showPopupToast("다운로드가 취소되었습니다.");
-      } else if (action === "pause") {
-        showPopupToast("다운로드가 일시정지되었습니다.");
-      } else if (action === "resume") {
-        showPopupToast("다운로드가 재개되었습니다.");
-      } else if (action === "force_retry") {
-        showPopupToast("차단 검사를 무시하고 강제 다운로드를 시작합니다.");
+      if (!skipRefresh) {
+        await fetchJobs();
       }
+      if (!silent) {
+        if (action === "cancel") {
+          showPopupToast("다운로드가 취소되었습니다.");
+        } else if (action === "pause") {
+          showPopupToast("다운로드가 일시정지되었습니다.");
+        } else if (action === "resume") {
+          showPopupToast("다운로드가 재개되었습니다.");
+        } else if (action === "force_retry") {
+          showPopupToast("차단 검사를 무시하고 강제 다운로드를 시작합니다.");
+        }
+      }
+      return true;
     } else {
-      const data = await res.json().catch(() => ({}));
-      showPopupToast(data.error || "작업 처리에 실패했습니다.", true);
+      if (!silent) {
+        const data = await res.json().catch(() => ({}));
+        showPopupToast(data.error || "작업 처리에 실패했습니다.", true);
+      }
+      return false;
     }
   } catch (err) {
-    const errMsg = err && err.name === "AbortError" ? "서버 응답 시간 초과" : err.message;
-    showPopupToast(`작업 처리 실패: ${errMsg}`, true);
+    if (!silent) {
+      const errMsg = err && err.name === "AbortError" ? "서버 응답 시간 초과" : err.message;
+      showPopupToast(`작업 처리 실패: ${errMsg}`, true);
+    }
+    return false;
   }
 }
 
@@ -1844,6 +1867,15 @@ function escapeHtml(str) {
     .replace(/'/g, "&#039;");
 }
 
+function safeLinkUrl(url) {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (/^(https?:\/\/|magnet:\?)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return "";
+}
+
 // ==========================================
 // 클립보드 다운로드 링크 감지 및 자동 입력
 // ==========================================
@@ -1857,7 +1889,7 @@ const CLIPBOARD_HOSTING_PATTERNS = [
   /(?:gigafile\.nu|xgf\.nu)\//i,
   /kio\.ac\/[cf]\//i,
   /mybox\.naver\.com\/share\//i,
-  /downapi\.cafe\.naver\.com/i,
+  /(?:downapi\.cafe\.naver\.com|cafe\.naver\.com\/(?:[A-Za-z0-9_-]+\/\d+|ArticleRead\.nhn\?|ca-fe\/))/i,
   /(?:\.tistory\.com\/(?:(?:m\/)?\d+|entry\/|attachment)|kakaocdn\.net\/dn|daumcdn\.net)/i,
   /rootz\.so\/d\//i,
   /^https?:\/\/(?:(?:www\.)?github\.com\/(?!(?:settings|notifications|explore|trending|topics|marketplace|sponsors|login|signup|join|orgs|organizations|users|search|features|pricing|enterprise|about|security|customer-stories|readme|collections|events|codespaces|copilot|pulls|issues|site|solutions|resources|account|apps|dashboard)(?:\/|$|\?|#))[^\/\s?#]+\/[^\/\s?#]+(?:\/(?:releases|archive|zipball|tarball|raw|blob|tree)(?:\/|$|\?|#)|\/?(?:$|\?|#))|(?:raw|objects|release-assets|gist)\.githubusercontent\.com\/[^\/\s]+\/|codeload\.github\.com\/[^\/\s]+\/)/i,
@@ -2294,6 +2326,7 @@ function switchToActiveTab() {
     }
   });
   currentTab = "active";
+  popupCurrentPage = 1;
 }
 
 async function sendUrl(targetUrl, subfolder = "", password = "", teraboxMode = "", referer = "", sourceTitle = "", sourceUrl = "", filename = "", cookies = "") {
@@ -2613,7 +2646,6 @@ async function extractPageDownloadLinksInPage() {
     }
 
     // 브라우저 탭 세션 쿠키를 이용해 네이버 카페 API 직접 호출하여 첨부파일 목록 일괄 추출
-    let directFilesFound = 0;
     if (clubId && articleId) {
       try {
         const apiUrl = `https://apis.naver.com/cafe-web/cafe-articleapi/v2.1/cafes/${clubId}/articles/${articleId}`;
@@ -2632,7 +2664,6 @@ async function extractPageDownloadLinksInPage() {
               const fileUrl = att.url;
               if (!seenUrls.has(fileUrl)) {
                 seenUrls.add(fileUrl);
-                directFilesFound++;
                 let sizeStr = "";
                 if (typeof att.size === "number" && att.size > 0) {
                   const mb = att.size / (1024 * 1024);
@@ -3199,21 +3230,6 @@ async function checkForExtensionUpdate(force = false) {
   }
 }
 
-/**
- * 디스크 상의 manifest.json 버전을 캐시 없이 읽어옵니다.
- */
-async function getDiskManifestVersion() {
-  try {
-    const manifestUrl = chrome.runtime.getURL(`manifest.json?_t=${Date.now()}`);
-    const res = await fetch(manifestUrl, { cache: "no-store" });
-    if (!res.ok) return "";
-    const data = await res.json();
-    return (data && data.version ? String(data.version) : "").trim();
-  } catch (e) {
-    return "";
-  }
-}
-
 function getLatestExtensionZipUrl() {
   if (latestReleaseData && Array.isArray(latestReleaseData.assets)) {
     const zipAsset = latestReleaseData.assets.find(
@@ -3360,16 +3376,6 @@ async function clearSavedExtDirHandle() {
       null
     );
   } catch (e) {}
-}
-
-function base64ToUint8Array(b64) {
-  const bin = atob(b64);
-  const len = bin.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes;
 }
 
 function validateExtRelPath(rawPath) {

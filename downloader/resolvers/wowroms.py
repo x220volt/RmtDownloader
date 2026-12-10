@@ -54,6 +54,12 @@ class WowromsResolver(BaseResolver):
             raise ValueError(f"지원하지 않는 WoWroms URL 형태입니다: {url}")
 
         session = requests.Session()
+        try:
+            return self._resolve_with_session(session, url)
+        finally:
+            session.close()
+
+    def _resolve_with_session(self, session: requests.Session, url: str) -> dict:
         headers = {
             "User-Agent": USER_AGENT,
             "Referer": "https://wowroms.com/",

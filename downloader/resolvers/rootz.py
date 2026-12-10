@@ -53,6 +53,14 @@ class RootzResolver(BaseResolver):
         canonical_url = f"https://www.rootz.so/d/{short_id}"
 
         session = requests.Session()
+        try:
+            return self._resolve_with_session(session, url, short_id, canonical_url)
+        finally:
+            session.close()
+
+    def _resolve_with_session(
+        self, session: requests.Session, url: str, short_id: str, canonical_url: str
+    ) -> dict:
         session.headers.update(
             {
                 "User-Agent": USER_AGENT,

@@ -1890,57 +1890,59 @@ class DuplicateExclusionAndRetryTests(unittest.TestCase):
         from downloader.manager import DownloadManager
         from downloader.url_helper import parse_download_candidates
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
             dm = DownloadManager(
                 settings_getter=lambda: {
                     "download_dir": tmp_dir,
                     "check_duplicate_url": False,
                 }
             )
+            try:
+                # 1. 수동 작업 (기본값)
+                job_manual = dm.add_url("https://example.com/manual.zip", is_auto=False)
+                self.assertIsNotNone(job_manual)
+                assert job_manual is not None
+                self.assertFalse(job_manual.is_auto)
+                self.assertEqual(job_manual.download_type, "manual")
+                d_manual = job_manual.to_dict()
+                self.assertFalse(d_manual["is_auto"])
+                self.assertEqual(d_manual["download_type"], "manual")
 
-            # 1. 수동 작업 (기본값)
-            job_manual = dm.add_url("https://example.com/manual.zip", is_auto=False)
-            self.assertIsNotNone(job_manual)
-            assert job_manual is not None
-            self.assertFalse(job_manual.is_auto)
-            self.assertEqual(job_manual.download_type, "manual")
-            d_manual = job_manual.to_dict()
-            self.assertFalse(d_manual["is_auto"])
-            self.assertEqual(d_manual["download_type"], "manual")
+                # 2. 자동 작업 (is_auto=True)
+                job_auto = dm.add_url("https://example.com/auto.zip", is_auto=True)
+                self.assertIsNotNone(job_auto)
+                assert job_auto is not None
+                self.assertTrue(job_auto.is_auto)
+                self.assertEqual(job_auto.download_type, "auto")
+                d_auto = job_auto.to_dict()
+                self.assertTrue(d_auto["is_auto"])
+                self.assertEqual(d_auto["download_type"], "auto")
 
-            # 2. 자동 작업 (is_auto=True)
-            job_auto = dm.add_url("https://example.com/auto.zip", is_auto=True)
-            self.assertIsNotNone(job_auto)
-            assert job_auto is not None
-            self.assertTrue(job_auto.is_auto)
-            self.assertEqual(job_auto.download_type, "auto")
-            d_auto = job_auto.to_dict()
-            self.assertTrue(d_auto["is_auto"])
-            self.assertEqual(d_auto["download_type"], "auto")
+                # 3. parse_download_candidates 옵션 연동
+                cands = parse_download_candidates(
+                    raw_text="https://example.com/item.zip",
+                    single_is_auto=True,
+                )
+                self.assertEqual(len(cands), 1)
+                self.assertTrue(cands[0]["options"]["is_auto"])
 
-            # 3. parse_download_candidates 옵션 연동
-            cands = parse_download_candidates(
-                raw_text="https://example.com/item.zip",
-                single_is_auto=True,
-            )
-            self.assertEqual(len(cands), 1)
-            self.assertTrue(cands[0]["options"]["is_auto"])
+                # 4. add_urls 일괄 추가 시 상속
+                jobs = dm.add_urls(cands, is_auto=True)
+                self.assertEqual(len(jobs), 1)
+                self.assertTrue(jobs[0].is_auto)
+                self.assertEqual(jobs[0].download_type, "auto")
 
-            # 4. add_urls 일괄 추가 시 상속
-            jobs = dm.add_urls(cands, is_auto=True)
-            self.assertEqual(len(jobs), 1)
-            self.assertTrue(jobs[0].is_auto)
-            self.assertEqual(jobs[0].download_type, "auto")
-
-            # 5. 히스토리 기록 시 보존
-            job_auto.status = "completed"
-            job_auto.filename = "auto.zip"
-            dm._record_completed_history(job_auto)
-            hist = dm.get_history()
-            auto_hist = [h for h in hist if h["url"] == "https://example.com/auto.zip"]
-            self.assertTrue(len(auto_hist) > 0)
-            self.assertTrue(auto_hist[0]["is_auto"])
-            self.assertEqual(auto_hist[0]["download_type"], "auto")
+                # 5. 히스토리 기록 시 보존
+                job_auto.status = "completed"
+                job_auto.filename = "auto.zip"
+                dm._record_completed_history(job_auto)
+                hist = dm.get_history()
+                auto_hist = [h for h in hist if h["url"] == "https://example.com/auto.zip"]
+                self.assertTrue(len(auto_hist) > 0)
+                self.assertTrue(auto_hist[0]["is_auto"])
+                self.assertEqual(auto_hist[0]["download_type"], "auto")
+            finally:
+                dm.stop()
 
     def test_resume_download_part_file_preservation_and_range_request(self):
         """다운로드 중단/오류 발생 시 .part 임시 파일 보존 및 HTTP Range 이어받기 검증."""
@@ -4889,6 +4891,135 @@ class GigaFileBundleResolverTests(unittest.TestCase):
         self.assertNotIn('"1080:1080"', compose_warp)  # 외부 포트 미노출 보안
         self.assertIn("CONFIG_PATH=", env_example)
         self.assertIn("OUTBOUND_PROXY_MODE=", env_example)
+
+
+class RefactorHardeningRegressionTests(unittest.TestCase):
+    """전체 코드 리뷰 및 리팩토링에서 수정된 보안·동시성·유틸리티 회귀 테스트."""
+
+    def _authenticate_client(self, client):
+        import app as app_module
+
+        settings = app_module.load_settings()
+        with client.session_transaction() as sess:
+            sess["authenticated"] = True
+            sess["username"] = settings.get("auth_username", "admin")
+            sess["credential_signature"] = app_module.credential_signature(settings)
+
+    def test_oauth_callback_escapes_script_breakout_and_scopes_postmessage(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        xss_error = "</script><img src=x onerror=alert(1)>"
+        resp = client.get(f"/api/gdrive/oauth/callback?error={xss_error}")
+        self.assertEqual(resp.status_code, 400)
+        body = resp.get_data(as_text=True)
+        self.assertNotIn("</script><img", body)
+        self.assertIn("\\u003c/script\\u003e", body)
+        self.assertIn("window.location.origin", body)
+        self.assertNotIn('postMessage(payload, "*")', body)
+
+    def test_update_extension_rejects_spoofed_x_forwarded_for(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        self._authenticate_client(client)
+
+        resp = client.post(
+            "/api/extension/update",
+            json={"tag": "v0.2.1"},
+            headers={"X-Forwarded-For": "127.0.0.1"},
+            environ_base={"REMOTE_ADDR": "203.0.113.42"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.get_json() or {}
+        self.assertFalse(payload.get("is_local_client"))
+
+    def test_update_tag_validation_rejects_malicious_tag(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        self._authenticate_client(client)
+
+        resp = client.post(
+            "/api/extension/update",
+            json={"tag": "../../evil?x=1"},
+            environ_base={"REMOTE_ADDR": "127.0.0.1"},
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_is_docker_env_respects_false_values(self):
+        import config as config_module
+
+        with (
+            patch("os.path.exists", return_value=False),
+            patch.dict("os.environ", {"IS_DOCKER": "0"}, clear=False),
+        ):
+            self.assertFalse(config_module.is_docker_env())
+        with (
+            patch("os.path.exists", return_value=False),
+            patch.dict("os.environ", {"IS_DOCKER": "1"}, clear=False),
+        ):
+            self.assertTrue(config_module.is_docker_env())
+
+    def test_validate_proxy_url_and_serialize_public_settings(self):
+        import config as config_module
+        from downloader.storage import validate_proxy_url
+
+        self.assertEqual(validate_proxy_url("  socks5h://warp:1080  "), "socks5h://warp:1080")
+        self.assertEqual(validate_proxy_url("http://127.0.0.1:8888"), "http://127.0.0.1:8888")
+        self.assertEqual(validate_proxy_url(""), "")
+        with self.assertRaises(ValueError):
+            validate_proxy_url("ftp://evil.example:21")
+        with self.assertRaises(ValueError):
+            validate_proxy_url("javascript://alert(1)")
+
+        serialized = config_module.serialize_public_settings(
+            {
+                "download_dir": "/downloads",
+                "port": 7971,
+                "outbound_proxy": "socks5h://warp:1080",
+                "outbound_proxy_enabled": True,
+                "outbound_proxy_mode": "on_failure",
+                "auth_password_hash": "SECRET_HASH_MUST_NOT_LEAK",
+            },
+            gdrive_oauth_connected=True,
+            api_token="tok_123",
+        )
+        self.assertNotIn("auth_password_hash", serialized)
+        self.assertTrue(serialized["gdrive_oauth_connected"])
+        self.assertEqual(serialized["api_token"], "tok_123")
+
+    def test_cancel_completed_job_returns_false_and_clear_jobs_cleans_temp_copy(self):
+        import tempfile
+        from downloader.manager import DownloadJob, DownloadManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            dm = DownloadManager(settings_getter=lambda: {"download_dir": tmp_dir})
+            try:
+                completed_job = DownloadJob("https://example.com/done.zip", tmp_dir)
+                completed_job.status = "completed"
+                dm.jobs[completed_job.id] = completed_job
+                self.assertFalse(dm.cancel_job(completed_job.id))
+                self.assertEqual(completed_job.status, "completed")
+
+                active_job = DownloadJob(
+                    "https://example.com/temp.zip",
+                    tmp_dir,
+                    options={"gdrive_temp_copy_id": "copy_abc_123"},
+                )
+                active_job.status = "downloading"
+                mock_task = MagicMock()
+                active_job.task = mock_task
+                dm.jobs[active_job.id] = active_job
+
+                with patch.object(dm, "_cleanup_gdrive_temp_copy_async") as mock_clean:
+                    removed = dm.clear_jobs("all")
+
+                self.assertEqual(removed, 2)
+                mock_task.stop.assert_called_once()
+                mock_clean.assert_called_once_with("copy_abc_123")
+            finally:
+                dm.stop()
 
 
 if __name__ == "__main__":

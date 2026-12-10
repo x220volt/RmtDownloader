@@ -4,6 +4,22 @@
 
 ---
 
+## [v0.2.2] - 2026-12-10
+- **🧹 전체 코드베이스 리팩토링 및 보안·동시성 안정화**:
+  - **공용 저장소·오류 분류 모듈 분리 및 설정 직렬화 단일화 (`downloader/storage.py`, `downloader/error_classifier.py`, `config.py`, `app.py`)**:
+    - 중복되던 원자적 JSON 저장(`atomic_write_json`), 프록시 URL 스킴 검증(`validate_proxy_url`), 영구/재시도/보조 프록시 적합 오류 판별, 설정 응답 직렬화(`serialize_public_settings`)를 공용 모듈로 추출·통합.
+    - Google Drive OAuth 콜백 HTML의 스크립트 이탈 XSS 방지 및 `postMessage` 오리진 제한, 확장 업데이트 API의 `X-Forwarded-For` 스푸핑 차단, 릴리즈 태그 파라미터 검증, 스토리지 캐시·종료 시퀀스 락 보강, `IS_DOCKER=0` 오탐 수정.
+  - **작업 생명주기·리졸버 리소스 누수 해소 (`downloader/manager.py`, `downloader/kone_watcher.py`, `downloader/resolvers/`)**:
+    - 완료 작업에 대한 `cancel_job()` 덮어쓰기 방지, `clear_jobs()` 시 Google Drive 임시 사본 정리 누락 및 중복 `stop()` 해소, 자동 재시도 타이머 추적·취소, `aria2` 폴백 후 보조 프록시 중지 플래그 검증 보완.
+    - 다수 리졸버의 미종료 `requests.Session()` 및 `stream=True` 응답 정리, `MEGA`/`Transfer.it` 스트리밍 전역 프록시 연동, `GoFile`/`MYBOX` `can_handle()` 불필요한 설정 파일 I/O 제거.
+  - **웹 프론트엔드 및 크롬 확장 프로그램 버그·XSS·데드코드 정리 (`static/js/app.js`, `static/css/style.css`, `templates/index.html`, `templates/login.html`, `extension/`)**:
+    - 웹 대시보드 토스트 레벨(`info`/`success`) 오표시 및 설정 저장 직후 토큰 갱신 버그 수정, 인라인 클릭 핸들러 이스케이프 강화, `safeLinkUrl`·`event.origin` 검증 및 HTTP LAN 클립보드 폴백 추가, `pagehide` SSE 정리 및 숨김 탭 폴링 중지.
+    - 크롬 확장 대시보드 감지 버그(`#jobsList`), 팝업 그룹 액션 일괄 처리, `safeLinkUrl` 적용, URL 패턴 동기화, 미사용 CSS/JS/매니페스트 권한 정리.
+- **📖 매뉴얼 전면 리뉴얼 (`README.md`)**:
+  - 아키텍처 다이어그램, Windows·시놀로지 NAS(Docker/WARP/Gluetun VPN/역방향 프록시/Tailscale/환경변수 레퍼런스), 아웃바운드 보안 프록시, Google Drive OAuth 2.0, 크롬 확장 프로그램, 스마트폰 연동, 문제 해결 FAQ를 최신 기준으로 전면 개편.
+
+---
+
 ## [v0.2.1] - 2026-12-10
 - **✨ 신규 기능 및 보안·안정성 개선**:
   - **전역 아웃바운드 보안 프록시(ON/OFF · 동작 모드) 및 출구 IP 확인 UI/API (`config.py`, `app.py`, `downloader/transfer_policy.py`, `downloader/manager.py`, `templates/index.html`, `static/js/app.js`)**:

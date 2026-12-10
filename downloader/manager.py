@@ -28,6 +28,12 @@ from .engine import (
     sanitize_filename,
     sanitize_folder_name,
 )
+from .error_classifier import (
+    is_permanent_error,
+    is_proxy_fallback_eligible_error,
+    is_retryable_error,
+)
+from .storage import atomic_write_json
 from .transfer_policy import HttpTransferPolicy
 from .resolvers.dispatcher import default_dispatcher
 from .url_helper import canonical_url_key, clean_url
@@ -303,6 +309,7 @@ class DownloadManager:
         self._stop_event = threading.Event()
         self._last_progress_save_time = 0.0
         self._completed_history: Dict[str, dict] = {}
+        self._retry_timers: Dict[str, threading.Timer] = {}
         # GoFile 서버 정책 준수: 동시 다운로드 1개 직렬화 및 연속 요청 간 짧은 쿨다운
         self._gofile_transfer_lock = threading.Lock()
         self._gofile_last_finished_at = 0.0
@@ -323,151 +330,29 @@ class DownloadManager:
         except Exception:
             pass
 
+    def _cancel_retry_timer(self, job_id: str) -> None:
+        """예약된 이어받기 재시도 타이머가 있으면 취소합니다. (호출자는 self._lock 보유 권장)"""
+        timer = self._retry_timers.pop(job_id, None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+
     @staticmethod
     def _is_permanent_error(err_msg: str) -> bool:
         """재시도해도 성공할 수 없는 영구적인 오류인지 확인합니다."""
-        if not err_msg:
-            return False
-        msg = str(err_msg).lower()
-        permanent_keywords = (
-            "404 not found",
-            "not found",
-            "파일을 찾을 수 없습니다",
-            "존재하지 않는 파일",
-            "비밀번호가 올바르지 않습니다",
-            "wrong password",
-            "incorrect password",
-            "접근 권한이 없습니다",
-            "사용자 요청으로 다운로드가 취소",
-            "용량이 부족합니다",
-            "disk full",
-            "no space left",
-            "웹페이지(html)",
-            "turnstile",
-            "한도 초과",
-            "할당량 초과",
-            "download limit exceeded",
-            "monthly download limit",
-        )
-        return any(k in msg for k in permanent_keywords)
+        return is_permanent_error(err_msg)
 
     @classmethod
     def _is_retryable_error(cls, exc: Any) -> bool:
         """다운로드 중단 시 자동 이어받기 재시도가 가능한 네트워크/서버 오류인지 확인합니다."""
-        if exc is None:
-            return True
-        if isinstance(exc, PermissionError):
-            return False
-        if cls._is_permanent_error(str(exc)):
-            return False
-        # 버그성 프로그래밍 예외는 재시도 대상에서 제외 (즉시 실패 처리)
-        if isinstance(
-            exc,
-            (
-                TypeError,
-                KeyError,
-                AttributeError,
-                IndexError,
-                NotImplementedError,
-                RuntimeError,
-            ),
-        ):
-            return False
-        if isinstance(exc, (requests.exceptions.RequestException, socket.error, OSError)):
-            return True
-        err_str = str(exc).lower()
-        retryable_keywords = (
-            "connection",
-            "timeout",
-            "timed out",
-            "reset",
-            "closed",
-            "abort",
-            "broken pipe",
-            "chunk",
-            "incomplete",
-            "disconnect",
-            "network",
-            "eof",
-            "failed",
-            "다운로드 실패",
-            "500",
-            "502",
-            "503",
-            "504",
-            "429",
-            "too many requests",
-            "rate limit",
-            "403",
-            "401",
-            "410",
-        )
-        return any(k in err_str for k in retryable_keywords)
+        return is_retryable_error(exc)
 
     @classmethod
     def _is_proxy_fallback_eligible_error(cls, exc: Any) -> bool:
-        """연결 장애 시 보조 프록시('on_failure') 재시도가 적합한 순수 네트워크/전송 장애인지 판별합니다.
-
-        할당량/한도 초과(PermissionError/429), 권한/인증 오류(401/403), 404/410, 비밀번호 오류,
-        HTML 차단 등은 프록시 우회 대상에서 엄격히 제외합니다.
-        """
-        if exc is None:
-            return False
-        if isinstance(exc, PermissionError):
-            return False
-        msg = str(exc)
-        if cls._is_permanent_error(msg):
-            return False
-        low = msg.lower()
-        blocked_markers = (
-            "401",
-            "403",
-            "404",
-            "410",
-            "429",
-            "too many requests",
-            "rate limit",
-            "quota",
-            "limit exceeded",
-            "한도 초과",
-            "할당량",
-            "비밀번호",
-            "password",
-            "웹페이지(html)",
-            "permission",
-        )
-        if any(m in low for m in blocked_markers):
-            return False
-        if isinstance(
-            exc,
-            (
-                requests.exceptions.ConnectionError,
-                requests.exceptions.Timeout,
-                requests.exceptions.SSLError,
-                socket.error,
-                TimeoutError,
-                ConnectionError,
-            ),
-        ):
-            return True
-        net_keywords = (
-            "connection",
-            "timed out",
-            "timeout",
-            "reset",
-            "broken pipe",
-            "eof",
-            "ssl",
-            "tls",
-            "dns",
-            "name resolution",
-            "getaddrinfo",
-            "network",
-            "502",
-            "503",
-            "504",
-        )
-        return any(k in low for k in net_keywords)
+        """연결 장애 시 보조 프록시('on_failure') 재시도가 적합한 순수 네트워크/전송 장애인지 판별합니다."""
+        return is_proxy_fallback_eligible_error(exc)
 
     @staticmethod
     def _is_gofile_job(job: DownloadJob, resolved: Optional[dict] = None) -> bool:
@@ -531,27 +416,9 @@ class DownloadManager:
                         k: self._completed_history[k] for k in keys_to_keep
                     }
 
-                HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=str(HISTORY_FILE.parent),
-                    suffix=".tmp",
-                    delete=False,
-                ) as stream:
-                    temp_path = stream.name
-                    json.dump(
-                        self._completed_history, stream, indent=2, ensure_ascii=False
-                    )
-                os.replace(temp_path, HISTORY_FILE)
+                atomic_write_json(HISTORY_FILE, self._completed_history)
             except Exception as e:
                 logger.warning("다운로드 히스토리 저장 실패: %s", e)
-            finally:
-                if temp_path and os.path.exists(temp_path):
-                    try:
-                        os.remove(temp_path)
-                    except OSError:
-                        pass
 
     def _load_jobs(self):
         """저장된 작업 목록(jobs.json)을 로드하고 미완료 작업은 이어받기 대기열로 복원합니다."""
@@ -682,32 +549,21 @@ class DownloadManager:
                     jobs_data.append(job.to_storage_dict())
                 except Exception:
                     pass
-            temp_path = None
             try:
-                target_file.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=str(target_file.parent),
-                    suffix=".tmp",
-                    delete=False,
-                ) as stream:
-                    temp_path = stream.name
-                    json.dump(jobs_data, stream, indent=2, ensure_ascii=False)
-                os.replace(temp_path, target_file)
+                atomic_write_json(target_file, jobs_data)
             except Exception as e:
                 logger.warning(f"작업 목록 저장 실패: {e}")
-            finally:
-                if temp_path and os.path.exists(temp_path):
-                    try:
-                        os.remove(temp_path)
-                    except OSError:
-                        pass
 
     def stop(self):
         """매니저 종료 시 모든 워커 중지 및 최종 상태 파일 저장."""
         self._stop_event.set()
         with self._lock:
+            for timer in list(self._retry_timers.values()):
+                try:
+                    timer.cancel()
+                except Exception:
+                    pass
+            self._retry_timers.clear()
             for job in self.jobs.values():
                 if job.status in ("downloading", "resolving") and job.task:
                     try:
@@ -778,8 +634,6 @@ class DownloadManager:
         """한건의 다운로드(동일 group_id) 내에서 이미 대기, 다운로드 중이거나 완료된 중복 링크/파일인지 확인합니다."""
         if not group_id:
             return False
-
-        from .url_helper import canonical_url_key, clean_url
 
         target_clean_url = clean_url(url) if url else ""
         target_canonical = canonical_url_key(url) if url else ""
@@ -1018,6 +872,7 @@ class DownloadManager:
                 self._broadcast("job_updated", job.to_dict())
                 return True
             elif job.status == "queued":
+                self._cancel_retry_timer(job_id)
                 job.status = "paused"
                 job.error_message = ""
                 self._save_jobs()
@@ -1035,6 +890,7 @@ class DownloadManager:
                 or job.thread is not None
             ):
                 return False
+            self._cancel_retry_timer(job_id)
             job.status = "queued"
             job.error_message = ""
             self.queue.put(job.id)
@@ -1064,8 +920,9 @@ class DownloadManager:
         temp_copy_id = None
         with self._lock:
             job = self.jobs.get(job_id)
-            if not job:
+            if not job or job.status in ("completed", "cancelled"):
                 return False
+            self._cancel_retry_timer(job_id)
             if job.task:
                 job.task.stop()
             job.status = "cancelled"
@@ -1118,6 +975,8 @@ class DownloadManager:
             ):
                 return False
 
+            self._cancel_retry_timer(job_id)
+
             if force_download:
                 job.options["allow_html"] = True
                 logger.info(
@@ -1160,6 +1019,7 @@ class DownloadManager:
             job = self.jobs.get(job_id)
             if not job:
                 return False
+            self._cancel_retry_timer(job_id)
             if job.task:
                 job.task.stop()
             temp_copy_id = job.options.pop("gdrive_temp_copy_id", None)
@@ -1179,6 +1039,7 @@ class DownloadManager:
           - 'finished': 완료 및 실패/취소된 모든 작업 삭제
           - 'all': 전체 작업 일괄 삭제 (진행 중인 작업은 중지 후 삭제)
         """
+        temp_copies_to_cleanup: List[str] = []
         with self._lock:
             to_delete = []
             for job_id, job in self.jobs.items():
@@ -1192,15 +1053,17 @@ class DownloadManager:
                     if job.status in ("completed", "failed", "cancelled"):
                         to_delete.append(job_id)
                 elif status_filter == "all":
-                    if job.task:
-                        job.task.stop()
                     to_delete.append(job_id)
 
             for jid in to_delete:
+                self._cancel_retry_timer(jid)
                 job = self.jobs.get(jid)
                 if job:
                     if job.task:
                         job.task.stop()
+                    cid = job.options.pop("gdrive_temp_copy_id", None)
+                    if cid:
+                        temp_copies_to_cleanup.append(cid)
                     self._cleanup_part_file(job)
                 del self.jobs[jid]
                 self._broadcast("job_removed", {"id": jid})
@@ -1208,7 +1071,11 @@ class DownloadManager:
             if to_delete:
                 self._save_jobs()
                 self._broadcast("stats_updated", self.get_stats())
-            return len(to_delete)
+            deleted_count = len(to_delete)
+
+        for cid in temp_copies_to_cleanup:
+            self._cleanup_gdrive_temp_copy_async(cid)
+        return deleted_count
 
     def get_job(self, job_id: str) -> Optional[dict]:
         with self._lock:
@@ -1764,6 +1631,7 @@ class DownloadManager:
 
         def _requeue_timer(j_id: str):
             with self._lock:
+                self._retry_timers.pop(j_id, None)
                 j = self.jobs.get(j_id)
                 if not j or j.status != "queued" or self._stop_event.is_set():
                     return
@@ -1776,8 +1644,10 @@ class DownloadManager:
                 self.queue.put(j.id)
                 self._broadcast("job_updated", j.to_dict())
 
+        self._cancel_retry_timer(job.id)
         timer = threading.Timer(float(delay_sec), _requeue_timer, args=[job.id])
         timer.daemon = True
+        self._retry_timers[job.id] = timer
         timer.start()
 
     def _finalize_job_result(
@@ -1793,79 +1663,68 @@ class DownloadManager:
                 cancelled_exit = True
             else:
                 cancelled_exit = False
-        if cancelled_exit:
-            self._cleanup_gdrive_temp_copy_async(temp_copy_to_cleanup)
-            return False
+                if job.task and getattr(job.task, "filename", ""):
+                    job.filename = job.task.filename
+                final_status = result.get("status")
+                # A late transfer error must not undo an explicit pause.
+                if job.status == "paused" and final_status != "completed":
+                    final_status = "paused"
+                if final_status == "completed":
+                    job.status = "completed"
+                    job.filename = str(result.get("filename") or job.filename)
+                    job.file_path = str(result.get("file_path") or "")
+                    job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    job.speed_bps = 0.0
+                    job.speed_str = "0 KB/s"
+                    job.eta_str = "완료"
+                    self._record_completed_history(job)
+                    temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
+                elif final_status == "paused":
+                    job.status = "paused"
+                    job.speed_bps = 0.0
+                    job.speed_str = "0 KB/s"
+                elif final_status == "cancelled":
+                    job.status = "cancelled"
+                    job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    job.speed_bps = 0.0
+                    job.speed_str = "0 KB/s"
+                    temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
+                else:
+                    err_msg = str(result.get("error") or "다운로드 실패")
+                    is_retryable = self._is_retryable_error(
+                        task_exc if task_exc is not None else err_msg
+                    )
+                    can_retry = (
+                        is_retryable
+                        and job.status not in ("cancelled", "paused")
+                        and job.retry_count < job.max_retries
+                        and not self._stop_event.is_set()
+                    )
+                    if can_retry:
+                        self._schedule_job_retry(job, err_msg)
+                        return True
+                    job.status = "failed"
+                    job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    job.error_message = err_msg
+                    job.speed_bps = 0.0
+                    job.speed_str = "0 KB/s"
+                    temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
+                    if (
+                        "downloaded_bytes" in result
+                        and result["downloaded_bytes"] is not None
+                    ):
+                        job.downloaded_bytes = int(result["downloaded_bytes"])
+                    if "total_bytes" in result and result["total_bytes"] is not None:
+                        job.total_bytes = int(result["total_bytes"])
+                    if job.total_bytes and job.total_bytes > 0:
+                        job.progress = min(
+                            100.0, (job.downloaded_bytes / job.total_bytes) * 100.0
+                        )
 
-        with self._lock:
-            if self.jobs.get(job_id) is not job or job.status == "cancelled":
-                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
                 job.task = None
                 job.thread = None
-                self._cleanup_gdrive_temp_copy_async(temp_copy_to_cleanup)
-                return False
-            if job.task and getattr(job.task, "filename", ""):
-                job.filename = job.task.filename
-            final_status = result.get("status")
-            # A late transfer error must not undo an explicit pause.
-            if job.status == "paused" and final_status != "completed":
-                final_status = "paused"
-            if final_status == "completed":
-                job.status = "completed"
-                job.filename = str(result.get("filename") or job.filename)
-                job.file_path = str(result.get("file_path") or "")
-                job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                job.speed_bps = 0.0
-                job.speed_str = "0 KB/s"
-                job.eta_str = "완료"
-                self._record_completed_history(job)
-                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
-            elif final_status == "paused":
-                job.status = "paused"
-                job.speed_bps = 0.0
-                job.speed_str = "0 KB/s"
-            elif final_status == "cancelled":
-                job.status = "cancelled"
-                job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                job.speed_bps = 0.0
-                job.speed_str = "0 KB/s"
-                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
-            else:
-                err_msg = str(result.get("error") or "다운로드 실패")
-                is_retryable = self._is_retryable_error(
-                    task_exc if task_exc is not None else err_msg
-                )
-                can_retry = (
-                    is_retryable
-                    and job.status not in ("cancelled", "paused")
-                    and job.retry_count < job.max_retries
-                    and not self._stop_event.is_set()
-                )
-                if can_retry:
-                    self._schedule_job_retry(job, err_msg)
-                    return True
-                job.status = "failed"
-                job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                job.error_message = err_msg
-                job.speed_bps = 0.0
-                job.speed_str = "0 KB/s"
-                temp_copy_to_cleanup = job.options.pop("gdrive_temp_copy_id", None)
-                if (
-                    "downloaded_bytes" in result
-                    and result["downloaded_bytes"] is not None
-                ):
-                    job.downloaded_bytes = int(result["downloaded_bytes"])
-                if "total_bytes" in result and result["total_bytes"] is not None:
-                    job.total_bytes = int(result["total_bytes"])
-                if job.total_bytes and job.total_bytes > 0:
-                    job.progress = min(
-                        100.0, (job.downloaded_bytes / job.total_bytes) * 100.0
-                    )
-
-            job.task = None
-            job.thread = None
-            self._save_jobs()
-            self._broadcast("job_updated", job.to_dict())
+                self._save_jobs()
+                self._broadcast("job_updated", job.to_dict())
         self._cleanup_gdrive_temp_copy_async(temp_copy_to_cleanup)
         return False
 
@@ -2001,7 +1860,6 @@ class DownloadManager:
                     unique_files = []
                     seen_urls = set()
                     seen_names = set()
-                    from .url_helper import clean_url, canonical_url_key
 
                     original_first_file = resolved["files"][0] if resolved["files"] else None
 
@@ -2212,18 +2070,27 @@ class DownloadManager:
                 task, policy, use_aria2 = self._build_download_task(
                     job, resolved, settings, on_progress, on_status
                 )
+                active_task = task
+                aborted_copy_id = None
                 with self._lock:
                     if (
                         self._stop_event.is_set()
                         or self.jobs.get(job_id) is not job
                         or job.status != "downloading"
                     ):
+                        job.task = None
                         job.thread = None
+                        aborted_copy_id = job.options.pop("gdrive_temp_copy_id", None)
                         self.queue.task_done()
-                        continue
-                    job.task = task
-                    self._save_jobs()
-                result = task.run()
+                        aborted_early = True
+                    else:
+                        aborted_early = False
+                        job.task = active_task
+                        self._save_jobs()
+                if aborted_early:
+                    self._cleanup_gdrive_temp_copy_async(aborted_copy_id)
+                    continue
+                result = active_task.run()
                 if not isinstance(result, dict):
                     raise ValueError("Download task returned an invalid result")
 
@@ -2234,7 +2101,7 @@ class DownloadManager:
                     and policy is not None
                     and result.get("status") == "failed"
                     and not is_html_error
-                    and not getattr(task, "_is_stopped", False)
+                    and not getattr(active_task, "_is_stopped", False)
                 ):
                     logger.warning(
                         f"[Aria2HTTP] 고속 분할 다운로드 실패 ({result.get('error')}). "
@@ -2248,11 +2115,19 @@ class DownloadManager:
                     )
                     with self._lock:
                         if self.jobs.get(job_id) is not job or job.status != "downloading":
+                            job.task = None
                             job.thread = None
+                            aborted_copy_id = job.options.pop("gdrive_temp_copy_id", None)
                             self.queue.task_done()
-                            continue
-                        job.task = fallback_task
-                    result = fallback_task.run()
+                            aborted_early = True
+                        else:
+                            aborted_early = False
+                            active_task = fallback_task
+                            job.task = active_task
+                    if aborted_early:
+                        self._cleanup_gdrive_temp_copy_async(aborted_copy_id)
+                        continue
+                    result = active_task.run()
                     if isinstance(result, dict) and result.get("success"):
                         from .aria2_http_engine import Aria2HttpDownloadTask
 
@@ -2267,7 +2142,7 @@ class DownloadManager:
                 if (
                     result.get("status") == "failed"
                     and policy is not None
-                    and not getattr(task, "_is_stopped", False)
+                    and not getattr(active_task, "_is_stopped", False)
                     and not job.options.get("_fallback_proxy_tried")
                     and not (policy.request_kwargs.get("proxy") or "")
                 ):
@@ -2294,11 +2169,19 @@ class DownloadManager:
                         )
                         with self._lock:
                             if self.jobs.get(job_id) is not job or job.status != "downloading":
+                                job.task = None
                                 job.thread = None
+                                aborted_copy_id = job.options.pop("gdrive_temp_copy_id", None)
                                 self.queue.task_done()
-                                continue
-                            job.task = proxy_task
-                        result = proxy_task.run()
+                                aborted_early = True
+                            else:
+                                aborted_early = False
+                                active_task = proxy_task
+                                job.task = active_task
+                        if aborted_early:
+                            self._cleanup_gdrive_temp_copy_async(aborted_copy_id)
+                            continue
+                        result = active_task.run()
                         if not isinstance(result, dict):
                             raise ValueError("Download task returned an invalid result")
 

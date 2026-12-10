@@ -50,6 +50,14 @@ class RomspureResolver(BaseResolver):
             raise ValueError(f"지원하지 않는 Romspure URL 형태입니다: {url}")
 
         session = requests.Session()
+        try:
+            return self._resolve_with_session(session, url, parsed, options)
+        finally:
+            session.close()
+
+    def _resolve_with_session(
+        self, session: requests.Session, url: str, parsed, options: dict | None
+    ) -> dict:
         headers = {
             "User-Agent": USER_AGENT,
             "Referer": url,
@@ -252,10 +260,13 @@ class RomspureResolver(BaseResolver):
                 timeout=6,
                 stream=True,
             )
-            is_cf_challenge = (
-                check_resp.status_code in (403, 503)
-                or "challenge" in str(check_resp.headers.get("cf-mitigated", "")).lower()
-            )
+            try:
+                is_cf_challenge = (
+                    check_resp.status_code in (403, 503)
+                    or "challenge" in str(check_resp.headers.get("cf-mitigated", "")).lower()
+                )
+            finally:
+                check_resp.close()
             if is_cf_challenge:
                 logger.info(
                     f"[Romspure] 저장소 호스트 Cloudflare 감지. 스텔스 브라우저로 cf_clearance 획득 시도: {fresh_url[:60]}..."
