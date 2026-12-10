@@ -4,6 +4,23 @@
 
 ---
 
+## [v0.2.0] - 2026-12-10
+- **🐳 NAS / Docker 운용 고도화 및 공식 GHCR 이미지 자동 배포**:
+  - **경량 멀티아키텍처 Docker 이미지 및 안전 엔트리포인트 (`Dockerfile`, `requirements-docker.txt`, `docker-entrypoint.sh`, `docker-compose.yml`)**:
+    - Docker 전용 의존성(`requirements-docker.txt`)에서 불필요한 `PyQt6`를 제거해 이미지 용량을 대폭 경량화하고 `linux/amd64` + `linux/arm64` 빌드를 지원.
+    - `tini`(PID 1 좀비 프로세스 회수 및 `SIGTERM` 정상 전파), `tzdata`(`TZ=Asia/Seoul`), `waitress` 프로덕션 WSGI 서버(16스레드, SSE 장시간 연결 지원)를 적용.
+    - 컨테이너 기동 시 `/downloads` 전체에 `chown -R`을 반복 실행해 대용량 NAS 볼륨에서 지연·권한 손상을 일으키던 문제를 제거하고, 최상위 쓰기 권한만 빠르게 점검하도록 개선(`HOME`/`XDG_CACHE_HOME`을 `/config`로 격리).
+    - `docker-compose.yml`을 시놀로지 Container Manager(`PUID=1026`, `PGID=100`, `ghcr.io/x220volt/rmtdownloader:latest`, 로그 로테이션 `10m × 3`, `init: true`, `stop_grace_period: 30s`) 기준으로 정비.
+  - **역방향 프록시(HTTPS)·Tailscale·NAS 파일시스템 대응 (`app.py`, `config.py`, `downloader/engine.py`, `static/js/app.js`)**:
+    - `Werkzeug ProxyFix`(`TRUST_PROXY_COUNT`) 및 `PUBLIC_URL` 환경변수를 지원해 역방향 프록시·Tailscale 환경에서도 스마트폰 단축어·북마클릿 주소와 클라이언트 IP·프로토콜이 정확히 반영되도록 개선.
+    - `/api/events` SSE 응답에서 WSGI 금지 헤더(`Connection: keep-alive`)를 제거해 Waitress 및 역방향 프록시 호환성 확보.
+    - `sanitize_filename()`·`sanitize_folder_name()`에 UTF-8 바이트 길이 제한(`MAX_FILENAME_BYTES`, 기본 200바이트 / 암호화 공유폴더용 120바이트 대응)을 추가해 긴 한글 파일명 저장 시 Linux `Errno 36` 오류 방지.
+    - `STORAGE_SCAN_TTL_SEC`(Docker 기본 120초) 및 `SKIP_FOLDER_SCAN=1`(HDD 절전 보호), `/api/health` 디렉터리 쓰기 권한 진단, `AUTH_USERNAME`/`AUTH_PASSWORD` 초기 부트스트랩, `GDRIVE_REDIRECT_URI` 환경변수 지원 추가.
+  - **GitHub Actions 자동 빌드 워크플로우 (`.github/workflows/docker-publish.yml`)**:
+    - `main` 푸시 및 `v*` 태그 릴리즈 시 `ghcr.io/x220volt/rmtdownloader` 멀티아키텍처 이미지를 자동 빌드·배포해 NAS에서 `docker compose pull && docker compose up -d`로 간편 업데이트 가능.
+
+---
+
 ## [v0.1.91] - 2026-12-09
 - **✨ 신규 기능**:
   - **차단된 파일 강제 다운로드(`⚡ 강제 다운로드`) 기능 추가 (`downloader/engine.py`, `downloader/aria2_http_engine.py`, `downloader/transfer_policy.py`, `downloader/manager.py`, `app.py`, `static/js/app.js`, `extension/popup.js`)**:

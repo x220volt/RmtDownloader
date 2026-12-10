@@ -101,8 +101,28 @@ def fix_mojibake(text: str) -> str:
     return unicodedata.normalize("NFC", result)
 
 
+def _get_env_byte_limit(env_name: str, default: int, low: int, high: int) -> int:
+    raw = os.environ.get(env_name, "").strip()
+    if raw:
+        try:
+            return max(low, min(high, int(raw)))
+        except ValueError:
+            pass
+    return default
+
+
+def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
+    """멀티바이트 UTF-8 문자를 깨뜨리지 않고 지정된 바이트 길이 이하로 문자열을 자릅니다."""
+    if max_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore").rstrip(". ")
+
+
 def sanitize_filename(name: str) -> str:
-    """원격 파일명을 안전한 로컬 파일명으로 정제합니다."""
+    """원격 파일명을 안전한 로컬 파일명으로 정제합니다 (Linux/NAS UTF-8 바이트 제한 포함)."""
     name = fix_mojibake(name or "").replace("\\", "/").rsplit("/", 1)[-1]
     raw = re.sub(r"\s+", " ", (name or ""))
     cleaned = _INVALID_FILENAME_CHARS.sub("_", raw).strip().rstrip(". ")
@@ -111,13 +131,24 @@ def sanitize_filename(name: str) -> str:
     root, ext = os.path.splitext(cleaned)
     if root.upper() in _WINDOWS_RESERVED_NAMES:
         cleaned = f"_{cleaned}"
+        root, ext = os.path.splitext(cleaned)
     if len(cleaned) > 220:
-        cleaned = f"{root[:200]}{ext[:19]}"
+        root = root[:200]
+        ext = ext[:19]
+        cleaned = f"{root}{ext}"
+    # Linux ext4/btrfs(255바이트) 및 시놀로지 암호화 공유폴더(eCryptfs ~143바이트) 대응
+    max_bytes = _get_env_byte_limit("MAX_FILENAME_BYTES", 200, 64, 230)
+    if len(cleaned.encode("utf-8")) > max_bytes:
+        ext_safe = _truncate_utf8_bytes(ext, min(32, max_bytes // 3))
+        ext_bytes = len(ext_safe.encode("utf-8"))
+        root_budget = max(16, max_bytes - ext_bytes)
+        root_safe = _truncate_utf8_bytes(root, root_budget) or "download"
+        cleaned = f"{root_safe}{ext_safe}"
     return cleaned
 
 
 def sanitize_folder_name(name: str) -> str:
-    """원격 게시글 제목이나 패키지명을 안전한 폴더명으로 정제합니다."""
+    """원격 게시글 제목이나 패키지명을 안전한 폴더명으로 정제합니다 (Linux/NAS UTF-8 바이트 제한 포함)."""
     raw = re.sub(r"\s+", " ", fix_mojibake(name or ""))
     cleaned = _INVALID_FILENAME_CHARS.sub("_", raw).strip().rstrip(". ")
     if not cleaned or cleaned in (".", ".."):
@@ -127,6 +158,10 @@ def sanitize_folder_name(name: str) -> str:
         cleaned = f"_{cleaned}"
     if len(cleaned) > 70:
         cleaned = cleaned[:70].strip().rstrip(". ")
+    default_folder_bytes = min(_get_env_byte_limit("MAX_FILENAME_BYTES", 200, 64, 230), 140)
+    max_folder_bytes = _get_env_byte_limit("MAX_FOLDER_BYTES", default_folder_bytes, 48, 200)
+    if len(cleaned.encode("utf-8")) > max_folder_bytes:
+        cleaned = _truncate_utf8_bytes(cleaned, max_folder_bytes).strip().rstrip(". ") or "Package"
     return cleaned
 
 

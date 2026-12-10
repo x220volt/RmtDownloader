@@ -15,7 +15,7 @@ from pathlib import Path
 import requests
 import urllib3
 
-APP_VERSION = "0.1.91"
+APP_VERSION = "0.2.0"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -86,6 +86,22 @@ DEFAULT_SETTINGS = {
 
 
 _SETTINGS_LOCK = threading.RLock()
+
+
+def is_docker_env() -> bool:
+    """Docker / NAS 컨테이너 환경에서 실행 중인지 반환합니다."""
+    env_flag = str(os.environ.get("IS_DOCKER", "")).strip().lower()
+    return os.path.exists("/.dockerenv") or env_flag in ("1", "true", "yes", "on")
+
+
+def get_public_url() -> str:
+    """역방향 프록시 또는 Tailscale 등 외부 접속용 PUBLIC_URL 환경변수를 정제해 반환합니다."""
+    raw = str(os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    if raw.lower().startswith(("http://", "https://")):
+        return raw
+    return ""
 
 
 def generate_api_token():
@@ -186,7 +202,21 @@ def load_settings():
             settings.update(saved)
             validate_settings(settings)
         except FileNotFoundError:
-            pass
+            # 최초 부팅(settings.json 미존재) 시 환경변수 기반 초기 인증/포트 부트스트랩 지원
+            env_user = str(os.environ.get("AUTH_USERNAME") or "").strip()
+            env_pass = str(os.environ.get("AUTH_PASSWORD") or "").strip()
+            if env_user:
+                settings["auth_username"] = env_user
+            if env_pass:
+                try:
+                    from werkzeug.security import generate_password_hash
+
+                    settings["auth_password"] = generate_password_hash(env_pass)
+                except Exception:
+                    settings["auth_password"] = env_pass
+            env_port = str(os.environ.get("PORT") or "").strip()
+            if env_port.isdigit() and 1 <= int(env_port) <= 65535:
+                settings["port"] = int(env_port)
         except (OSError, ValueError, TypeError):
             logging.getLogger(__name__).warning(
                 "Invalid settings file; using defaults", exc_info=True

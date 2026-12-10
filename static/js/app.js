@@ -1872,7 +1872,9 @@ function initIphoneModal() {
 
   function updateIphoneFields() {
     let base = window.location.origin;
-    if (base.includes('localhost') || base.includes('127.0.0.1')) {
+    if (serverInfo && serverInfo.public_url) {
+      base = serverInfo.public_url;
+    } else if (base.includes('localhost') || base.includes('127.0.0.1')) {
       if (serverInfo && serverInfo.connect_urls && serverInfo.connect_urls.length > 0) {
         base = serverInfo.connect_urls[0];
       }

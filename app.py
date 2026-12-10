@@ -72,6 +72,8 @@ from config import (
     get_local_ip_addresses,
     get_or_create_api_token,
     get_or_create_secret_key,
+    get_public_url,
+    is_docker_env,
     load_settings,
     save_settings,
 )
@@ -130,8 +132,42 @@ app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(
 )
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+if str(os.environ.get("SESSION_COOKIE_SECURE", "")).strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+):
+    app.config["SESSION_COOKIE_SECURE"] = True
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+
+
+def _configure_proxy_fix(flask_app: Flask) -> int:
+    """시놀로지 역방향 프록시 / Nginx / Caddy 등 리버스 프록시 헤더(X-Forwarded-*)를 신뢰하도록 설정합니다."""
+    raw_count = os.environ.get("TRUST_PROXY_COUNT")
+    if raw_count is None or str(raw_count).strip() == "":
+        count = 1 if is_docker_env() else 0
+    else:
+        try:
+            count = max(0, int(str(raw_count).strip()))
+        except ValueError:
+            count = 0
+    if count > 0:
+        from werkzeug.middleware.proxy_fix import ProxyFix
+
+        flask_app.wsgi_app = ProxyFix(  # type: ignore[assignment]
+            flask_app.wsgi_app,
+            x_for=count,
+            x_proto=count,
+            x_host=count,
+            x_port=count,
+            x_prefix=count,
+        )
+    return count
+
+
+_PROXY_FIX_COUNT = _configure_proxy_fix(app)
 
 
 # 크롬 확장 프로그램을 위한 순수 Flask CORS 처리 (별도 외부 패키지 불필요)
@@ -338,27 +374,42 @@ def get_storage_info(download_dir: str | None = None, force_refresh: bool = Fals
 
     folder_size = 0
     file_count = 0
-    try:
-        if os.path.exists(target_dir):
-            base_depth = target_dir.rstrip(os.sep).count(os.sep)
-            for root, dirs, files in os.walk(target_dir):
-                # NAS 등 대용량 스토리지 탐색 시 성능 저하 및 행(hang) 방지 (최대 5레벨, 50,000개 파일)
-                depth = root.count(os.sep) - base_depth
-                if depth >= 5:
-                    dirs.clear()
-                for f in files:
-                    fp = os.path.join(root, f)
-                    try:
-                        folder_size += os.path.getsize(fp)
-                        file_count += 1
-                    except OSError:
-                        pass
-                if file_count >= 50000:
-                    break
-    except Exception as e:
-        logger.warning(f"저장 폴더 크기 확인 실패 ({target_dir}): {e}")
+    skip_scan_env = str(os.environ.get("SKIP_FOLDER_SCAN", "")).strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    folder_scan_skipped = bool(skip_scan_env and not force_refresh)
+    if not folder_scan_skipped:
+        try:
+            if os.path.exists(target_dir):
+                base_depth = target_dir.rstrip(os.sep).count(os.sep)
+                for root, dirs, files in os.walk(target_dir):
+                    # NAS 등 대용량 스토리지 탐색 시 성능 저하 및 행(hang) 방지 (최대 5레벨, 50,000개 파일)
+                    depth = root.count(os.sep) - base_depth
+                    if depth >= 5:
+                        dirs.clear()
+                    for f in files:
+                        fp = os.path.join(root, f)
+                        try:
+                            folder_size += os.path.getsize(fp)
+                            file_count += 1
+                        except OSError:
+                            pass
+                    if file_count >= 50000:
+                        break
+        except Exception as e:
+            logger.warning(f"저장 폴더 크기 확인 실패 ({target_dir}): {e}")
 
     disk_percent = round((used / total * 100), 1) if total > 0 else 0.0
+
+    ttl_default = 120.0 if is_docker_env() else 15.0
+    try:
+        ttl_raw = str(os.environ.get("STORAGE_SCAN_TTL_SEC", "")).strip()
+        scan_ttl = max(5.0, float(ttl_raw)) if ttl_raw else ttl_default
+    except ValueError:
+        scan_ttl = ttl_default
 
     result = {
         "download_dir": target_dir,
@@ -368,9 +419,10 @@ def get_storage_info(download_dir: str | None = None, force_refresh: bool = Fals
         "disk_percent": disk_percent,
         "folder_size": folder_size,
         "file_count": file_count,
+        "folder_scan_skipped": folder_scan_skipped,
     }
     _storage_cache["data"] = dict(result)
-    _storage_cache["expires_at"] = now + 15.0  # 15초 유효 캐시
+    _storage_cache["expires_at"] = now + scan_ttl
     return result
 
 
@@ -389,16 +441,42 @@ def server_storage():
 @app.route("/api/health", methods=["GET"])
 def healthcheck():
     """도커 헬스체크 및 외부 모니터링용 비인증 상태 확인 엔드포인트."""
+    settings = load_settings()
+    dl_dir = str(settings.get("download_dir") or "")
     return (
         jsonify(
             {
                 "status": "healthy",
                 "version": APP_VERSION,
                 "version_tag": APP_VERSION_TAG,
+                "is_docker": is_docker_env(),
+                "config_dir_writable": os.access(str(CONFIG_DIR), os.W_OK),
+                "download_dir_writable": bool(dl_dir and os.access(dl_dir, os.W_OK)),
             }
         ),
         200,
     )
+
+
+def _build_connect_urls(local_ips: list[str], port: int, public_url: str) -> list[str]:
+    """접속 가능한 외부/로컬 URL 목록을 우선순위에 따라 구성합니다."""
+    urls: list[str] = []
+    if public_url:
+        urls.append(public_url)
+    try:
+        req_host = (request.host or "").strip()
+        req_host_only = req_host.split(":")[0].lower()
+        if req_host and req_host_only not in ("localhost", "127.0.0.1", "0.0.0.0"):
+            req_origin = f"{request.scheme}://{req_host}".rstrip("/")
+            if req_origin not in urls:
+                urls.append(req_origin)
+    except RuntimeError:
+        pass
+    for ip in local_ips:
+        candidate = f"http://{ip}:{port}"
+        if candidate not in urls:
+            urls.append(candidate)
+    return urls
 
 
 @app.route("/api/info", methods=["GET"])
@@ -407,8 +485,9 @@ def get_info():
     """서버 정보 및 접속 IP 목록을 반환합니다."""
     settings = load_settings()
     local_ips = get_local_ip_addresses()
-    port = settings.get("port", 7971)
-    connect_urls = [f"http://{ip}:{port}" for ip in local_ips]
+    port = int(settings.get("port", 7971))
+    public_url = get_public_url()
+    connect_urls = _build_connect_urls(local_ips, port, public_url)
     api_token = get_or_create_api_token()
     d_dir = settings.get("download_dir")
     download_dir_str = d_dir if isinstance(d_dir, str) else None
@@ -418,6 +497,8 @@ def get_info():
             "status": "online",
             "version": APP_VERSION,
             "version_tag": APP_VERSION_TAG,
+            "is_docker": is_docker_env(),
+            "public_url": public_url,
             "local_ips": local_ips,
             "port": port,
             "connect_urls": connect_urls,
@@ -878,9 +959,8 @@ def events():
         event_stream(),
         mimetype="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
         },
     )
 
@@ -1927,7 +2007,14 @@ def _prune_gdrive_oauth_states() -> None:
 
 
 def _resolve_gdrive_redirect_uri() -> str:
-    """Google Desktop App OAuth 클라이언트와 호환되는 localhost/127.0.0.1 콜백 URI를 생성합니다."""
+    """Google OAuth 콜백 URI를 결정합니다.
+
+    GDRIVE_REDIRECT_URI 환경변수가 지정된 경우(역방향 프록시 HTTPS + Web OAuth 클라이언트) 이를 우선 사용하고,
+    기본값은 Google Desktop App OAuth 클라이언트와 호환되는 localhost/127.0.0.1 콜백 URI를 반환합니다.
+    """
+    env_redirect = str(os.environ.get("GDRIVE_REDIRECT_URI") or "").strip()
+    if env_redirect.lower().startswith(("http://", "https://")):
+        return env_redirect
     req_host = (request.host or "").split(":")[0].strip().lower()
     if req_host in ("localhost", "127.0.0.1"):
         return f"{request.scheme}://{request.host}/api/gdrive/oauth/callback"
@@ -2440,13 +2527,47 @@ except Exception:
 if __name__ == "__main__":
     ensure_single_instance()
     settings = load_settings()
-    host = str(settings.get("host", "0.0.0.0"))
-    port = int(settings.get("port", 7971))
+    env_host = str(os.environ.get("HOST") or "").strip()
+    env_port = str(os.environ.get("PORT") or "").strip()
+    host = env_host or ("0.0.0.0" if is_docker_env() else str(settings.get("host", "0.0.0.0")))
+    port = (
+        int(env_port)
+        if env_port.isdigit() and 1 <= int(env_port) <= 65535
+        else int(settings.get("port", 7971))
+    )
     username = str(settings.get("auth_username", "admin"))
     password = str(settings.get("auth_password", "password1234"))
     local_ips = get_local_ip_addresses()
 
     print_banner(host, port, local_ips, username, password)
+
+    wsgi_pref = str(
+        os.environ.get("WSGI_SERVER", "waitress" if is_docker_env() else "flask")
+    ).strip().lower()
+    if wsgi_pref == "waitress":
+        try:
+            from waitress import serve as waitress_serve  # type: ignore[import-not-found]
+
+            raw_threads = str(os.environ.get("WEB_THREADS", "16")).strip()
+            web_threads = max(4, min(64, int(raw_threads))) if raw_threads.isdigit() else 16
+            logger.info(
+                "Waitress 프로덕션 WSGI 서버 시작 (host=%s, port=%s, threads=%s, proxy_fix=%s)",
+                host,
+                port,
+                web_threads,
+                _PROXY_FIX_COUNT,
+            )
+            waitress_serve(
+                app,
+                host=host,
+                port=port,
+                threads=web_threads,
+                channel_timeout=3600,
+                ident="RemoteDownloader",
+            )
+            sys.exit(0)
+        except ImportError:
+            logger.warning("waitress 패키지가 설치되어 있지 않아 내장 Flask 서버로 전환합니다.")
 
     # threaded=True 로 멀티스레드 요청 및 SSE 완벽 지원
     app.run(host=host, port=port, threaded=True, debug=False)

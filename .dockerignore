@@ -19,6 +19,8 @@ download_history.json
 kone_seen_posts.json
 kone_watcher_state.json
 .remote_downloader.lock
+RemoteDownloader.spec
+tests
 tests/tmp*
 .coverage
 

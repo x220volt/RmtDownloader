@@ -4314,6 +4314,115 @@ class GigaFileBundleResolverTests(unittest.TestCase):
                 self.assertEqual(resp.status_code, 200)
                 mock_retry.assert_called_once_with(job.id, force_download=True)
 
+    def test_nas_utf8_filename_and_folder_byte_limits(self):
+        """Linux/NAS ext4(255B) 및 시놀로지 암호화 폴더(eCryptfs)를 위한 UTF-8 바이트 파일명·폴더명 제한 검증."""
+        import os
+
+        from downloader.engine import sanitize_filename, sanitize_folder_name
+
+        long_kr_file = ("가" * 100) + ".xdelta"
+        # 1. 기본 200바이트 제한
+        with patch.dict(os.environ, {"MAX_FILENAME_BYTES": ""}, clear=False):
+            out = sanitize_filename(long_kr_file)
+            self.assertTrue(out.endswith(".xdelta"))
+            self.assertLessEqual(len(out.encode("utf-8")), 200)
+
+        # 2. 시놀로지 암호화 폴더용 120바이트 제한
+        with patch.dict(os.environ, {"MAX_FILENAME_BYTES": "120"}, clear=False):
+            out_enc = sanitize_filename(long_kr_file)
+            self.assertTrue(out_enc.endswith(".xdelta"))
+            self.assertLessEqual(len(out_enc.encode("utf-8")), 120)
+
+            folder_enc = sanitize_folder_name("한글패치테스트폴더" * 20)
+            self.assertLessEqual(len(folder_enc.encode("utf-8")), 120)
+            self.assertGreater(len(folder_enc), 0)
+
+    def test_nas_proxy_public_url_health_storage_and_docker_files(self):
+        """NAS/Docker 운용용 PUBLIC_URL, 헬스체크, SSE WSGI 호환, 스토리지 스캔 생략, Docker 설정 파일 검증."""
+        import os
+
+        import app as app_module
+        import config as config_module
+
+        # 1. PUBLIC_URL 정제 및 _build_connect_urls 우선순위
+        with patch.dict(
+            os.environ,
+            {"PUBLIC_URL": "https://dl.mynas.synology.me/"},
+            clear=False,
+        ):
+            self.assertEqual(
+                config_module.get_public_url(), "https://dl.mynas.synology.me"
+            )
+            urls = app_module._build_connect_urls(
+                ["172.17.0.2"], 7971, config_module.get_public_url()
+            )
+            self.assertEqual(urls[0], "https://dl.mynas.synology.me")
+
+        # 2. /api/health 권한 진단 필드 확인
+        client = app_module.app.test_client()
+        health_resp = client.get("/api/health")
+        self.assertEqual(health_resp.status_code, 200)
+        hdata = health_resp.get_json()
+        self.assertEqual(hdata["status"], "healthy")
+        self.assertIn("is_docker", hdata)
+        self.assertIn("config_dir_writable", hdata)
+        self.assertIn("download_dir_writable", hdata)
+
+        # 3. /api/events SSE 응답이 Waitress(PEP 3333) 금지 hop-by-hop Connection 헤더를 포함하지 않는지 확인
+        with (
+            patch.object(
+                app_module, "load_settings", return_value={"auth_enabled": False}
+            ),
+            app_module.app.test_request_context("/api/events"),
+        ):
+            sse_resp = app_module.events()
+            self.assertNotIn("Connection", sse_resp.headers)
+            self.assertEqual(sse_resp.headers.get("X-Accel-Buffering"), "no")
+            sse_resp.close()
+
+        # 4. SKIP_FOLDER_SCAN=1 시 os.walk 생략 (NAS HDD 절전 보호)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            (Path(tmp_dir) / "sample.bin").write_bytes(b"123456")
+            app_module._storage_cache["data"] = None
+            app_module._storage_cache["expires_at"] = 0.0
+            with patch.dict(os.environ, {"SKIP_FOLDER_SCAN": "1"}, clear=False):
+                skipped = app_module.get_storage_info(tmp_dir, force_refresh=False)
+                self.assertTrue(skipped["folder_scan_skipped"])
+                self.assertEqual(skipped["file_count"], 0)
+                forced = app_module.get_storage_info(tmp_dir, force_refresh=True)
+                self.assertFalse(forced["folder_scan_skipped"])
+                self.assertEqual(forced["file_count"], 1)
+
+        # 5. GDRIVE_REDIRECT_URI 환경변수 오버라이드 확인
+        with (
+            patch.dict(
+                os.environ,
+                {"GDRIVE_REDIRECT_URI": "https://dl.mynas.synology.me/api/gdrive/oauth/callback"},
+                clear=False,
+            ),
+            app_module.app.test_request_context("/api/gdrive/oauth/start"),
+        ):
+            self.assertEqual(
+                app_module._resolve_gdrive_redirect_uri(),
+                "https://dl.mynas.synology.me/api/gdrive/oauth/callback",
+            )
+
+        # 6. Docker 배포 파일 핵심 안전 규칙 회귀 검증
+        root_dir = Path(__file__).resolve().parent.parent
+        dockerfile_text = (root_dir / "Dockerfile").read_text(encoding="utf-8")
+        entrypoint_text = (root_dir / "docker-entrypoint.sh").read_text(encoding="utf-8")
+        req_docker_text = (root_dir / "requirements-docker.txt").read_text(encoding="utf-8")
+        compose_text = (root_dir / "docker-compose.yml").read_text(encoding="utf-8")
+
+        self.assertIn("/usr/bin/tini", dockerfile_text)
+        self.assertIn("tzdata", dockerfile_text)
+        self.assertIn("requirements-docker.txt", dockerfile_text)
+        self.assertNotIn("PyQt6", req_docker_text)
+        self.assertIn("waitress", req_docker_text)
+        self.assertNotIn('chown -R "$PUID:$PGID" "$CONFIG_DIR" "$DOWNLOAD_DIR"', entrypoint_text)
+        self.assertIn("ghcr.io/x220volt/rmtdownloader:latest", compose_text)
+        self.assertIn("max-size", compose_text)
+
 
 if __name__ == "__main__":
     unittest.main()

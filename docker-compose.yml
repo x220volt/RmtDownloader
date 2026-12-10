@@ -1,37 +1,70 @@
-version: '3.8'
-
 services:
   remote-downloader:
     container_name: remote-downloader
-    image: remote-downloader:latest
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # GitHub Container Registry 공식 이미지 (원클릭 업데이트: docker compose pull && docker compose up -d)
+    image: ghcr.io/x220volt/rmtdownloader:latest
+    # 로컬 소스에서 직접 빌드하려면 아래 build 블록의 주석을 해제하세요.
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
     ports:
       - "7971:7971"
     environment:
-      # [필수 확인] 시놀로지/리눅스 호스트 계정의 UID 및 GID
-      # SSH에서 `id` 명령어를 입력하여 확인 가능 (시놀로지 기본 사용자: 보통 1026 / 100, 일반 리눅스: 1000 / 1000)
-      - PUID=1000
-      - PGID=1000
+      # [필수 확인] NAS 호스트 계정의 UID / GID (SSH에서 `id` 명령으로 확인)
+      # - 시놀로지 NAS 기본 관리자 계정: 보통 PUID=1026, PGID=100 (users 그룹)
+      # - 일반 리눅스 / QNAP / Unraid: 보통 PUID=1000, PGID=1000
+      - PUID=1026
+      - PGID=100
       - TZ=Asia/Seoul
       - UMASK=022
+
+      # 컨테이너 내부 고정 경로 (아래 volumes 좌측의 호스트 경로만 NAS 환경에 맞게 수정하세요)
       - CONFIG_DIR=/config
       - DOWNLOAD_DIR=/downloads
+      - PORT=7971
+
+      # [역방향 프록시 / Tailscale 외부 접속]
+      # 시놀로지 역방향 프록시(HTTPS 도메인) 또는 Tailscale 접속 주소를 지정하면
+      # 스마트폰 단축어/북마클릿 가이드에 컨테이너 내부 IP(172.x.x.x) 대신 실제 주소가 표시됩니다.
+      # 예: PUBLIC_URL=https://dl.mynas.synology.me  또는  http://100.x.x.x:7971
+      - PUBLIC_URL=
+      - TRUST_PROXY_COUNT=1
+
+      # [선택] 최초 실행 시 settings.json이 없을 때만 적용되는 초기 로그인 계정 (미지정 시 admin / password1234)
+      # - AUTH_USERNAME=admin
+      # - AUTH_PASSWORD=change_this_password
+
+      # [선택] NAS 스토리지 최적화
+      # - STORAGE_SCAN_TTL_SEC: 다운로드 폴더 크기 스캔 캐시 주기(초, 기본 120초 / HDD 절전 중시 시 600 이상 또는 SKIP_FOLDER_SCAN=1)
+      # - MAX_FILENAME_BYTES: Linux UTF-8 파일명 최대 바이트(기본 200 / 시놀로지 암호화 공유폴더 사용 시 120 권장)
+      - STORAGE_SCAN_TTL_SEC=120
+      - SKIP_FOLDER_SCAN=0
+      - MAX_FILENAME_BYTES=200
+
+      # [선택] 프로덕션 WSGI 서버 스레드 수 (Waitress, SSE 다중 탭 지원)
+      - WSGI_SERVER=waitress
+      - WEB_THREADS=16
     volumes:
-      # [설정 볼륨] 설정(settings.json), 작업 큐(jobs.json), 히스토리 영구 보관 폴더
+      # [설정 볼륨] settings.json, jobs.json, 히스토리 영구 보관 폴더
       # 시놀로지 Container Manager 예시: /volume1/docker/remote_downloader/config:/config
       - ./config:/config
       # [다운로드 볼륨] 다운로드 완료 파일이 저장될 실제 NAS 공유 폴더
       # 시놀로지 Container Manager 예시: /volume1/downloads:/downloads
       - ./downloads:/downloads
-    # Cloudflare 우회 및 웹페이지 캡처용 브라우저 메모리 확보 (512MB 권장)
+    # Cloudflare Turnstile 우회 및 웹페이지 캡처용 Chromium 공유 메모리 확보 (512MB~1GB 권장)
     shm_size: "512mb"
+    # NAS 디스크 용량 고갈 방지용 컨테이너 로그 로테이션
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:7971/api/health"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${PORT:-7971}/api/health || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
-
+      start_period: 20s

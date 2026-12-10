@@ -1,4 +1,4 @@
-# 🚀 원격 다운로더 (Remote Downloader) `v0.1.91`
+# 🚀 원격 다운로더 (Remote Downloader) `v0.2.0`
 
 스마트폰(iPhone / Android)이나 외부 PC의 웹 브라우저에서 링크·마그넷·Base64 코드를 전송하면, 서버 PC에서 해당 파일을 자동으로 해석하고 고속 다운로드해 주는 파이썬 기반 원격 다운로드 센터입니다.
 
@@ -101,37 +101,69 @@ flowchart LR
    - 기본 포트: `7971` (`http://localhost:7971`)
 
 ### 방법 3. 도커(Docker) 및 시놀로지 NAS (Container Manager)
-시놀로지 NAS, QNAP, Unraid 또는 Linux 서버에서 Docker Compose로 간편하게 구동할 수 있습니다.
+시놀로지 NAS(x86_64 / ARM64), QNAP, Unraid 또는 Linux 서버에서 GitHub Container Registry(`ghcr.io`) 공식 이미지와 Docker Compose로 간편하게 설치·업데이트할 수 있습니다.
 
-#### `docker-compose.yml`
+#### 1) `PUID` / `PGID` 확인 (시놀로지 SSH)
+```bash
+id
+# 예시 출력: uid=1026(admin) gid=100(users) ...  -> PUID=1026, PGID=100
+```
+
+#### 2) `docker-compose.yml` (Container Manager 프로젝트용)
 ```yaml
-version: '3.8'
-
 services:
   remote-downloader:
     container_name: remote-downloader
-    build: .
-    image: remote-downloader:latest
+    image: ghcr.io/x220volt/rmtdownloader:latest
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
     ports:
       - "7971:7971"
     environment:
-      - PUID=1000          # 호스트 사용자 UID (시놀로지 SSH에서 id 명령어로 확인)
-      - PGID=1000          # 호스트 사용자 GID
+      - PUID=1026
+      - PGID=100
       - TZ=Asia/Seoul
       - UMASK=022
       - CONFIG_DIR=/config
       - DOWNLOAD_DIR=/downloads
+      # 역방향 프록시(HTTPS 도메인) 또는 Tailscale 접속 주소 (스마트폰 단축어/북마클릿용)
+      - PUBLIC_URL=https://dl.mynas.synology.me
+      - TRUST_PROXY_COUNT=1
+      # NAS HDD 절전 및 암호화 공유폴더 대응 옵션
+      - STORAGE_SCAN_TTL_SEC=120
+      - SKIP_FOLDER_SCAN=0
+      - MAX_FILENAME_BYTES=200   # 시놀로지 암호화 공유폴더 사용 시 120 권장
     volumes:
-      - ./config:/config       # 설정 및 작업 큐 보관 경로
-      - ./downloads:/downloads # 실제 다운로드 파일 저장 폴더
-    shm_size: "512mb"          # 헤드리스 브라우저 메모리 공간 권장
+      - /volume1/docker/remote_downloader/config:/config
+      - /volume1/downloads:/downloads
+    shm_size: "512mb"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 ```
 
+#### 3) 실행 및 원클릭 업데이트
 ```bash
-# 빌드 및 백그라운드 구동
-docker compose up -d --build
+# 최초 실행
+docker compose up -d
+
+# 최신 버전 업데이트
+docker compose pull && docker compose up -d
 ```
+
+#### 4) 시놀로지 역방향 프록시(HTTPS) & Tailscale 연동 팁
+- **역방향 프록시 (제어판 ➔ 로그인 포털 ➔ 고급 ➔ 역방향 프록시)**:
+  - 소스: `HTTPS` / 호스트 이름 `dl.mynas.synology.me` / 포트 `443`
+  - 대상: `HTTP` / 호스트 이름 `localhost` / 포트 `7971`
+  - **[사용자 지정 헤더]** 탭 ➔ `생성` ➔ `WebSocket` 추가(실시간 진행률 SSE 스트림 끊김 방지).
+  - `docker-compose.yml`에 `PUBLIC_URL=https://dl.mynas.synology.me`와 `TRUST_PROXY_COUNT=1`을 설정하면 스마트폰 가이드 주소와 클라이언트 IP가 정확히 반영됩니다.
+- **Tailscale 외부 접속**:
+  - NAS와 스마트폰에 Tailscale을 연결한 뒤 `PUBLIC_URL=http://<NAS_Tailscale_IP>:7971`로 설정하면 포트포워딩 없이 안전하게 원격 다운로드를 사용할 수 있습니다.
+- **최초 관리자 계정 사전 지정 (선택)**:
+  - `settings.json`이 생성되기 전 첫 실행 시 `AUTH_USERNAME`, `AUTH_PASSWORD` 환경변수를 지정하면 초기 비밀번호가 해시 저장되어 바로 보호됩니다.
 
 ---
 
