@@ -60,40 +60,21 @@ services:
       start_period: 20s
 
   # [선택] NAS용 Cloudflare WARP 로컬 SOCKS5 프록시 사이드카 (docker compose --profile warp up -d)
+  # 순수 유저스페이스(Go) 방식으로 시놀로지 DSM 구형 커널(nftables 미지원)에서도 특수 권한 없이 동작하며,
   # 호스트 포트를 외부에 열지 않고 Docker 내부 네트워크(socks5h://warp:1080)로만 안전하게 연결됩니다.
   warp:
-    image: caomingjun/warp:latest
+    image: bigbugcc/warp-plus:latest
     container_name: remote-downloader-warp
     profiles:
       - warp
     restart: unless-stopped
-    device_cgroup_rules:
-      - "c 10:200 rwm"
-    devices:
-      - /dev/net/tun:/dev/net/tun
-    cap_add:
-      - NET_ADMIN
-      - MKNOD
-      - AUDIT_WRITE
-    sysctls:
-      - net.ipv6.conf.all.disable_ipv6=0
-      - net.ipv4.conf.all.src_valid_mark=1
+    command:
+      - "-b"
+      - "0.0.0.0:1080"
     environment:
       - TZ=${TZ:-Asia/Seoul}
-      - WARP_SLEEP=2
-      # WARP+ 라이선스 키가 있으면 .env에 WARP_LICENSE_KEY 입력 (선택)
-      - WARP_LICENSE_KEY=${WARP_LICENSE_KEY:-}
-    volumes:
-      # WARP 등록 정보 영구 보존 (컨테이너 업데이트 시 재등록 방지)
-      - "${WARP_DATA_PATH:-./warp-data}:/var/lib/cloudflare-warp"
     logging:
       driver: "json-file"
       options:
         max-size: "10m"
         max-file: "3"
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --socks5-hostname 127.0.0.1:1080 https://cloudflare.com/cdn-cgi/trace | grep -q 'warp=on\\|warp=plus' || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 25s

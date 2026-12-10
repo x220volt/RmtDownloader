@@ -4882,10 +4882,10 @@ class GigaFileBundleResolverTests(unittest.TestCase):
         env_example = (root_dir / ".env.example").read_text(encoding="utf-8")
 
         self.assertIn("${CONFIG_PATH:-./config}:/config", compose_main)
-        self.assertIn("caomingjun/warp:latest", compose_main)
-        self.assertIn("caomingjun/warp:latest", compose_warp)
+        self.assertIn("bigbugcc/warp-plus:latest", compose_main)
+        self.assertIn("bigbugcc/warp-plus:latest", compose_warp)
         self.assertIn("socks5h://warp:1080", compose_warp)
-        self.assertIn("/var/lib/cloudflare-warp", compose_warp)
+        self.assertIn("0.0.0.0:1080", compose_warp)
         self.assertNotIn('"1080:1080"', compose_warp)  # 외부 포트 미노출 보안
         self.assertIn("CONFIG_PATH=", env_example)
         self.assertIn("OUTBOUND_PROXY_MODE=", env_example)
