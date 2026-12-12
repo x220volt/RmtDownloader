@@ -206,10 +206,22 @@ def _collect_terabox_files(
                     break
                 f_data = folder_resp.json()
                 if f_data.get("errno") != 0:
+                    f_errno = f_data.get("errno")
+                    f_err_text = str(
+                        f_data.get("errmsg")
+                        or f_data.get("err_msg")
+                        or f_data.get("show_msg")
+                        or ""
+                    ).strip()
+                    if f_errno == 460030 or "dragdrop" in f_err_text.lower():
+                        raise PermissionError(
+                            f"테라박스 서버가 보안 인증(캡차/dragdrop, errno: {f_errno})을 요구하여 하위 폴더 조회가 차단되었습니다.\n"
+                            "웹 브라우저에서 테라박스 링크를 직접 열어 확인하거나, 브라우저의 전체 쿠키(ndus·ndut_fmt·browserid 등)로 갱신해 주세요."
+                        )
                     logger.warning(
                         "테라박스 하위 폴더 조회 실패 (%s, errno=%s)",
                         folder_path,
-                        f_data.get("errno"),
+                        f_errno,
                     )
                     break
                 page_list = f_data.get("list") or []
@@ -218,6 +230,8 @@ def _collect_terabox_files(
                 folder_items.extend(page_list)
                 if len(page_list) < page_limit:
                     break
+            except PermissionError:
+                raise
             except Exception as e:
                 logger.warning("테라박스 하위 폴더 탐색 실패 (%s): %s", folder_path, e)
                 break
@@ -237,6 +251,10 @@ def _collect_terabox_files(
                 )
             )
     return collected
+
+
+class _TeraBoxLoginRequiredError(ValueError):
+    """비로그인 공개 조회에서 파일 정보는 확인됐으나 dlink 발급에 계정 로그인이 필요한 경우."""
 
 
 class TeraBoxResolver(BaseResolver):
@@ -271,6 +289,64 @@ class TeraBoxResolver(BaseResolver):
 
         if not _is_terabox_host(urlparse(clean_url).hostname):
             raise ValueError("Untrusted TeraBox URL")
+
+        opts = options or {}
+
+        # 동작 모드 확인: "download"(PC 직접 다운로드) 또는 "save"/"transfer"(내 테라박스에 저장)
+        mode = (
+            str(opts.get("terabox_mode") or opts.get("mode") or "").lower().strip()
+        )
+        configured_cookie = str(opts.get("terabox_cookie") or "").strip()
+        if not mode or not configured_cookie:
+            try:
+                import config
+
+                loaded_settings = config.load_settings()
+                if not mode:
+                    mode = (
+                        str(loaded_settings.get("terabox_mode") or "download")
+                        .lower()
+                        .strip()
+                    )
+                if not configured_cookie and "terabox_cookie" not in opts:
+                    configured_cookie = str(
+                        loaded_settings.get("terabox_cookie") or ""
+                    ).strip()
+            except Exception:
+                if not mode:
+                    mode = "download"
+
+        # 클라우드 저장(save/transfer/cloud)은 항상 계정 쿠키 필요
+        if mode in ("save", "transfer", "cloud"):
+            return self._resolve_with_session(
+                clean_url, pwd, pwd_candidates, opts, mode, configured_cookie
+            )
+
+        # PC 직접 다운로드(download)는 공개 조회(비로그인)를 먼저 시도하고,
+        # 서버가 로그인 필수(dlink 미발급)로 응답한 경우에만 등록된 계정 쿠키를 자동 사용
+        try:
+            return self._resolve_with_session(
+                clean_url, pwd, pwd_candidates, opts, mode, ""
+            )
+        except _TeraBoxLoginRequiredError as login_err:
+            if configured_cookie:
+                logger.info(
+                    "테라박스 비로그인 조회에 직링크(dlink)가 없어 등록된 계정 쿠키로 인증 조회를 진행합니다."
+                )
+                return self._resolve_with_session(
+                    clean_url, pwd, pwd_candidates, opts, mode, configured_cookie
+                )
+            raise ValueError(str(login_err)) from None
+
+    def _resolve_with_session(
+        self,
+        clean_url: str,
+        pwd: str,
+        pwd_candidates: list[str],
+        opts: dict,
+        mode: str,
+        terabox_cookie: str,
+    ) -> dict:
         with requests.Session() as session:
             session.headers.update(
                 {
@@ -279,19 +355,6 @@ class TeraBoxResolver(BaseResolver):
                     "Accept-Language": "en-US,en;q=0.9,ko;q=0.8",
                 }
             )
-
-            # 설정에 등록된 테라박스 쿠키가 있다면 세션에 적용
-            opts = options or {}
-            terabox_cookie = str(opts.get("terabox_cookie") or "").strip()
-            if not terabox_cookie:
-                try:
-                    import config
-
-                    terabox_cookie = str(
-                        config.load_settings().get("terabox_cookie") or ""
-                    ).strip()
-                except Exception:
-                    pass
 
             parsed_url = urlparse(clean_url)
             cookie_dict = _apply_terabox_cookies(
@@ -585,22 +648,6 @@ class TeraBoxResolver(BaseResolver):
 
             first_file = file_list[0]
 
-            # 동작 모드 확인: "download"(PC 직접 다운로드) 또는 "save"/"transfer"(내 테라박스에 저장)
-            mode = (
-                str(opts.get("terabox_mode") or opts.get("mode") or "").lower().strip()
-            )
-            if not mode:
-                try:
-                    import config
-
-                    mode = (
-                        str(config.load_settings().get("terabox_mode") or "download")
-                        .lower()
-                        .strip()
-                    )
-                except Exception:
-                    mode = "download"
-
             root_folder_name = ""
             file_entries: list[tuple[dict, str]] = []
 
@@ -830,7 +877,7 @@ class TeraBoxResolver(BaseResolver):
                     f"작업 방식을 '☁️ 내 테라박스에 저장'으로 선택하시면 1초 만에 내 계정으로 즉시 보관되어 "
                     f"공식 앱에서 VIP 초고속으로 다운로드하실 수 있습니다."
                 )
-            raise ValueError(
+            raise _TeraBoxLoginRequiredError(
                 f"테라박스 파일 정보를 정상 확인했습니다: '{filename}' ({format_bytes(size_bytes)}){pwd_hint}.\n"
                 f"테라박스 다운로드에는 유효한 계정 로그인 세션(ndus 쿠키)이 필요합니다.\n"
                 f"웹 대시보드 ⚙️ 설정에서 '테라박스 쿠키(ndus)'를 등록하시면 바로 다운로드가 시작됩니다."

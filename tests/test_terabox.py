@@ -430,10 +430,134 @@ class TestTeraBoxNestedFolders(unittest.TestCase):
             with self.assertRaises(PermissionError) as ctx:
                 resolver.resolve(
                     "https://1024terabox.com/s/1cap123",
-                    options={"terabox_mode": "download", "terabox_cookie": ""},
+                    options={
+                        "terabox_mode": "download",
+                        "terabox_cookie": "ndus=0123456789abcdef",
+                    },
                 )
             self.assertIn("460030", str(ctx.exception))
             self.assertIn("dragdrop", str(ctx.exception))
+
+    def test_download_mode_uses_public_first_then_authenticates_only_when_dlink_missing(self):
+        """PC 직다운로드 모드는 비로그인 공개 조회를 먼저 시도하고 dlink가 없을 때만 등록된 ndus를 자동 사용해야 함."""
+        resolver = TeraBoxResolver()
+        sessions_created: list[MagicMock] = []
+
+        def make_session():
+            sess = MagicMock()
+            sess.__enter__.return_value = sess
+            sess.__exit__.return_value = None
+            sess.headers = {}
+            cookies_set: dict[str, str] = {}
+
+            def _set_cookie(k, v, **kwargs):
+                cookies_set[k] = v
+
+            sess.cookies = MagicMock()
+            sess.cookies.set.side_effect = _set_cookie
+            sess.cookies.get_dict.side_effect = lambda: dict(cookies_set)
+
+            def fake_get(url, params=None, headers=None, **kwargs):
+                if "/share/list" not in url:
+                    return _make_response(
+                        url="https://www.1024tera.com/sharing/link?surl=lazy123",
+                        text='<html>fn%28%22ABCDEF123456%22%29</html>',
+                    )
+                has_ndus = "ndus" in cookies_set
+                return _make_response(
+                    url=url,
+                    content_type="application/json",
+                    json_data={
+                        "errno": 0,
+                        "list": [
+                            {
+                                "server_filename": "bigfile.zip",
+                                "isdir": "0",
+                                "size": "1048576",
+                                "fs_id": "555",
+                                "dlink": (
+                                    "https://d.1024tera.com/file/auth_link?fid=555"
+                                    if has_ndus
+                                    else ""
+                                ),
+                            }
+                        ],
+                    },
+                )
+
+            sess.get.side_effect = fake_get
+            sessions_created.append(sess)
+            return sess
+
+        with patch(
+            "downloader.resolvers.terabox.requests.Session", side_effect=make_session
+        ):
+            res = resolver.resolve(
+                "https://1024terabox.com/s/1lazy123",
+                options={
+                    "terabox_mode": "download",
+                    "terabox_cookie": "ndus=0123456789abcdef",
+                },
+            )
+
+        self.assertEqual(len(sessions_created), 2)
+        self.assertNotIn("ndus", sessions_created[0].cookies.get_dict())
+        self.assertIn("ndus", sessions_created[1].cookies.get_dict())
+        self.assertEqual(res["url"], "https://d.1024tera.com/file/auth_link?fid=555")
+        self.assertEqual(res["filename"], "bigfile.zip")
+
+    def test_download_mode_skips_ndus_when_public_dlink_already_available(self):
+        """비로그인 공개 조회만으로 dlink가 발급되면 등록된 ndus를 전송하지 않고 즉시 완료해야 함."""
+        resolver = TeraBoxResolver()
+        cookies_set: dict[str, str] = {}
+
+        sess = MagicMock()
+        sess.__enter__.return_value = sess
+        sess.__exit__.return_value = None
+        sess.headers = {}
+        sess.cookies = MagicMock()
+        sess.cookies.set.side_effect = lambda k, v, **kwargs: cookies_set.__setitem__(k, v)
+        sess.cookies.get_dict.side_effect = lambda: dict(cookies_set)
+
+        def fake_get(url, params=None, headers=None, **kwargs):
+            if "/share/list" not in url:
+                return _make_response(
+                    url="https://www.1024tera.com/sharing/link?surl=pub123",
+                    text='<html>fn%28%22ABCDEF123456%22%29</html>',
+                )
+            return _make_response(
+                url=url,
+                content_type="application/json",
+                json_data={
+                    "errno": 0,
+                    "list": [
+                        {
+                            "server_filename": "public.zip",
+                            "isdir": "0",
+                            "size": "4096",
+                            "fs_id": "777",
+                            "dlink": "https://d.1024tera.com/file/public_link?fid=777",
+                        }
+                    ],
+                },
+            )
+
+        sess.get.side_effect = fake_get
+
+        with patch(
+            "downloader.resolvers.terabox.requests.Session", return_value=sess
+        ) as sess_factory:
+            res = resolver.resolve(
+                "https://1024terabox.com/s/1pub123",
+                options={
+                    "terabox_mode": "download",
+                    "terabox_cookie": "ndus=0123456789abcdef",
+                },
+            )
+
+        self.assertEqual(sess_factory.call_count, 1)
+        self.assertNotIn("ndus", cookies_set)
+        self.assertEqual(res["url"], "https://d.1024tera.com/file/public_link?fid=777")
 
 
 if __name__ == "__main__":

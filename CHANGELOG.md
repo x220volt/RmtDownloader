@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.2.7] - 2026-12-12
+- **🔑 테라박스 자동 지연 인증(비로그인 우선 → 로그인 필수 시 자동 쿠키 적용) (`downloader/resolvers/terabox.py`)**:
+  - `PC 직접 다운로드(download)` 모드에서 비로그인 공개 조회를 먼저 시도해 `dlink`가 발급되면 `ndus` 쿠키를 전송하지 않고 즉시 다운로드하고, 파일 목록 조회 후 `dlink` 발급에 로그인이 필요한 경우에만 등록된 `ndus` 쿠키를 자동 적용하도록 개선 *(클라우드 저장 `save` 모드는 기존처럼 `ndus` 즉시 사용)*.
+  - 중첩 하위 폴더 재귀 탐색 중 `errno: 460030 (dragdrop)` 보안 인증 응답이 반환될 때 `"파일 없음"`으로 오표시되지 않고 정확한 보안 인증 안내를 전파하도록 보완.
+
+---
+
 ## [v0.2.6] - 2026-12-12
 - **🛡️ 아웃바운드 프록시 기본 모드 및 보조 프록시 고착 버그 수정 (`config.py`, `app.py`, `downloader/manager.py`, `downloader/resolvers/gofile.py`, `static/js/app.js`)**:
   - `outbound_proxy_mode` 기본값을 `"on_failure"`로 통일하고, 해당 키가 없던 기존 `settings.json` 로드 시 `OUTBOUND_PROXY_MODE` 환경변수(또는 `"on_failure"`)가 무시된 채 `"always"`로 덮어써지던 버그를 수정.
