@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.2.8] - 2026-12-12
+- **🔧 작업 옵션(`job.options`) 전역 설정 스냅샷 박제 버그 수정 (`downloader/manager.py`)**:
+  - `add_url()`에서 전역 설정(`settings`) 전체를 `job.options`에 복사하던 문제를 제거해, 설정 변경(`terabox_mode`, `terabox_cookie`, `outbound_proxy_mode`, `outbound_proxy_enabled`, `gofile_token`, `gdrive_*` 등) 후 기존 작업을 재시도(`🔄 다시 다운로드`)할 때 항상 최신 설정이 즉시 반영되도록 수정.
+  - 기존 `jobs.json`에 저장된 구버전 작업도 복원·재시도 시 전역 설정 스냅샷을 자동 정리하고, `auth_password`·`secret_key`·`api_token` 등이 `jobs.json`에 중복 기록되지 않도록 보안 보강.
+
+---
+
 ## [v0.2.7] - 2026-12-12
 - **🔑 테라박스 자동 지연 인증(비로그인 우선 → 로그인 필수 시 자동 쿠키 적용) (`downloader/resolvers/terabox.py`)**:
   - `PC 직접 다운로드(download)` 모드에서 비로그인 공개 조회를 먼저 시도해 `dlink`가 발급되면 `ndus` 쿠키를 전송하지 않고 즉시 다운로드하고, 파일 목록 조회 후 `dlink` 발급에 로그인이 필요한 경우에만 등록된 `ndus` 쿠키를 자동 적용하도록 개선 *(클라우드 저장 `save` 모드는 기존처럼 `ndus` 즉시 사용)*.

@@ -5124,6 +5124,56 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
                     "socks5h://127.0.0.1:40000",
                 )
 
+    def test_add_url_and_legacy_jobs_do_not_pin_stale_global_settings(self):
+        import tempfile
+        from downloader.manager import DownloadJob, DownloadManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            live_settings = {
+                "download_dir": tmp_dir,
+                "terabox_mode": "save",
+                "terabox_cookie": "ndus=old_cookie_value_12345",
+                "outbound_proxy_mode": "always",
+                "outbound_proxy": "socks5h://127.0.0.1:40000",
+                "auth_password": "hashed_secret_password",
+                "secret_key": "super_secret_key",
+            }
+            dm = DownloadManager(settings_getter=lambda: dict(live_settings))
+            try:
+                with patch.object(dm.queue, "put"):
+                    job = dm.add_url("https://1024terabox.com/s/1testpin")
+                assert job is not None
+                # add_url()은 전역 설정을 job.options에 복사하지 않아야 함
+                self.assertNotIn("terabox_cookie", job.options)
+                self.assertNotIn("terabox_mode", job.options)
+                self.assertNotIn("outbound_proxy_mode", job.options)
+                self.assertNotIn("auth_password", job.options)
+                self.assertNotIn("secret_key", job.options)
+
+                # 구버전 jobs.json 스냅샷 복원 시에도 박제된 전역 설정 키가 자동 제거되어야 함
+                legacy_restored = DownloadJob.from_storage_dict(
+                    {
+                        "id": "legacy-job-1",
+                        "original_url": "https://1024terabox.com/s/1legacy",
+                        "download_dir": tmp_dir,
+                        "status": "failed",
+                        "options": {
+                            **live_settings,
+                            "subfolder": "my_custom_folder",
+                            "password": "dao5",
+                            "group_id": "legacy-job-1",
+                        },
+                    }
+                )
+                self.assertNotIn("terabox_cookie", legacy_restored.options)
+                self.assertNotIn("terabox_mode", legacy_restored.options)
+                self.assertNotIn("outbound_proxy_mode", legacy_restored.options)
+                self.assertNotIn("auth_password", legacy_restored.options)
+                self.assertEqual(legacy_restored.options.get("subfolder"), "my_custom_folder")
+                self.assertEqual(legacy_restored.options.get("password"), "dao5")
+            finally:
+                dm.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

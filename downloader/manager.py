@@ -46,6 +46,86 @@ MAX_HISTORY_ENTRIES = 5000
 JOBS_FILE = CONFIG_DIR / "jobs.json"
 MAX_JOBS_ENTRIES = 5000
 
+# 전역 설정(settings.json)에서 실시간으로 읽어야 하며 job.options에 스냅샷 박제되어서는 안 되는 키 목록
+_GLOBAL_SETTINGS_KEYS = frozenset(
+    {
+        "host",
+        "port",
+        "download_dir",
+        "max_concurrent_downloads",
+        "chunk_size_kb",
+        "gofile_token",
+        "gofile_proxy",
+        "outbound_proxy_enabled",
+        "outbound_proxy_mode",
+        "outbound_proxy",
+        "auth_enabled",
+        "auth_username",
+        "auth_password",
+        "api_token",
+        "secret_key",
+        "session_lifetime_days",
+        "auto_subfolder",
+        "subfolder_rule",
+        "terabox_cookie",
+        "terabox_save_path",
+        "auto_passwords",
+        "naver_cafe_cookie",
+        "gdrive_cookie",
+        "gdrive_sid",
+        "gdrive_hsid",
+        "gdrive_ssid",
+        "gdrive_client_id",
+        "gdrive_client_secret",
+        "gdrive_refresh_token",
+        "gdrive_account_email",
+        "gdrive_auto_copy_on_quota",
+        "gdrive_delete_temp_copy",
+        "flaresolverr_url",
+        "kone_auto_check",
+        "kone_board_url",
+        "kone_check_interval_sec",
+        "kone_subfolder",
+        "check_duplicate_url",
+        "capture_source_page",
+        "save_source_url_link",
+        "ignore_ssl_certs",
+        "aria2_http_enabled",
+        "aria2_http_split",
+        "extension_dir",
+    }
+)
+
+_LEGACY_SNAPSHOT_MARKERS = frozenset(
+    {
+        "auth_username",
+        "auth_password",
+        "secret_key",
+        "api_token",
+        "max_concurrent_downloads",
+        "chunk_size_kb",
+        "outbound_proxy_mode",
+        "kone_board_url",
+    }
+)
+
+
+def _strip_legacy_settings_snapshot(opts: dict) -> dict:
+    """구버전 add_url()이 전역 설정 전체를 job.options에 복사해 둔 스냅샷 키를 정리합니다."""
+    if not isinstance(opts, dict) or not opts:
+        return {}
+    cleaned = dict(opts)
+    is_legacy_snapshot = any(k in cleaned for k in _LEGACY_SNAPSHOT_MARKERS)
+    if is_legacy_snapshot:
+        for k in _GLOBAL_SETTINGS_KEYS:
+            cleaned.pop(k, None)
+        cleaned.pop("terabox_mode", None)
+        cleaned.pop("terabox_password", None)
+    else:
+        for secret_key in ("auth_password", "secret_key", "api_token"):
+            cleaned.pop(secret_key, None)
+    return cleaned
+
 
 def _sanitize_ini_value(value: str) -> str:
     return re.sub(r"[\r\n]+", " ", value or "").strip()
@@ -203,7 +283,8 @@ class DownloadJob:
         """디스크 영구 저장(jobs.json)용 직렬화 딕셔너리 반환."""
         clean_opts = {}
         if self.options and isinstance(self.options, dict):
-            for k, v in self.options.items():
+            sanitized_opts = _strip_legacy_settings_snapshot(self.options)
+            for k, v in sanitized_opts.items():
                 if str(k).startswith("_"):
                     continue
                 if hasattr(v, "_mock_return_value") or hasattr(v, "mock_calls"):
@@ -262,7 +343,7 @@ class DownloadJob:
         job = cls(
             url=data.get("original_url", ""),
             download_dir=data.get("download_dir", ""),
-            options=data.get("options") or {},
+            options=_strip_legacy_settings_snapshot(data.get("options") or {}),
             job_id=data.get("id"),
         )
         job.status = data.get("status", "queued")
@@ -762,9 +843,9 @@ class DownloadManager:
 
         download_dir = settings.get("download_dir")
 
-        job_options = dict(settings)
-        if options:
-            job_options.update(options)
+        # 전역 설정(settings) 전체를 job.options에 박제하면 이후 설정 변경(프록시/쿠키/테라박스 모드)이
+        # 재시도·대기 작업에 반영되지 않으므로, 작업별 명시 옵션만 보관하고 전역 설정은 실행 시점에 실시간 병합합니다.
+        job_options = dict(options) if options else {}
         if is_auto:
             job_options["is_auto"] = True
         elif "is_auto" not in job_options:
@@ -997,6 +1078,7 @@ class DownloadManager:
             job.completed_at = None
             job.speed_bps = 0.0
             job.speed_str = "0 KB/s"
+            job.options = _strip_legacy_settings_snapshot(job.options)
             job.options.pop("_fallback_proxy_tried", None)
             had_fb_proxy = bool(job.options.pop("_use_fallback_proxy", None))
             had_fb_proxy = bool(job.options.pop("_fallback_proxy_applied", None)) or had_fb_proxy
