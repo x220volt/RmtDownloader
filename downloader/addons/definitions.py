@@ -16,6 +16,7 @@ from .services.terabox import TeraBoxAddon
 from .services.gigafile import GigaFileAddon
 from .services.transferit import TransferitAddon
 from .services.mega import MegaAddon
+from .services.protondrive import ProtonDriveAddon
 from .services.onefichier import OneFichierAddon
 from .services.kio import KioAddon
 from .services.pixeldrain import PixeldrainAddon
@@ -57,6 +58,7 @@ __all__ = [
     "OneFichierAddon",
     "PixeldrainAddon",
     "PlanetEmuAddon",
+    "ProtonDriveAddon",
     "RomsfunAddon",
     "RomspureAddon",
     "RootzAddon",
@@ -92,6 +94,7 @@ def register_default_addons(registry) -> None:
         TeraBoxAddon(),
         GigaFileAddon(),
         TransferitAddon(),
+        ProtonDriveAddon(),
         MegaAddon(),
         OneFichierAddon(),
         KioAddon(),

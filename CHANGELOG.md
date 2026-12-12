@@ -4,6 +4,17 @@
 
 ---
 
+## [v0.2.5] - 2026-12-12
+- **🔐 Proton Drive 공개 공유 링크 정식 지원 (`downloader/resolvers/protondrive.py`, `downloader/addons/services/protondrive.py`, `downloader/browser_solver.py`)**:
+  - `drive.proton.me/urls/...#<key>` 공개 공유 링크 전용 리졸버 및 헤드리스 Chromium 기반 E2EE 복호화 다운로드 태스크(`ProtonDriveDownloadTask`) 추가.
+  - 프래그먼트 복호화 키 보존, 커스텀 공유 비밀번호 후보 자동 입력, 실시간 UI 진행률(`XX MB / YY MB`) 대시보드 연동, Chrome 내부 컴포넌트 업데이터 아티팩트(`Cr24`/`downloads.htm`) 자동 필터링, 웹 대시보드·크롬 확장 프로그램 배지/패턴 연동을 지원.
+- **🔎 스킴 생략 및 도메인 난독화 클라우드 링크 자동 복원 (`downloader/url_helper.py`, `downloader/resolvers/webpage.py`)**:
+  - 커뮤니티 게시글 본문·`<a>` 태그·Base64·수동 입력에 `https://`가 생략되었거나(`drive.proton.me/urls/...`), 도메인의 `.`이 `?`, `/?`, `.?`, `?.`, `,`, `[.]`, `[dot]`, `(.)`, `(dot)`, `점` 등으로 치환된 주요 클라우드 링크(`transfer?it/t/...`, `transfer/?it/t/...` 등)를 자동 검출·복원하도록 개선.
+- **🌐 Transfer.it SOCKS5 프록시 스트리밍 호환성 보완 (`downloader/resolvers/transferit.py`)**:
+  - 전역 SOCKS5 프록시 활성화 상태에서 `httpx`의 `socksio` 미설치 `ImportError` 발생 시 `PySocks` 기반 `requests` 스트리밍으로 자동 폴백되도록 수정.
+
+---
+
 ## [v0.2.4] - 2026-12-12
 - **📦 테라박스(TeraBox) 중첩 공유 폴더 직다운로드 지원 및 하위 폴더 구조 보존 (`downloader/resolvers/terabox.py`, `downloader/manager.py`)**:
   - 다단계 중첩 폴더로 공유된 테라박스 링크에서 PC 직접 다운로드(`download`) 시 하위 폴더를 재귀적으로 탐색(페이지네이션 포함)해 모든 파일 직링크와 상대 경로(`rel_dir`)를 추출하도록 개선 *(클라우드 저장 `save`/`transfer` 모드는 기존처럼 루트 폴더 1회 전송 유지)*.

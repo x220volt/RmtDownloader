@@ -14,6 +14,7 @@ from ..url_helper import (
     canonical_url_key,
     clean_url,
     decode_base64_string,
+    normalize_obfuscated_cloud_urls,
     parse_download_candidates,
     unwrap_youtube_redirect,
     with_password,
@@ -749,7 +750,7 @@ class WebPageResolver(BaseResolver):
                     ("#", "javascript:", "mailto:", "tel:")
                 ):
                     continue
-                full_href = urljoin(page_url, raw_href)
+                full_href = normalize_obfuscated_cloud_urls(urljoin(page_url, raw_href))
 
                 # 주변 문맥(부모 블록 텍스트)에서 암호 탐색
                 parent_block = a.find_parent(["p", "div", "li", "td"]) or a
@@ -884,7 +885,7 @@ class WebPageResolver(BaseResolver):
                 raw_href = str(a.get("href") or "").strip()
                 if not raw_href or raw_href.startswith(("#", "javascript:", "mailto:", "tel:")):
                     continue
-                full_href = urljoin(page_url, raw_href)
+                full_href = normalize_obfuscated_cloud_urls(urljoin(page_url, raw_href))
                 if _is_cloud_service_url(full_href):
                     _add_candidate(cloud_candidates, full_href)
                 elif a.has_attr("download") or _has_downloadable_extension(full_href):

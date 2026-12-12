@@ -7,6 +7,8 @@ import time
 from contextlib import ExitStack
 from urllib.parse import urlparse
 
+import requests
+
 from ..engine import (
     _FINALIZE_LOCK,
     _parse_content_range,
@@ -168,26 +170,38 @@ class TransferitDownloadTask:
         except Exception:
             always_proxy = None
 
-        stream_kwargs: dict = {
-            "headers": req_headers,
-            "timeout": httpx.Timeout(60.0, connect=30.0),
-        }
-        retry_stream_kwargs: dict = {
-            "timeout": httpx.Timeout(60.0, connect=30.0),
-        }
-        if always_proxy:
-            stream_kwargs["proxy"] = always_proxy
-            retry_stream_kwargs["proxy"] = always_proxy
+        def _open_stream(stack: ExitStack, headers_arg: dict | None):
+            kwargs: dict = {
+                "timeout": httpx.Timeout(60.0, connect=30.0),
+            }
+            if headers_arg is not None:
+                kwargs["headers"] = headers_arg
+            if always_proxy:
+                kwargs["proxy"] = always_proxy
+            try:
+                r = stack.enter_context(httpx.stream("GET", dl_url, **kwargs))
+                return r, (lambda sz: r.iter_bytes(sz))
+            except ImportError as imp_err:
+                if always_proxy and "socksio" in str(imp_err).lower():
+                    proxies: dict[str, str] = {
+                        "http": always_proxy,
+                        "https": always_proxy,
+                    }
+                    r = stack.enter_context(
+                        requests.get(
+                            dl_url,
+                            headers=headers_arg or {},
+                            stream=True,
+                            timeout=(30, 60),
+                            proxies=proxies,
+                        )
+                    )
+                    return r, (lambda sz: r.iter_content(chunk_size=sz))
+                raise
 
         try:
             with ExitStack() as stack:
-                resp = stack.enter_context(
-                    httpx.stream(
-                        "GET",
-                        dl_url,
-                        **stream_kwargs,
-                    )
-                )
+                resp, iter_chunks = _open_stream(stack, req_headers)
                 if resp.status_code == 416 and existing_size > 0:
                     # 416 발생 시 처음부터 재시작
                     logger.warning(
@@ -198,9 +212,7 @@ class TransferitDownloadTask:
                     ctr = Counter.new(64, prefix=nonce, initial_value=0)
                     cipher = AES.new(aes_key, AES.MODE_CTR, counter=ctr)
                     resp.close()
-                    resp = stack.enter_context(
-                        httpx.stream("GET", dl_url, **retry_stream_kwargs)
-                    )
+                    resp, iter_chunks = _open_stream(stack, None)
 
                 resp.raise_for_status()
                 if existing_size and resp.status_code == 200:
@@ -219,7 +231,9 @@ class TransferitDownloadTask:
 
                 file_mode = "ab" if existing_size > 0 else "wb"
                 with open(part_path, file_mode) as f:
-                    for chunk in resp.iter_bytes(self.chunk_size):
+                    for chunk in iter_chunks(self.chunk_size):
+                        if not chunk:
+                            continue
                         if self._is_stopped:
                             resp.close()
                             if self._is_paused:

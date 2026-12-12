@@ -1228,6 +1228,7 @@ function getServiceTagClass(service) {
   if (lower.includes('terabox')) return 'badge-terabox';
   if (lower.includes('gigafile')) return 'badge-gigafile';
   if (lower.includes('transfer.it') || lower.includes('transferit')) return 'badge-transferit';
+  if (lower.includes('proton')) return 'badge-protondrive';
   if (lower.includes('1fichier') || lower.includes('onefichier')) return 'badge-onefichier';
   if (lower.includes('kio')) return 'badge-kio';
   if (lower.includes('x-share') || lower.includes('xshare')) return 'badge-xshare';

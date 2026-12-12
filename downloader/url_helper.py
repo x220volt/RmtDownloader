@@ -16,6 +16,99 @@ logger = logging.getLogger(__name__)
 
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+|magnet:\?[^\s<>\"']+")
 
+# 커뮤니티 게시판 필터 우회를 위해 도메인의 '.'을 '?' / '/?' / '[.]' 등으로 치환하거나
+# 'https://' 스킴을 생략해 올린 주요 클라우드/다운로드 공유 URL 자동 복원 규칙
+_OBFUSCATED_DOT_SEP = r"(?:\.|/\?|\?\.|\.\?|\?|,|\[\.\]|\[dot\]|\(\.\)|\(dot\)|점)"
+
+
+def _compile_obfuscated_cloud_rules() -> list[tuple[re.Pattern[str], str, bool]]:
+    # (도메인 라벨 튜플, 필수 경로 접두 정규식, 숫자 서브도메인 허용 여부)
+    specs: tuple[tuple[tuple[str, ...], str, bool], ...] = (
+        (("drive", "proton", "me"), r"/urls/", False),
+        (("drive", "protonmail", "com"), r"/urls/", False),
+        (
+            ("drive", "google", "com"),
+            r"/(?:file/d/|drive/(?:u/\d+/)?folders/|open\?id=|uc\?)",
+            False,
+        ),
+        (("mega", "nz"), r"/(?:file|folder)/", False),
+        (("gofile", "io"), r"/d/", False),
+        (("1024terabox", "com"), r"/s/", False),
+        (("1024tera", "com"), r"/s/", False),
+        (("terabox", "com"), r"/s/", False),
+        (("terabox", "app"), r"/s/", False),
+        (("mediafire", "com"), r"/(?:file|folder)/", False),
+        (("pixeldrain", "com"), r"/[ul]/", False),
+        (("transfer", "it"), r"/t/", False),
+        (("kio", "ac"), r"/[cf]/", False),
+        (("akirabox", "to"), r"/", False),
+        (("buzzheavier", "com"), r"/", False),
+        (("vikingfile", "com"), r"/[fd]/", False),
+        (("rootz", "so"), r"/d/", False),
+        (("gigafile", "nu"), r"/", True),
+        (("mybox", "naver", "com"), r"/share/", False),
+        (("1fichier", "com"), r"/\?", False),
+    )
+    compiled: list[tuple[re.Pattern[str], str, bool]] = []
+    for labels, path_prefix, allow_num_sub in specs:
+        canonical_host = ".".join(labels)
+        joined_labels = _OBFUSCATED_DOT_SEP.join(re.escape(lbl) for lbl in labels)
+        if allow_num_sub:
+            sub_prefix = rf"(?:(?P<sub>\d+){_OBFUSCATED_DOT_SEP})?"
+        else:
+            sub_prefix = rf"(?:www{_OBFUSCATED_DOT_SEP})?"
+        pattern = re.compile(
+            rf"(?<![a-zA-Z0-9._/@-])"
+            rf"(?P<scheme>(?:h\s*)?ttps?://)?"
+            rf"(?P<host>{sub_prefix}{joined_labels})"
+            rf"(?P<rest>{path_prefix}[^\s<>\"']*)",
+            re.IGNORECASE,
+        )
+        compiled.append((pattern, canonical_host, allow_num_sub))
+    return compiled
+
+
+_OBFUSCATED_CLOUD_PATTERNS = _compile_obfuscated_cloud_rules()
+
+
+def normalize_obfuscated_cloud_urls(text: str) -> str:
+    """'https://' 생략 또는 도메인 점('.')을 '?'/'/?' 등으로 난독화한 대표 클라우드 공유 링크를 정상 URL로 복원합니다."""
+    if not text or not isinstance(text, str):
+        return ""
+    result = text
+    for pattern, canonical_host, allow_num_sub in _OBFUSCATED_CLOUD_PATTERNS:
+        def _repl(
+            m: re.Match[str],
+            host: str = canonical_host,
+            has_num_sub: bool = allow_num_sub,
+        ) -> str:
+            raw_scheme = m.group("scheme") or ""
+            raw_host = m.group("host") or ""
+            # 이미 정상적인 http(s):// 스킴과 정상 도메인 문자만 사용한 경우 원문 보존 (www. 등 유지)
+            if raw_scheme.lower() in ("http://", "https://") and re.fullmatch(
+                r"[a-zA-Z0-9.-]+", raw_host
+            ):
+                return m.group(0)
+            scheme_norm = raw_scheme.lower().replace(" ", "")
+            scheme = "http://" if scheme_norm in ("http://", "ttp://") else "https://"
+            sub = m.group("sub") if has_num_sub else None
+            full_host = f"{sub}.{host}" if sub else host
+            return f"{scheme}{full_host}{m.group('rest')}"
+
+        result = pattern.sub(_repl, result)
+    return result
+
+
+def normalize_schemeless_cloud_urls(text: str) -> str:
+    """하위 호환 별칭: 스킴 생략 및 도메인 점('.' -> '?'/'/?') 난독화 클라우드 링크를 복원합니다."""
+    return normalize_obfuscated_cloud_urls(text)
+
+
+def _contains_known_cloud_url(text: str) -> bool:
+    if not text:
+        return False
+    return any(pat.search(text) for pat, _, _ in _OBFUSCATED_CLOUD_PATTERNS)
+
 SHORTENER_DOMAINS = {
     "xgf.nu",
     "bit.ly",
@@ -229,7 +322,7 @@ def decode_base64_string(raw: str) -> str:
                                 "xgf.nu",
                                 "bit.ly",
                             )
-                        ):
+                        ) or _contains_known_cloud_url(dec_text):
                             logger.info(
                                 f"Base64 링크 디코딩 성공: {tok[:30]}... -> {dec_text[:60]}..."
                             )
@@ -275,7 +368,7 @@ def decode_base64_string(raw: str) -> str:
         # 디코딩 결과에 URL이나 magnet 스킴이 포함되어 있는 경우
         if any(
             scheme in decoded_clean for scheme in ("http://", "https://", "magnet:")
-        ):
+        ) or _contains_known_cloud_url(decoded_clean):
             logger.info(
                 f"Base64 링크 디코딩 성공: {cand[:30]}... -> {decoded_clean[:60]}..."
             )
@@ -348,6 +441,7 @@ def extract_urls_and_passwords_from_text(text: str) -> list[tuple[str, str]]:
     if not text:
         return []
 
+    text = normalize_schemeless_cloud_urls(text)
     matches = list(URL_REGEX.finditer(text))
     if not matches:
         return []
@@ -1011,6 +1105,12 @@ def canonical_url_key(url: str) -> str:
                 if not surl.startswith("1"):
                     surl = "1" + surl
                 return f"terabox:{surl}"
+
+        # Proton Drive (drive.proton.me/urls/<token>#<key>)
+        if host in ("drive.proton.me", "drive.protonmail.com"):
+            m_pd = re.search(r"/urls/([a-zA-Z0-9_-]+)", path)
+            if m_pd:
+                return f"protondrive:{m_pd.group(1)}"
 
         # 메가 (mega.nz / mega.co.nz)
         if "mega.nz" in host or "mega.co.nz" in host:

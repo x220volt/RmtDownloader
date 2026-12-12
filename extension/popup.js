@@ -1834,6 +1834,7 @@ function getServiceTagClass(serviceName, isCloud = false) {
   if (lower.includes("terabox") || lower.includes("테라박스")) return "tag-terabox";
   if (lower.includes("gigafile") || lower.includes("기가파일")) return "tag-gigafile";
   if (lower.includes("transfer.it") || lower.includes("transferit")) return "tag-transferit";
+  if (lower.includes("proton")) return "tag-protondrive";
   if (lower.includes("1fichier") || lower.includes("onefichier")) return "tag-onefichier";
   if (lower.includes("kio")) return "tag-kio";
   if (lower.includes("gofile")) return "tag-gofile";
@@ -2501,6 +2502,7 @@ async function extractPageDownloadLinksInPage() {
     { service: "GoFile", regex: /gofile\.io\/d\//i },
     { service: "1fichier", regex: /1fichier\.com\/\?/i },
     { service: "Transfer.it", regex: /transfer\.it\/t\//i },
+    { service: "Proton Drive", regex: /drive\.proton(?:mail)?\.(?:me|com)\/urls\//i },
     { service: "GigaFile", regex: /(?:gigafile\.nu|xgf\.nu)/i },
     { service: "kio.ac", regex: /kio\.ac\/[cf]\//i },
     { service: "Naver MYBOX", regex: /mybox\.naver\.com\/share\//i },

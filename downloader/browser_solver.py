@@ -178,6 +178,7 @@ def stealth_browser_session(
     window_position: str = "-2400,-2400",
     headless: Optional[bool] = None,
     max_connect_retries: int = 2,
+    extra_args: Optional[list[str]] = None,
 ) -> Generator[Any, None, None]:
     """DrissionPage ChromiumPage를 임시 디렉터리 및 스레드 안전한 포트/옵션으로 생성하고 정리합니다."""
     from DrissionPage import ChromiumOptions, ChromiumPage
@@ -221,6 +222,9 @@ def stealth_browser_session(
         co.set_argument("--no-sandbox")
         co.set_argument("--disable-dev-shm-usage")
         co.set_argument("--disable-gpu")
+        for extra_arg in extra_args or ():
+            if extra_arg:
+                co.set_argument(extra_arg)
 
         try:
             with _BROWSER_LAUNCH_LOCK:
