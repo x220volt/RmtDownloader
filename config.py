@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
-APP_VERSION = "0.2.8"
+APP_VERSION = "0.2.9"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -241,47 +241,57 @@ def _is_local_or_private_url(url: str) -> bool:
     return False
 
 
+def _ensure_outbound_proxy_hook():
+    """전역/스레드 로컬 아웃바운드 프록시가 실제로 활성화될 때만 requests.Session 훅을 설치합니다."""
+    global _PROXY_HOOKED
+    with _SETTINGS_LOCK:
+        if _PROXY_HOOKED:
+            return
+
+        def _patched_merge_env_settings(self, url, proxies, stream, verify, cert):
+            # 호출자가 proxies를 명시적으로 전달(예: {}로 직접 연결 강제, 또는 개별 프록시 지정)한 경우 우선 존중
+            caller_explicit = proxies is not None
+            session_explicit = bool(getattr(self, "proxies", None))
+            merged = _ORIGINAL_MERGE_ENV_SETTINGS(
+                self, url, proxies, stream, verify, cert
+            )
+            effective_proxy = (
+                str(getattr(_THREAD_LOCAL_PROXY, "proxy_url", "") or "").strip()
+                or _OUTBOUND_PROXY_URL
+            )
+            if (
+                effective_proxy
+                and not caller_explicit
+                and not session_explicit
+                and not _is_local_or_private_url(url)
+            ):
+                merged_proxies = dict(merged.get("proxies") or {})
+                merged_proxies.setdefault("http", effective_proxy)
+                merged_proxies.setdefault("https", effective_proxy)
+                merged["proxies"] = merged_proxies
+            return merged
+
+        requests.Session.merge_environment_settings = _patched_merge_env_settings
+        _PROXY_HOOKED = True
+
+
 def configure_outbound_proxy(proxy_url: str):
     """전역 아웃바운드 프록시 설정을 프로세스 전역 requests.Session 요청(모든 리졸버 포함)에 적용합니다."""
-    global _PROXY_HOOKED, _OUTBOUND_PROXY_URL
+    global _OUTBOUND_PROXY_URL
     with _SETTINGS_LOCK:
         _OUTBOUND_PROXY_URL = (proxy_url or "").strip()
-
-        if not _PROXY_HOOKED:
-
-            def _patched_merge_env_settings(self, url, proxies, stream, verify, cert):
-                # 호출자가 proxies를 명시적으로 전달(예: {}로 직접 연결 강제, 또는 개별 프록시 지정)한 경우 우선 존중
-                caller_explicit = proxies is not None
-                session_explicit = bool(getattr(self, "proxies", None))
-                merged = _ORIGINAL_MERGE_ENV_SETTINGS(
-                    self, url, proxies, stream, verify, cert
-                )
-                effective_proxy = (
-                    str(getattr(_THREAD_LOCAL_PROXY, "proxy_url", "") or "").strip()
-                    or _OUTBOUND_PROXY_URL
-                )
-                if (
-                    effective_proxy
-                    and not caller_explicit
-                    and not session_explicit
-                    and not _is_local_or_private_url(url)
-                ):
-                    merged_proxies = dict(merged.get("proxies") or {})
-                    merged_proxies.setdefault("http", effective_proxy)
-                    merged_proxies.setdefault("https", effective_proxy)
-                    merged["proxies"] = merged_proxies
-                return merged
-
-            requests.Session.merge_environment_settings = _patched_merge_env_settings
-            _PROXY_HOOKED = True
+        if _OUTBOUND_PROXY_URL:
+            _ensure_outbound_proxy_hook()
 
 
 @contextmanager
 def temporary_outbound_proxy(proxy_url: str):
     """현재 워커 스레드에만 일시적으로 보조 아웃바운드 프록시를 적용합니다 (다른 스레드 영향 없음)."""
-    configure_outbound_proxy(_OUTBOUND_PROXY_URL)
+    proxy_clean = (proxy_url or "").strip()
+    if proxy_clean:
+        _ensure_outbound_proxy_hook()
     prev = getattr(_THREAD_LOCAL_PROXY, "proxy_url", "")
-    _THREAD_LOCAL_PROXY.proxy_url = (proxy_url or "").strip()
+    _THREAD_LOCAL_PROXY.proxy_url = proxy_clean
     try:
         yield
     finally:

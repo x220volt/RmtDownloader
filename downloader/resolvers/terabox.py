@@ -253,10 +253,6 @@ def _collect_terabox_files(
     return collected
 
 
-class _TeraBoxLoginRequiredError(ValueError):
-    """비로그인 공개 조회에서 파일 정보는 확인됐으나 dlink 발급에 계정 로그인이 필요한 경우."""
-
-
 class TeraBoxResolver(BaseResolver):
     """TeraBox 및 미러 사이트 링크 리졸버."""
 
@@ -297,7 +293,8 @@ class TeraBoxResolver(BaseResolver):
             str(opts.get("terabox_mode") or opts.get("mode") or "").lower().strip()
         )
         configured_cookie = str(opts.get("terabox_cookie") or "").strip()
-        if not mode or not configured_cookie:
+        need_cookie = not configured_cookie and "terabox_cookie" not in opts
+        if not mode or need_cookie:
             try:
                 import config
 
@@ -308,7 +305,7 @@ class TeraBoxResolver(BaseResolver):
                         .lower()
                         .strip()
                     )
-                if not configured_cookie and "terabox_cookie" not in opts:
+                if need_cookie:
                     configured_cookie = str(
                         loaded_settings.get("terabox_cookie") or ""
                     ).strip()
@@ -316,27 +313,12 @@ class TeraBoxResolver(BaseResolver):
                 if not mode:
                     mode = "download"
 
-        # 클라우드 저장(save/transfer/cloud)은 항상 계정 쿠키 필요
-        if mode in ("save", "transfer", "cloud"):
-            return self._resolve_with_session(
-                clean_url, pwd, pwd_candidates, opts, mode, configured_cookie
-            )
-
-        # PC 직접 다운로드(download)는 공개 조회(비로그인)를 먼저 시도하고,
-        # 서버가 로그인 필수(dlink 미발급)로 응답한 경우에만 등록된 계정 쿠키를 자동 사용
-        try:
-            return self._resolve_with_session(
-                clean_url, pwd, pwd_candidates, opts, mode, ""
-            )
-        except _TeraBoxLoginRequiredError as login_err:
-            if configured_cookie:
-                logger.info(
-                    "테라박스 비로그인 조회에 직링크(dlink)가 없어 등록된 계정 쿠키로 인증 조회를 진행합니다."
-                )
-                return self._resolve_with_session(
-                    clean_url, pwd, pwd_candidates, opts, mode, configured_cookie
-                )
-            raise ValueError(str(login_err)) from None
+        # v0.2.0 호환: 등록된 계정 쿠키(ndus)가 있으면 단일 세션에 즉시 적용하고,
+        # 미설정 시에는 비로그인 단일 세션으로 조회합니다.
+        # (비로그인 선시도는 테라박스 400136/460030 보안 차단을 유발할 수 있음)
+        return self._resolve_with_session(
+            clean_url, pwd, pwd_candidates, opts, mode, configured_cookie
+        )
 
     def _resolve_with_session(
         self,
@@ -480,7 +462,7 @@ class TeraBoxResolver(BaseResolver):
                         logger.warning(
                             f"테라박스 암호 '{cand}' 인증 실패 (errno: {err_code})"
                         )
-                        if err_code == 400136 and len(pwd_candidates) == 1:
+                        if err_code in (400136, 460030):
                             break
 
                 if not verified:
@@ -566,6 +548,7 @@ class TeraBoxResolver(BaseResolver):
                         f"https://{parsed_final.netloc}/share/verify?surl={surl}"
                     )
                     tried_fallback = []
+                    fallback_verify_err = None
                     for cand in pwd_candidates:
                         tried_fallback.append(cand)
                         verify_resp = session.post(
@@ -578,7 +561,8 @@ class TeraBoxResolver(BaseResolver):
                             timeout=20,
                         )
                         verify_data = verify_resp.json() if verify_resp.ok else {}
-                        if verify_data.get("errno") == 0:
+                        v_errno = verify_data.get("errno")
+                        if v_errno == 0:
                             pwd = cand
                             verified = True
                             randsk = verify_data.get("randsk")
@@ -592,8 +576,24 @@ class TeraBoxResolver(BaseResolver):
                             if err_code == 0:
                                 logger.info(f"테라박스 추가 암호 인증 성공! (적용된 암호: '{pwd}')")
                                 break
+                        elif v_errno in (400136, 460030):
+                            fallback_verify_err = v_errno
+                            logger.warning(
+                                f"테라박스 추가 암호 '{cand}' 인증 차단 (errno: {v_errno})"
+                            )
+                            break
                     if not verified and tried_fallback and err_code != 0:
                         tried_str = ", ".join(repr(p) for p in tried_fallback)
+                        if fallback_verify_err == 400136:
+                            raise ValueError(
+                                f"테라박스 암호 확인 실패: 보안 인증(캡차)이 발생했거나 암호가 일치하지 않습니다 (시도한 비밀번호: {tried_str}). "
+                                "공유자가 제공한 올바른 4자리 추출 암호를 확인해 주세요."
+                            )
+                        if fallback_verify_err == 460030:
+                            raise PermissionError(
+                                f"테라박스 서버가 보안 인증(캡차/dragdrop, errno: {fallback_verify_err})을 요구하여 암호 확인이 차단되었습니다.\n"
+                                "웹 브라우저에서 테라박스 링크를 직접 열어 보안 인증을 완료한 뒤 다시 시도해 주세요."
+                            )
                         raise ValueError(
                             f"테라박스 암호가 일치하지 않습니다 (시도한 비밀번호: {tried_str}). 올바른 추출 암호를 확인해 주세요."
                         )
@@ -877,7 +877,7 @@ class TeraBoxResolver(BaseResolver):
                     f"작업 방식을 '☁️ 내 테라박스에 저장'으로 선택하시면 1초 만에 내 계정으로 즉시 보관되어 "
                     f"공식 앱에서 VIP 초고속으로 다운로드하실 수 있습니다."
                 )
-            raise _TeraBoxLoginRequiredError(
+            raise ValueError(
                 f"테라박스 파일 정보를 정상 확인했습니다: '{filename}' ({format_bytes(size_bytes)}){pwd_hint}.\n"
                 f"테라박스 다운로드에는 유효한 계정 로그인 세션(ndus 쿠키)이 필요합니다.\n"
                 f"웹 대시보드 ⚙️ 설정에서 '테라박스 쿠키(ndus)'를 등록하시면 바로 다운로드가 시작됩니다."

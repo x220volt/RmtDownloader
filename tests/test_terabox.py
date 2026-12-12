@@ -438,76 +438,8 @@ class TestTeraBoxNestedFolders(unittest.TestCase):
             self.assertIn("460030", str(ctx.exception))
             self.assertIn("dragdrop", str(ctx.exception))
 
-    def test_download_mode_uses_public_first_then_authenticates_only_when_dlink_missing(self):
-        """PC 직다운로드 모드는 비로그인 공개 조회를 먼저 시도하고 dlink가 없을 때만 등록된 ndus를 자동 사용해야 함."""
-        resolver = TeraBoxResolver()
-        sessions_created: list[MagicMock] = []
-
-        def make_session():
-            sess = MagicMock()
-            sess.__enter__.return_value = sess
-            sess.__exit__.return_value = None
-            sess.headers = {}
-            cookies_set: dict[str, str] = {}
-
-            def _set_cookie(k, v, **kwargs):
-                cookies_set[k] = v
-
-            sess.cookies = MagicMock()
-            sess.cookies.set.side_effect = _set_cookie
-            sess.cookies.get_dict.side_effect = lambda: dict(cookies_set)
-
-            def fake_get(url, params=None, headers=None, **kwargs):
-                if "/share/list" not in url:
-                    return _make_response(
-                        url="https://www.1024tera.com/sharing/link?surl=lazy123",
-                        text='<html>fn%28%22ABCDEF123456%22%29</html>',
-                    )
-                has_ndus = "ndus" in cookies_set
-                return _make_response(
-                    url=url,
-                    content_type="application/json",
-                    json_data={
-                        "errno": 0,
-                        "list": [
-                            {
-                                "server_filename": "bigfile.zip",
-                                "isdir": "0",
-                                "size": "1048576",
-                                "fs_id": "555",
-                                "dlink": (
-                                    "https://d.1024tera.com/file/auth_link?fid=555"
-                                    if has_ndus
-                                    else ""
-                                ),
-                            }
-                        ],
-                    },
-                )
-
-            sess.get.side_effect = fake_get
-            sessions_created.append(sess)
-            return sess
-
-        with patch(
-            "downloader.resolvers.terabox.requests.Session", side_effect=make_session
-        ):
-            res = resolver.resolve(
-                "https://1024terabox.com/s/1lazy123",
-                options={
-                    "terabox_mode": "download",
-                    "terabox_cookie": "ndus=0123456789abcdef",
-                },
-            )
-
-        self.assertEqual(len(sessions_created), 2)
-        self.assertNotIn("ndus", sessions_created[0].cookies.get_dict())
-        self.assertIn("ndus", sessions_created[1].cookies.get_dict())
-        self.assertEqual(res["url"], "https://d.1024tera.com/file/auth_link?fid=555")
-        self.assertEqual(res["filename"], "bigfile.zip")
-
-    def test_download_mode_skips_ndus_when_public_dlink_already_available(self):
-        """비로그인 공개 조회만으로 dlink가 발급되면 등록된 ndus를 전송하지 않고 즉시 완료해야 함."""
+    def test_download_mode_uses_configured_ndus_directly_in_single_session(self):
+        """PC 직다운로드 모드에서도 등록된 ndus 쿠키가 있으면 v0.2.0과 동일하게 단일 세션에 즉시 적용해야 함."""
         resolver = TeraBoxResolver()
         cookies_set: dict[str, str] = {}
 
@@ -516,7 +448,72 @@ class TestTeraBoxNestedFolders(unittest.TestCase):
         sess.__exit__.return_value = None
         sess.headers = {}
         sess.cookies = MagicMock()
-        sess.cookies.set.side_effect = lambda k, v, **kwargs: cookies_set.__setitem__(k, v)
+        sess.cookies.set.side_effect = lambda k, v, **kwargs: cookies_set.__setitem__(
+            k, v
+        )
+        sess.cookies.get_dict.side_effect = lambda: dict(cookies_set)
+
+        def fake_get(url, params=None, headers=None, **kwargs):
+            if "/share/list" not in url:
+                return _make_response(
+                    url="https://www.1024tera.com/sharing/link?surl=auth123",
+                    text='<html>fn%28%22ABCDEF123456%22%29</html>',
+                )
+            # 비로그인 요청은 460030으로 차단하고, ndus가 포함된 요청에만 dlink를 반환하는 서버 시뮬레이션
+            if "ndus" not in cookies_set:
+                return _make_response(
+                    url=url,
+                    content_type="application/json",
+                    json_data={"errno": 460030, "errmsg": "dragdrop"},
+                )
+            return _make_response(
+                url=url,
+                content_type="application/json",
+                json_data={
+                    "errno": 0,
+                    "list": [
+                        {
+                            "server_filename": "bigfile.zip",
+                            "isdir": "0",
+                            "size": "1048576",
+                            "fs_id": "555",
+                            "dlink": "https://d.1024tera.com/file/auth_link?fid=555",
+                        }
+                    ],
+                },
+            )
+
+        sess.get.side_effect = fake_get
+
+        with patch(
+            "downloader.resolvers.terabox.requests.Session", return_value=sess
+        ) as sess_factory:
+            res = resolver.resolve(
+                "https://1024terabox.com/s/1auth123",
+                options={
+                    "terabox_mode": "download",
+                    "terabox_cookie": "ndus=0123456789abcdef",
+                },
+            )
+
+        self.assertEqual(sess_factory.call_count, 1)
+        self.assertIn("ndus", cookies_set)
+        self.assertEqual(res["url"], "https://d.1024tera.com/file/auth_link?fid=555")
+        self.assertEqual(res["filename"], "bigfile.zip")
+
+    def test_download_mode_works_without_cookie_when_not_configured(self):
+        """쿠키가 비어 있으면 비로그인 단일 세션으로 공개 dlink를 즉시 해석해야 함."""
+        resolver = TeraBoxResolver()
+        cookies_set: dict[str, str] = {}
+
+        sess = MagicMock()
+        sess.__enter__.return_value = sess
+        sess.__exit__.return_value = None
+        sess.headers = {}
+        sess.cookies = MagicMock()
+        sess.cookies.set.side_effect = lambda k, v, **kwargs: cookies_set.__setitem__(
+            k, v
+        )
         sess.cookies.get_dict.side_effect = lambda: dict(cookies_set)
 
         def fake_get(url, params=None, headers=None, **kwargs):
@@ -551,13 +548,48 @@ class TestTeraBoxNestedFolders(unittest.TestCase):
                 "https://1024terabox.com/s/1pub123",
                 options={
                     "terabox_mode": "download",
-                    "terabox_cookie": "ndus=0123456789abcdef",
+                    "terabox_cookie": "",
                 },
             )
 
         self.assertEqual(sess_factory.call_count, 1)
         self.assertNotIn("ndus", cookies_set)
         self.assertEqual(res["url"], "https://d.1024tera.com/file/public_link?fid=777")
+
+    def test_verify_stops_immediately_on_400136_without_spamming_remaining_passwords(self):
+        """암호 확인 중 errno 400136(보안 인증/캡차)이 반환되면 남은 후보 암호들을 추가 전송하지 않고 즉시 중단해야 함."""
+        resolver = TeraBoxResolver()
+        sess = MagicMock()
+        sess.__enter__.return_value = sess
+        sess.__exit__.return_value = None
+        sess.headers = {}
+        sess.cookies = MagicMock()
+        sess.cookies.get_dict.return_value = {}
+
+        sess.get.return_value = _make_response(
+            url="https://www.1024tera.com/sharing/init?surl=cap400",
+            text='<html><input name="pwd" /></html>',
+        )
+        sess.post.return_value = _make_response(
+            url="https://www.1024tera.com/share/verify?surl=cap400",
+            content_type="application/json",
+            json_data={"errno": 400136},
+        )
+
+        with patch("downloader.resolvers.terabox.requests.Session", return_value=sess):
+            with self.assertRaises(ValueError) as ctx:
+                resolver.resolve(
+                    "https://1024terabox.com/s/1cap400?pwd=dao5",
+                    options={
+                        "terabox_mode": "download",
+                        "terabox_cookie": "ndus=0123456789abcdef",
+                        "auto_passwords": "qwer, doa5",
+                    },
+                )
+
+        self.assertEqual(sess.post.call_count, 1)
+        self.assertIn("'dao5'", str(ctx.exception))
+        self.assertNotIn("'qwer'", str(ctx.exception))
 
 
 if __name__ == "__main__":

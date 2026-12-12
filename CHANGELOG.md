@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.2.9] - 2026-12-12
+- **🔧 테라박스(TeraBox) 쿠키 인증 회귀 복원 및 `errno: 400136` 암호 재전송 차단 (`downloader/resolvers/terabox.py`, `downloader/error_classifier.py`)**:
+  - `v0.2.7`에서 도입된 PC 직다운로드(`download`) 모드 비로그인 선시도가 테라박스 서버의 비로그인 보안 차단(`errno: 400136`/`460030`)을 유발하던 회귀를 제거하고, `v0.2.0`과 동일하게 등록된 `ndus` 쿠키가 있으면 단일 세션에 즉시 적용(미설정 시 비로그인 단일 세션)하도록 복원 *(중첩 폴더 재귀 지원 및 `460030` 안내 메시지는 유지)*.
+  - `/share/verify`에서 `errno: 400136` 또는 `460030`이 반환되면 남은 후보 비밀번호(`auto_passwords`)를 추가 전송하지 않고 즉시 중단하도록 수정하고, `400136`을 영구/비폴백 오류 분류에 명시 추가.
+- **🛡️ 아웃바운드 프록시 미사용 시 `requests.Session` 훅 지연 설치 (`config.py`)**:
+  - 전역 프록시(`always`) 또는 장애 보조 프록시(`temporary_outbound_proxy`)가 실제로 활성화될 때만 `requests.Session.merge_environment_settings` 훅을 설치해, 프록시 미사용 시 순정 `requests` 동작을 그대로 유지하도록 개선.
+
+---
+
 ## [v0.2.8] - 2026-12-12
 - **🔧 작업 옵션(`job.options`) 전역 설정 스냅샷 박제 버그 수정 (`downloader/manager.py`)**:
   - `add_url()`에서 전역 설정(`settings`) 전체를 `job.options`에 복사하던 문제를 제거해, 설정 변경(`terabox_mode`, `terabox_cookie`, `outbound_proxy_mode`, `outbound_proxy_enabled`, `gofile_token`, `gdrive_*` 등) 후 기존 작업을 재시도(`🔄 다시 다운로드`)할 때 항상 최신 설정이 즉시 반영되도록 수정.
