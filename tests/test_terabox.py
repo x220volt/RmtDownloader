@@ -591,6 +591,29 @@ class TestTeraBoxNestedFolders(unittest.TestCase):
         self.assertIn("'dao5'", str(ctx.exception))
         self.assertNotIn("'qwer'", str(ctx.exception))
 
+    def test_apply_terabox_cookies_accepts_full_cookie_header_with_prefix(self):
+        """개발자 도구에서 복사한 전체 Cookie 헤더 문자열(Cookie: 접두어 포함)을 모든 키와 함께 정상 파싱해야 함."""
+        from downloader.resolvers.terabox import _apply_terabox_cookies
+
+        sess = MagicMock()
+        applied: dict[str, str] = {}
+        sess.cookies = MagicMock()
+        sess.cookies.set.side_effect = lambda k, v, **kwargs: applied.__setitem__(k, v)
+
+        full_header = (
+            "Cookie: browserid=BID_SAMPLE_123456; ndus=SAMPLE_NDUS_VALUE_1234567890; "
+            "ndut_fmt=FMT_SAMPLE_999; csrfToken=CSRF_SAMPLE_777; TSID=TSID_SAMPLE"
+        )
+        parsed = _apply_terabox_cookies(sess, full_header, "www.1024tera.com")
+
+        self.assertEqual(parsed["ndus"], "SAMPLE_NDUS_VALUE_1234567890")
+        self.assertEqual(parsed["browserid"], "BID_SAMPLE_123456")
+        self.assertEqual(parsed["ndut_fmt"], "FMT_SAMPLE_999")
+        self.assertEqual(parsed["csrfToken"], "CSRF_SAMPLE_777")
+        self.assertEqual(parsed["TSID"], "TSID_SAMPLE")
+        self.assertEqual(applied["ndus"], "SAMPLE_NDUS_VALUE_1234567890")
+        self.assertEqual(applied["ndut_fmt"], "FMT_SAMPLE_999")
+
 
 if __name__ == "__main__":
     unittest.main()

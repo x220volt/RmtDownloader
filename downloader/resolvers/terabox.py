@@ -80,14 +80,15 @@ def _get_root_domain(hostname: str) -> str:
 def _apply_terabox_cookies(
     session: requests.Session, cookie_raw: str, host: str = ""
 ) -> dict[str, str]:
-    """설정된 테라박스 쿠키(ndus 등)를 세션 및 도메인에 적용하고 딕셔너리로 반환합니다."""
+    """설정된 테라박스 전체 쿠키 문자열(또는 레거시 ndus 값)을 세션 및 도메인에 적용하고 딕셔너리로 반환합니다."""
     raw = (cookie_raw or "").strip().strip('"').strip("'")
+    raw = re.sub(r"(?i)^cookie\s*:\s*", "", raw).strip()
     if not raw:
         return {}
 
     cookie_dict = {}
     if "=" not in raw:
-        # 사용자가 토큰 값만 입력한 경우 (예: YbKdYCKteHuicEtlbb3GKtpcs14VvNnA-IRpu92C)
+        # 레거시 호환: 사용자가 ndus 토큰 값만 단독 입력한 경우 (예: SAMPLE_NDUS_TOKEN_VALUE_1234567890)
         if len(raw) < 15 or raw.lower() in (
             "admin",
             "root",
@@ -718,8 +719,8 @@ class TeraBoxResolver(BaseResolver):
                     pwd_hint = f" (비밀번호 '{pwd}' 인증 완료)" if pwd else ""
                     raise ValueError(
                         f"테라박스 파일 정보를 정상 확인했습니다: '{filename}' ({format_bytes(size_bytes)}){pwd_hint}.\n"
-                        f"내 테라박스에 저장하기 위해서는 유효한 테라박스 계정 로그인 쿠키(ndus)가 필요합니다.\n"
-                        f"웹 대시보드 ⚙️ 설정에서 '테라박스 쿠키(ndus)'를 등록해 주세요."
+                        f"내 테라박스에 저장하기 위해서는 유효한 테라박스 계정 로그인 쿠키가 필요합니다.\n"
+                        f"웹 대시보드 ⚙️ 설정에서 'TeraBox 전체 쿠키'를 등록해 주세요."
                     )
 
                 target_cloud_path = (opts.get("terabox_save_path") or "/").strip()
@@ -807,7 +808,7 @@ class TeraBoxResolver(BaseResolver):
                     if err_no == 460030 or "dragdrop" in raw_t_err.lower():
                         raise PermissionError(
                             f"테라박스 서버가 보안 인증(캡차/dragdrop, errno: {err_no})을 요구하여 클라우드 저장이 차단되었습니다.\n"
-                            "웹 브라우저에서 테라박스 로그인 상태로 보안 인증을 완료한 뒤 쿠키(ndus)를 갱신하거나, "
+                            "웹 브라우저에서 테라박스 로그인 상태로 보안 인증을 완료한 뒤 'TeraBox 전체 쿠키'를 갱신하거나, "
                             "아웃바운드 프록시('항상 사용') 해제 또는 작업 방식을 'PC 직접 다운로드'로 전환해 시도해 주세요."
                         )
                     err_msg = raw_t_err or f"오류 코드 {err_no}"
@@ -879,6 +880,6 @@ class TeraBoxResolver(BaseResolver):
                 )
             raise ValueError(
                 f"테라박스 파일 정보를 정상 확인했습니다: '{filename}' ({format_bytes(size_bytes)}){pwd_hint}.\n"
-                f"테라박스 다운로드에는 유효한 계정 로그인 세션(ndus 쿠키)이 필요합니다.\n"
-                f"웹 대시보드 ⚙️ 설정에서 '테라박스 쿠키(ndus)'를 등록하시면 바로 다운로드가 시작됩니다."
+                f"테라박스 다운로드에는 유효한 계정 로그인 쿠키가 필요합니다.\n"
+                f"웹 대시보드 ⚙️ 설정에서 'TeraBox 전체 쿠키'를 등록하시면 바로 다운로드가 시작됩니다."
             )

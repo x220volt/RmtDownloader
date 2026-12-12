@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.2.9') }}">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.2.10') }}">
 </head>
 
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div>
           <h1 class="logo-title">Remote Downloader</h1>
-          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.2.9') }}</p>
+          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.2.10') }}</p>
         </div>
       </div>
 
@@ -469,7 +469,7 @@
               <div class="settings-update-row">
                 <div class="settings-update-vers">
                   <span style="color: var(--text-muted);">현재 버전: </span><strong style="color: #fff;"
-                    id="modalCurrentAppVer">{{ app_version | default('v0.2.9') }}</strong>
+                    id="modalCurrentAppVer">{{ app_version | default('v0.2.10') }}</strong>
                   <span style="margin: 0 8px; color: var(--border-color);">|</span>
                   <span style="color: var(--text-muted);">최신 버전: </span><strong style="color: #34d399;"
                     id="modalLatestAppVer">-</strong>
@@ -568,75 +568,50 @@
 
               <div class="form-group" style="margin-bottom: 0;">
                 <div class="cookie-label-row">
-                  <label class="form-label" for="settingTeraboxCookie" style="margin-bottom: 0;">TeraBox 계정 쿠키 ndus
+                  <label class="form-label" for="settingTeraboxCookie" style="margin-bottom: 0;">TeraBox 전체 쿠키
                     (선택사항)</label>
                   <button type="button" class="btn btn-secondary" id="toggleTeraboxCookieHelp"
                     style="font-size: 0.74rem; padding: 2px 8px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.1); cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
-                    <span>💡 쿠키(ndus) 알아내는 방법</span>
+                    <span>💡 전체 쿠키 복사 방법</span>
                     <span id="teraboxCookieHelpArrow">▼</span>
                   </button>
                 </div>
                 <input type="text" id="settingTeraboxCookie" class="form-input"
-                  placeholder="브라우저 개발자 도구에서 복사한 ndus 값 또는 전체 쿠키 붙여넣기" autocomplete="off">
-                <span class="form-help">테라박스 대용량/고속 다운로드 및 내 계정 클라우드 보관 기능을 위해 사용됩니다.</span>
+                  placeholder="개발자 도구 Network 탭의 Request Headers → cookie 값 전체 붙여넣기" autocomplete="off">
+                <span class="form-help">테라박스 직접 다운로드, 보안 인증(460030) 예방 및 내 계정 클라우드 보관에 사용됩니다. <code>ndus</code> 단일 값보다 <strong>브라우저 전체 쿠키</strong> 입력을 권장합니다.</span>
 
                 <!-- 테라박스 쿠키 확인 가이드 상자 -->
                 <div id="teraboxCookieHelpBox"
                   style="display: none; margin-top: 10px; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.25); border-radius: var(--radius-sm); padding: 12px 14px; font-size: 0.8rem; line-height: 1.55; color: #cbd5e1;">
                   <div
                     style="font-weight: 700; color: #38bdf8; margin-bottom: 8px; font-size: 0.84rem; display: flex; align-items: center; gap: 6px;">
-                    <span>🔍 테라박스 계정 쿠키(ndus) 값 알아내는 방법</span>
-                  </div>
-
-                  <div style="margin-bottom: 12px;">
-                    <div style="font-weight: 600; color: #f8fafc; margin-bottom: 4px;">방법 1. 개발자 도구 애플리케이션 탭에서 확인 (추천)
-                    </div>
-                    <ol style="margin: 0 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 3px;">
-                      <li>PC 브라우저(Chrome, Edge 등)에서 <a href="https://www.terabox.com" target="_blank"
-                          rel="noopener noreferrer" style="color: #93c5fd; text-decoration: underline;">terabox.com</a>
-                        에 접속하여 로그인합니다.</li>
-                      <li>키보드 <kbd
-                          style="background: rgba(255,255,255,0.1); padding: 1px 5px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.2); font-size: 0.75rem;">F12</kbd>
-                        키를 눌러 개발자 도구를 엽니다. (또는 우클릭 ➔ <strong>검사</strong>)</li>
-                      <li>상단 탭에서 <strong>애플리케이션(Application)</strong>을 선택합니다. (Edge는 '응용 프로그램')</li>
-                      <li>왼쪽 사이드바의 <strong>저장용량(스토리지) ➔ 쿠키(Cookies) ➔ https://www.terabox.com</strong> 을 클릭합니다.</li>
-                      <li>우측 쿠키 목록에서 이름(Name)이 <code style="color: #38bdf8; font-weight: 700;">ndus</code> 인 항목을 찾아,
-                        <strong>값(Value)</strong>을 더블 클릭해 복사합니다.
-                      </li>
-                      <li>복사한 값을 위 <strong>TeraBox 계정 쿠키</strong> 입력창에 붙여넣고 설정을 저장합니다.</li>
-                    </ol>
+                    <span>🔍 테라박스 전체 쿠키 값 복사하는 방법</span>
                   </div>
 
                   <div style="margin-bottom: 10px;">
-                    <div style="font-weight: 600; color: #f8fafc; margin-bottom: 4px;">방법 2. 콘솔(Console) 창에서 1줄 스크립트로 즉시
-                      확인</div>
-                    <ol style="margin: 0 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 3px;">
-                      <li><a href="https://www.terabox.com" target="_blank" rel="noopener noreferrer"
-                          style="color: #93c5fd; text-decoration: underline;">terabox.com</a> 로그인 상태에서 <kbd
+                    <div style="font-weight: 600; color: #f8fafc; margin-bottom: 4px;">개발자 도구 Network(네트워크) 탭에서 복사 (권장)
+                    </div>
+                    <ol style="margin: 0 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 4px;">
+                      <li>PC 브라우저(Chrome, Edge 등)에서 <a href="https://www.terabox.com" target="_blank"
+                          rel="noopener noreferrer" style="color: #93c5fd; text-decoration: underline;">terabox.com</a>
+                        (또는 공유 링크 페이지)에 로그인한 상태로 접속합니다.</li>
+                      <li>키보드 <kbd
                           style="background: rgba(255,255,255,0.1); padding: 1px 5px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.2); font-size: 0.75rem;">F12</kbd>
-                        ➔ <strong>콘솔(Console)</strong> 탭을 클릭합니다.</li>
-                      <li>아래 코드를 복사하여 콘솔창에 입력 후 <kbd
-                          style="background: rgba(255,255,255,0.1); padding: 1px 5px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.2); font-size: 0.75rem;">Enter</kbd>를
-                        누릅니다:
-                        <div
-                          style="margin: 6px 0; background: #090d16; padding: 7px 10px; border-radius: 6px; font-family: Consolas, monospace; color: #a5f3fc; border: 1px solid rgba(56, 189, 248, 0.25); display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-                          <span style="user-select: all; overflow-x: auto;">document.cookie.split('; ').find(r =>
-                            r.startsWith('ndus='))?.split('=')[1]</span>
-                          <button type="button" class="btn btn-secondary"
-                            style="font-size: 0.68rem; padding: 2px 7px; flex-shrink: 0;"
-                            data-copy-text="document.cookie.split('; ').find(r => r.startsWith('ndus='))?.split('=')[1]"
-                            data-copy-toast="명령어가 복사되었습니다.">📋
-                            복사</button>
-                        </div>
-                      </li>
-                      <li>화면에 출력된 따옴표 속 영문/숫자 문자열(예: <code>YbKdYCKte...</code>)을 복사하여 붙여넣습니다.</li>
+                        키를 눌러 개발자 도구를 열고 상단 <strong>Network (네트워크)</strong> 탭을 클릭합니다. <em>(안 보이면 탭 우측 <code>&gt;&gt;</code> 클릭)</em></li>
+                      <li>필터 입력칸이 비어 있고 <strong>All (모두)</strong> 이 선택된 상태에서 테라박스 페이지를 <kbd
+                          style="background: rgba(255,255,255,0.1); padding: 1px 5px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.2); font-size: 0.75rem;">F5</kbd>
+                        로 새로고침합니다.</li>
+                      <li>필터 입력칸에 <code style="color: #38bdf8; font-weight: 700;">list</code> 를 입력하고, 나타난 <code>list?app_id=...</code> 항목을 클릭합니다.</li>
+                      <li>오른쪽 <strong>Headers (헤더)</strong> 탭에서 아래로 내려 <strong>Request Headers (요청 헤더)</strong> 안의
+                        <code style="color: #38bdf8; font-weight: 700;">cookie:</code> 값을 <strong>우클릭 ➔ Copy value (값 복사)</strong> 합니다.</li>
+                      <li>복사한 전체 쿠키 문자열을 위 <strong>TeraBox 전체 쿠키</strong> 입력칸에 그대로 붙여넣고 설정을 저장합니다.</li>
                     </ol>
                   </div>
 
                   <div
                     style="font-size: 0.74rem; color: #94a3b8; border-top: 1px dashed rgba(255, 255, 255, 0.1); padding-top: 6px;">
-                    💡 <strong>팁:</strong> 개발자 도구의 Network 탭 등에서 <code>ndus=...; ...</code> 형태의 전체 쿠키 문자열을 복사해서 붙여넣어도
-                    프로그램이 자동으로 <code>ndus</code> 값만 추출하여 적용합니다.
+                    💡 <strong>참고:</strong> <code>ndus</code>·<code>browserid</code>·<code>ndut_fmt</code>·<code>csrfToken</code> 등이 모두 포함된 전체 쿠키를 넣어야 보안 인증(<code>460030</code>) 차단이 줄어듭니다.
+                    <code>cookie:</code> 헤더 이름이 함께 복사돼도 자동으로 정리되며, 기존 <code>ndus</code> 단일 값도 호환됩니다.
                   </div>
                 </div>
               </div>
@@ -1346,7 +1321,7 @@
   <!-- 토스트 알림 컨테이너 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/js/app.js?v={{ app_version | default('v0.2.9') }}"></script>
+  <script src="/static/js/app.js?v={{ app_version | default('v0.2.10') }}"></script>
 </body>
 
 </html>

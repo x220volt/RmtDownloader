@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.2.10] - 2026-12-12
+- **🍪 테라박스 설정 UI·가이드·파서 전체 쿠키 입력 기준 개편 (`templates/index.html`, `downloader/resolvers/terabox.py`, `README.md`)**:
+  - 설정 라벨 및 가이드를 기존 `ndus` 단일 값 중심에서 **개발자 도구 `Network` 탭 `Request Headers → cookie` 전체 쿠키 문자열 입력** 기준으로 개편하고, `HttpOnly` 쿠키를 읽지 못하던 콘솔 가이드를 제거.
+  - `Cookie:` / `cookie:` 헤더 접두어가 함께 복사된 문자열도 자동 정리해 모든 쿠키 키를 세션에 적용하도록 파서를 보강 *(기존 `ndus` 단일 값 입력도 하위 호환 유지)*.
+
+---
+
 ## [v0.2.9] - 2026-12-12
 - **🔧 테라박스(TeraBox) 쿠키 인증 회귀 복원 및 `errno: 400136` 암호 재전송 차단 (`downloader/resolvers/terabox.py`, `downloader/error_classifier.py`)**:
   - `v0.2.7`에서 도입된 PC 직다운로드(`download`) 모드 비로그인 선시도가 테라박스 서버의 비로그인 보안 차단(`errno: 400136`/`460030`)을 유발하던 회귀를 제거하고, `v0.2.0`과 동일하게 등록된 `ndus` 쿠키가 있으면 단일 세션에 즉시 적용(미설정 시 비로그인 단일 세션)하도록 복원 *(중첩 폴더 재귀 지원 및 `460030` 안내 메시지는 유지)*.
