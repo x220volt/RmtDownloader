@@ -56,6 +56,7 @@ class TestDownloadDeduplication(unittest.TestCase):
             # 1. Root Job 생성
             job1 = manager.add_url("https://example.com/post/1")
             self.assertIsNotNone(job1)
+            assert job1 is not None
             group_id = job1.options["group_id"]
             self.assertEqual(group_id, job1.id)
 

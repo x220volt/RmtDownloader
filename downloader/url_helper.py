@@ -626,7 +626,9 @@ def with_password(url: str, password: str) -> str:
         else "pwd"
     )
     query = parsed.query + ("&" if parsed.query else "") + urlencode({key: password})
-    return urlunparse(parsed._replace(query=query))
+    return urlunparse(
+        (parsed.scheme, parsed.netloc, parsed.path, parsed.params, query, parsed.fragment)
+    )
 
 
 def unwrap_youtube_redirect(url: str) -> str:

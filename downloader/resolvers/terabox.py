@@ -7,7 +7,12 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from ..engine import extract_filename_from_headers, format_bytes, sanitize_filename
+from ..engine import (
+    extract_filename_from_headers,
+    format_bytes,
+    sanitize_filename,
+    sanitize_folder_name,
+)
 from .base import BaseResolver
 
 logger = logging.getLogger(__name__)
@@ -124,6 +129,114 @@ def _apply_terabox_cookies(
                 pass
 
     return cookie_dict
+
+
+def _set_randsk_cookies(
+    session: requests.Session, randsk: str, final_root: str
+) -> None:
+    """암호 인증 후 발급된 randsk(BOXCLND/BDCLND) 쿠키를 테라박스 도메인들에 적용합니다."""
+    if not randsk:
+        return
+    target_domains = {
+        *(("." + d) for d in TERABOX_DOMAINS),
+        *({final_root} if final_root else set()),
+    }
+    for d in target_domains:
+        try:
+            session.cookies.set("BOXCLND", randsk, domain=d)
+            session.cookies.set("BDCLND", randsk, domain=d)
+        except Exception:
+            pass
+
+
+def _collect_terabox_files(
+    session: requests.Session,
+    api_url: str,
+    base_params: dict[str, str],
+    headers: dict[str, str],
+    items: list[dict],
+    rel_parts: tuple[str, ...] = (),
+    depth: int = 0,
+    max_depth: int = 6,
+    max_pages: int = 20,
+) -> list[tuple[dict, tuple[str, ...]]]:
+    """공유 폴더 목록을 재귀적으로 순회하여 실제 파일 항목과 상대 경로 세그먼트를 수집합니다."""
+    collected: list[tuple[dict, tuple[str, ...]]] = []
+    page_limit = int(base_params.get("num") or "100")
+
+    for item in items:
+        is_dir = str(item.get("isdir", "0")) == "1"
+        if not is_dir:
+            collected.append((item, rel_parts))
+            continue
+
+        if depth >= max_depth:
+            logger.warning(
+                "테라박스 하위 폴더 탐색 최대 깊이(%d) 초과로 생략: %s",
+                max_depth,
+                item.get("path") or item.get("server_filename") or "",
+            )
+            continue
+
+        folder_path = str(item.get("path") or "").strip()
+        if not folder_path:
+            continue
+
+        folder_name = sanitize_folder_name(
+            str(item.get("server_filename") or "").strip()
+        )
+        next_rel = rel_parts + ((folder_name,) if folder_name else ())
+
+        folder_items: list[dict] = []
+        for page in range(1, max_pages + 1):
+            folder_params = dict(base_params)
+            folder_params["root"] = "0"
+            folder_params["dir"] = folder_path
+            folder_params["page"] = str(page)
+            try:
+                folder_resp = session.get(
+                    api_url, params=folder_params, headers=headers, timeout=25
+                )
+                if not folder_resp.ok:
+                    logger.warning(
+                        "테라박스 하위 폴더 조회 HTTP 오류 (%s, status=%d)",
+                        folder_path,
+                        folder_resp.status_code,
+                    )
+                    break
+                f_data = folder_resp.json()
+                if f_data.get("errno") != 0:
+                    logger.warning(
+                        "테라박스 하위 폴더 조회 실패 (%s, errno=%s)",
+                        folder_path,
+                        f_data.get("errno"),
+                    )
+                    break
+                page_list = f_data.get("list") or []
+                if not page_list:
+                    break
+                folder_items.extend(page_list)
+                if len(page_list) < page_limit:
+                    break
+            except Exception as e:
+                logger.warning("테라박스 하위 폴더 탐색 실패 (%s): %s", folder_path, e)
+                break
+
+        if folder_items:
+            collected.extend(
+                _collect_terabox_files(
+                    session,
+                    api_url,
+                    base_params,
+                    headers,
+                    folder_items,
+                    rel_parts=next_rel,
+                    depth=depth + 1,
+                    max_depth=max_depth,
+                    max_pages=max_pages,
+                )
+            )
+    return collected
 
 
 class TeraBoxResolver(BaseResolver):
@@ -321,18 +434,7 @@ class TeraBoxResolver(BaseResolver):
 
                 randsk = verify_data.get("randsk")
                 if randsk:
-                    for d in {
-                        final_root,
-                        ".terabox.com",
-                        ".terabox.app",
-                        ".1024tera.com",
-                    }:
-                        if d:
-                            try:
-                                session.cookies.set("BOXCLND", randsk, domain=d)
-                                session.cookies.set("BDCLND", randsk, domain=d)
-                            except Exception:
-                                pass
+                    _set_randsk_cookies(session, str(randsk), final_root)
 
                 # 암호 인증 성공 후 세션을 갱신하여 최신 인증 쿠키 및 유효한 jsToken 재추출
                 try:
@@ -406,18 +508,7 @@ class TeraBoxResolver(BaseResolver):
                             verified = True
                             randsk = verify_data.get("randsk")
                             if randsk:
-                                for d in {
-                                    final_root,
-                                    ".terabox.com",
-                                    ".terabox.app",
-                                    ".1024tera.com",
-                                }:
-                                    if d:
-                                        try:
-                                            session.cookies.set("BOXCLND", randsk, domain=d)
-                                            session.cookies.set("BDCLND", randsk, domain=d)
-                                        except Exception:
-                                            pass
+                                _set_randsk_cookies(session, str(randsk), final_root)
                             list_resp = session.get(
                                 api_url, params=params, headers=headers, timeout=25
                             )
@@ -439,11 +530,34 @@ class TeraBoxResolver(BaseResolver):
                 if err_code != 0:
                     logger.warning(f"테라박스 share/list 응답 오류 (errno: {err_code})")
 
-            file_list = list_data.get("list", [])
+            file_list = list(list_data.get("list", []))
             if not file_list:
                 raise FileNotFoundError(
                     "테라박스 공유 목록에서 다운로드 가능한 파일을 찾을 수 없습니다."
                 )
+
+            # 루트 목록이 100개 이상인 경우 추가 페이지 조회
+            if list_data.get("errno") == 0 and len(file_list) >= int(params["num"]):
+                for root_page in range(2, 21):
+                    next_params = dict(params)
+                    next_params["page"] = str(root_page)
+                    try:
+                        next_resp = session.get(
+                            api_url, params=next_params, headers=headers, timeout=25
+                        )
+                        if not next_resp.ok:
+                            break
+                        next_data = next_resp.json()
+                        if next_data.get("errno") != 0:
+                            break
+                        next_list = next_data.get("list") or []
+                        if not next_list:
+                            break
+                        file_list.extend(next_list)
+                        if len(next_list) < int(params["num"]):
+                            break
+                    except Exception:
+                        break
 
             first_file = file_list[0]
 
@@ -463,35 +577,61 @@ class TeraBoxResolver(BaseResolver):
                 except Exception:
                     mode = "download"
 
-            # PC 다운로드 모드에서 첫 번째 항목이 폴더인 경우 하위 파일 목록 탐색
-            if str(first_file.get("isdir", "0")) == "1" and mode not in (
+            root_folder_name = ""
+            file_entries: list[tuple[dict, str]] = []
+
+            # PC 다운로드 모드에서 폴더가 포함된 경우 재귀적으로 모든 하위 파일 및 상대 폴더 구조 탐색
+            has_dirs = any(str(item.get("isdir", "0")) == "1" for item in file_list)
+            if has_dirs and mode not in (
                 "save",
                 "transfer",
                 "cloud",
             ):
-                try:
-                    folder_params = dict(params)
-                    folder_params["root"] = "0"
-                    folder_params["dir"] = first_file.get("path") or ""
-                    folder_resp = session.get(
-                        api_url, params=folder_params, headers=headers, timeout=25
+                if (
+                    len(file_list) == 1
+                    and str(file_list[0].get("isdir", "0")) == "1"
+                ):
+                    root_folder_name = sanitize_folder_name(
+                        str(file_list[0].get("server_filename") or "").strip()
                     )
-                    if folder_resp.ok:
-                        f_data = folder_resp.json()
-                        inner_files = [
-                            f
-                            for f in f_data.get("list", [])
-                            if f.get("dlink")
-                            or (
-                                str(f.get("isdir", "0")) == "0"
-                                and int(f.get("size", 0)) > 0
-                            )
-                        ]
-                        if inner_files:
-                            file_list = inner_files
-                            first_file = file_list[0]
-                except Exception as e:
-                    logger.warning(f"테라박스 하위 폴더 탐색 실패: {e}")
+
+                collected = _collect_terabox_files(
+                    session, api_url, params, headers, file_list
+                )
+                if not collected:
+                    raise FileNotFoundError(
+                        "테라박스 공유 폴더 내에 다운로드 가능한 파일이 없습니다."
+                    )
+
+                def _rel_dir_from_parts(parts: tuple[str, ...]) -> str:
+                    trimmed = parts
+                    if root_folder_name and trimmed and trimmed[0] == root_folder_name:
+                        trimmed = trimmed[1:]
+                    return "/".join(p for p in trimmed if p)
+
+                downloadable_entries = [
+                    (item, _rel_dir_from_parts(rp))
+                    for item, rp in collected
+                    if item.get("dlink")
+                ]
+                if downloadable_entries:
+                    file_entries = downloadable_entries
+                    file_list = [item for item, _ in downloadable_entries]
+                    first_file = file_list[0]
+                    logger.info(
+                        "테라박스 하위 폴더 재귀 탐색 완료: %d개 파일 발견 (루트 폴더: %s)",
+                        len(file_entries),
+                        root_folder_name or "(없음)",
+                    )
+                else:
+                    # 직링크가 제한된 경우에도 실제 내부 파일 정보로 안내할 수 있도록 유지
+                    file_entries = [
+                        (item, _rel_dir_from_parts(rp)) for item, rp in collected
+                    ]
+                    file_list = [item for item, _ in file_entries]
+                    first_file = file_list[0]
+            else:
+                file_entries = [(item, "") for item in file_list]
 
             filename = sanitize_filename(
                 first_file.get("server_filename") or "terabox_download"
@@ -599,36 +739,47 @@ class TeraBoxResolver(BaseResolver):
             }
 
             files = []
-            for f in file_list:
+            for f, f_rel_dir in file_entries:
                 fname = sanitize_filename(f.get("server_filename") or "")
                 f_dlink = f.get("dlink") or ""
                 f_size = int(f.get("size") or 0)
                 if f_dlink:
-                    files.append(
-                        {
-                            "url": f_dlink,
-                            "name": fname,
-                            "size": f_size,
-                            "referer": f"https://{parsed_final.netloc}/",
-                            "headers": download_headers,
-                            "cookies": cookie_str,
-                        }
-                    )
+                    file_entry: dict[str, object] = {
+                        "url": f_dlink,
+                        "name": fname,
+                        "size": f_size,
+                        "referer": f"https://{parsed_final.netloc}/",
+                        "headers": download_headers,
+                        "cookies": cookie_str,
+                    }
+                    if f_rel_dir:
+                        file_entry["rel_dir"] = f_rel_dir
+                    files.append(file_entry)
 
             # 직링크가 직접 반환된 경우
             if dlink:
+                first_rel_dir = file_entries[0][1] if file_entries else ""
                 logger.info(
-                    f"테라박스 직링크 해석 완료: {filename} ({format_bytes(size_bytes)})"
+                    f"테라박스 직링크 해석 완료: {filename} ({format_bytes(size_bytes)}, 총 {len(files)}개 파일)"
                 )
-                return {
+                result: dict[str, object] = {
                     "url": dlink,
                     "filename": filename,
+                    "size": size_bytes,
+                    "file_size": size_bytes,
                     "headers": download_headers,
                     "cookies": cookie_str,
                     "referer": f"https://{parsed_final.netloc}/",
                     "source_service": "TeraBox",
+                    "source_page_url": clean_url,
                     "files": files if len(files) > 1 else [],
                 }
+                if root_folder_name:
+                    result["subfolder"] = root_folder_name
+                    result["article_title"] = root_folder_name
+                if first_rel_dir:
+                    result["rel_dir"] = first_rel_dir
+                return result
 
             # 만약 직링크가 반환되지 않은 경우 (테라박스 계정 ndus 쿠키 요구 시 또는 웹 직다운로드 차단 시)
             # 파일 정보(파일명, 크기)는 성공적으로 파싱되었으므로 안내 메시지 제공

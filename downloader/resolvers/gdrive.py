@@ -85,7 +85,7 @@ def extract_gdrive_resourcekey(url: str) -> str:
 def parse_cookie_string(raw: str) -> dict[str, str]:
     """'k1=v1; k2=v2' 쿠키 문자열을 딕셔너리로 파싱합니다 (값 내부 '=' 보존)."""
     cookies: dict[str, str] = {}
-    text = str(raw or "").strip()
+    text = (raw or "").strip()
     if not text:
         return cookies
     if "=" not in text and ";" not in text:
@@ -141,7 +141,7 @@ def load_gdrive_cookies(options: dict | None = None) -> dict[str, str]:
         pass
 
     if not merged:
-        env_raw = str(
+        env_raw = (
             os.environ.get("GDRIVE_COOKIE")
             or os.environ.get("GOOGLE_COOKIE")
             or ""
@@ -171,9 +171,9 @@ def merge_cookie_header(
 ) -> str:
     """사용자 쿠키와 세션 응답 Set-Cookie를 병합해 Cookie 헤더 문자열로 반환합니다."""
     merged = dict(initial_cookies)
-    for cookie in session.cookies:
-        if cookie.name and cookie.value is not None:
-            merged[cookie.name] = cookie.value
+    for name, value in session.cookies.items():
+        if name and value is not None:
+            merged[name] = value
     return "; ".join(f"{k}={v}" for k, v in merged.items())
 
 
@@ -440,8 +440,8 @@ class GoogleDriveResolver(BaseResolver):
                         "Google Drive 파일 접근 권한이 없거나 다운로드가 금지되어 있습니다 (403 Forbidden)."
                     )
 
-                content_type = str(resp.headers.get("Content-Type") or "").lower()
-                content_disp = str(resp.headers.get("Content-Disposition") or "")
+                content_type = (resp.headers.get("Content-Type") or "").lower()
+                content_disp = resp.headers.get("Content-Disposition") or ""
                 final_url = resp.url
 
                 # Content-Disposition 헤더에서 파일명 파싱
@@ -550,7 +550,7 @@ class GoogleDriveResolver(BaseResolver):
                         try:
                             chk_resp = session.get(final_url, stream=True, timeout=10)
                             chk_ct = chk_resp.headers.get("Content-Type", "").lower()
-                            chk_cd = str(chk_resp.headers.get("Content-Disposition") or "")
+                            chk_cd = chk_resp.headers.get("Content-Disposition") or ""
                             is_chk_attach = "attachment" in chk_cd.lower()
 
                             if "text/html" in chk_ct and not is_chk_attach:
@@ -609,7 +609,7 @@ class GoogleDriveResolver(BaseResolver):
                                 if cd_fn:
                                     filename = cd_fn
                                 cl = chk_resp.headers.get("Content-Length")
-                                if cl and str(cl).isdigit():
+                                if cl and cl.isdigit():
                                     file_size = int(cl)
                         except PermissionError:
                             raise
@@ -676,8 +676,13 @@ class GoogleDriveResolver(BaseResolver):
                                             "할당량 초과 시 자동으로 내 드라이브 임시 사본 생성 → 다운로드 → 임시 사본 삭제까지 처리됩니다."
                                         )
                                     raise PermissionError(f"Google Drive 파일 다운로드 거부: {detail}")
+                                title_text = (
+                                    soup.title.string.strip()
+                                    if soup.title and soup.title.string
+                                    else "HTML"
+                                )
                                 raise RuntimeError(
-                                    f"Google Drive 직링크 추출 실패: 파일 대신 안내 웹페이지가 수신되었습니다 ({soup.title.string.strip() if soup.title else 'HTML'})."
+                                    f"Google Drive 직링크 추출 실패: 파일 대신 안내 웹페이지가 수신되었습니다 ({title_text})."
                                 )
 
                 if not filename and options and options.get("filename"):
@@ -768,7 +773,7 @@ class GoogleDriveResolver(BaseResolver):
                 )
 
             soup = BeautifulSoup(resp.text, "html.parser")
-            title = soup.title.string if soup.title else ""
+            title = (soup.title.string or "") if soup.title else ""
             clean_title = re.sub(
                 r"\s*-\s*Google (?:Drive|드라이브)\s*$", "", title.strip(), flags=re.I
             ).strip()
@@ -878,14 +883,15 @@ class GoogleDriveResolver(BaseResolver):
         if not items:
             soup = BeautifulSoup(html, "html.parser")
             for el in soup.select("[data-id]"):
-                fid = el.get("data-id", "").strip()
+                raw_fid = el.get("data-id")
+                fid = raw_fid.strip() if isinstance(raw_fid, str) else ""
                 if not fid or len(fid) < 20 or fid in seen:
                     continue
                 strong = el.find("strong")
                 name = strong.get_text(strip=True) if strong else ""
                 if not name:
-                    tooltip = el.get("data-tooltip", "")
-                    if tooltip:
+                    tooltip = el.get("data-tooltip")
+                    if isinstance(tooltip, str) and tooltip:
                         name = tooltip.split(" ")[0].strip()
                 if fid and name:
                     seen.add(fid)

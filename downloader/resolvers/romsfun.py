@@ -146,7 +146,7 @@ class RomsfunResolver(BaseResolver):
 
         # 게임 제목 및 서브폴더 추출
         raw_title = (
-            str(soup.title.string).strip() if (soup.title and soup.title.string) else ""
+            soup.title.string.strip() if (soup.title and soup.title.string) else ""
         )
         clean_title = re.sub(r"^(?:Download\s+)+", "", raw_title, flags=re.I).strip()
         clean_title = re.sub(r"\s*[-|].*$", "", clean_title).strip()

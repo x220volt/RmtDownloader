@@ -14,6 +14,7 @@ class TestNaverCafeResolver(unittest.TestCase):
         u1 = "https://cafe.naver.com/ArticleRead.nhn?clubid=29771102&articleid=358137"
         p1 = parse_naver_cafe_url(u1)
         self.assertIsNotNone(p1)
+        assert p1 is not None
         self.assertEqual(p1["club_id"], "29771102")
         self.assertEqual(p1["article_id"], "358137")
 
@@ -21,6 +22,7 @@ class TestNaverCafeResolver(unittest.TestCase):
         u2 = "https://cafe.naver.com/moopung/358137"
         p2 = parse_naver_cafe_url(u2)
         self.assertIsNotNone(p2)
+        assert p2 is not None
         self.assertEqual(p2["cafe_name"], "moopung")
         self.assertEqual(p2["article_id"], "358137")
 
@@ -28,6 +30,7 @@ class TestNaverCafeResolver(unittest.TestCase):
         u3 = "https://cafe.naver.com/ca-fe/cafes/29771102/articles/358137"
         p3 = parse_naver_cafe_url(u3)
         self.assertIsNotNone(p3)
+        assert p3 is not None
         self.assertEqual(p3["club_id"], "29771102")
         self.assertEqual(p3["article_id"], "358137")
 
@@ -35,6 +38,7 @@ class TestNaverCafeResolver(unittest.TestCase):
         u4 = "https://m.cafe.naver.com/moopung/358137"
         p4 = parse_naver_cafe_url(u4)
         self.assertIsNotNone(p4)
+        assert p4 is not None
         self.assertEqual(p4["cafe_name"], "moopung")
         self.assertEqual(p4["article_id"], "358137")
 
@@ -53,6 +57,7 @@ class TestNaverCafeResolver(unittest.TestCase):
         self.assertTrue(self.resolver.can_handle(u6))
         p6 = parse_naver_cafe_url(u6)
         self.assertIsNotNone(p6)
+        assert p6 is not None
         self.assertEqual(p6["club_id"], "30771917")
         self.assertEqual(p6["article_id"], "14018")
         self.assertEqual(p6["cafe_name"], "py2jin")
@@ -62,6 +67,7 @@ class TestNaverCafeResolver(unittest.TestCase):
         self.assertTrue(self.resolver.can_handle(u7))
         p7 = parse_naver_cafe_url(u7)
         self.assertIsNotNone(p7)
+        assert p7 is not None
         self.assertEqual(p7["article_id"], "14018")
         self.assertEqual(p7["cafe_name"], "py2jin")
 
@@ -70,6 +76,7 @@ class TestNaverCafeResolver(unittest.TestCase):
         self.assertTrue(self.resolver.can_handle(u8))
         p8 = parse_naver_cafe_url(u8)
         self.assertIsNotNone(p8)
+        assert p8 is not None
         self.assertEqual(p8["club_id"], "30771917")
         self.assertEqual(p8["article_id"], "14018")
         self.assertEqual(p8["cafe_name"], "py2jin")
@@ -79,6 +86,7 @@ class TestNaverCafeResolver(unittest.TestCase):
         self.assertTrue(self.resolver.can_handle(u9))
         p9 = parse_naver_cafe_url(u9)
         self.assertIsNotNone(p9)
+        assert p9 is not None
         self.assertEqual(p9["article_id"], "14018")
         self.assertEqual(p9["cafe_name"], "py2jin")
 

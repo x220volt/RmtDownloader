@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
-APP_VERSION = "0.2.3"
+APP_VERSION = "0.2.4"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -96,13 +96,13 @@ _SETTINGS_LOCK = threading.RLock()
 
 def is_docker_env() -> bool:
     """Docker / NAS 컨테이너 환경에서 실행 중인지 반환합니다."""
-    env_flag = str(os.environ.get("IS_DOCKER", "")).strip().lower()
+    env_flag = os.environ.get("IS_DOCKER", "").strip().lower()
     return os.path.exists("/.dockerenv") or env_flag in ("1", "true", "yes", "on")
 
 
 def get_public_url() -> str:
     """역방향 프록시 또는 Tailscale 등 외부 접속용 PUBLIC_URL 환경변수를 정제해 반환합니다."""
-    raw = str(os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
+    raw = (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
     if not raw:
         return ""
     if raw.lower().startswith(("http://", "https://")):
@@ -120,7 +120,7 @@ def get_outbound_proxy(settings: dict | None = None) -> str:
         val = str(settings.get("outbound_proxy") or "").strip()
         if val:
             return val
-    return str(os.environ.get("OUTBOUND_PROXY") or "").strip()
+    return (os.environ.get("OUTBOUND_PROXY") or "").strip()
 
 
 def get_outbound_proxy_mode(settings: dict | None = None) -> str:
@@ -129,7 +129,7 @@ def get_outbound_proxy_mode(settings: dict | None = None) -> str:
     if isinstance(settings, dict):
         raw = str(settings.get("outbound_proxy_mode") or "").strip().lower()
     if not raw:
-        raw = str(os.environ.get("OUTBOUND_PROXY_MODE") or "").strip().lower()
+        raw = (os.environ.get("OUTBOUND_PROXY_MODE") or "").strip().lower()
     return raw if raw in ("always", "on_failure") else "always"
 
 
@@ -149,7 +149,7 @@ def get_fallback_proxy(settings: dict | None = None) -> str:
 
 def mask_proxy_url(proxy_url: str) -> str:
     """로그 및 UI 표시를 위해 프록시 URL 내 사용자 인증 정보(user:pass@)를 마스킹합니다."""
-    raw = str(proxy_url or "").strip()
+    raw = (proxy_url or "").strip()
     if not raw:
         return ""
     return re.sub(r"(^[a-zA-Z0-9+.-]+://)([^/@\s]+)@", r"\1***@", raw)
@@ -223,7 +223,7 @@ _TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 def _is_local_or_private_url(url: str) -> bool:
     """로컬/사설망/루프백 주소(FlareSolverr, 로컬 API 등)는 아웃바운드 프록시 대상에서 자동 제외합니다."""
     try:
-        host = (urlparse(str(url or "")).hostname or "").strip().lower().rstrip(".")
+        host = (urlparse(url or "").hostname or "").strip().lower().rstrip(".")
     except Exception:
         return False
     if not host:
@@ -245,7 +245,7 @@ def configure_outbound_proxy(proxy_url: str):
     """전역 아웃바운드 프록시 설정을 프로세스 전역 requests.Session 요청(모든 리졸버 포함)에 적용합니다."""
     global _PROXY_HOOKED, _OUTBOUND_PROXY_URL
     with _SETTINGS_LOCK:
-        _OUTBOUND_PROXY_URL = str(proxy_url or "").strip()
+        _OUTBOUND_PROXY_URL = (proxy_url or "").strip()
 
         if not _PROXY_HOOKED:
 
@@ -281,7 +281,7 @@ def temporary_outbound_proxy(proxy_url: str):
     """현재 워커 스레드에만 일시적으로 보조 아웃바운드 프록시를 적용합니다 (다른 스레드 영향 없음)."""
     configure_outbound_proxy(_OUTBOUND_PROXY_URL)
     prev = getattr(_THREAD_LOCAL_PROXY, "proxy_url", "")
-    _THREAD_LOCAL_PROXY.proxy_url = str(proxy_url or "").strip()
+    _THREAD_LOCAL_PROXY.proxy_url = (proxy_url or "").strip()
     try:
         yield
     finally:
@@ -292,7 +292,7 @@ def configure_ssl_verification(ignore_ssl: bool):
     """SSL 인증서 검증 무시 설정을 프로세스 전역(requests/ssl)에 적용합니다."""
     global _SSL_HOOKED, _IGNORE_SSL_CERTS
     with _SETTINGS_LOCK:
-        _IGNORE_SSL_CERTS = bool(ignore_ssl)
+        _IGNORE_SSL_CERTS = ignore_ssl
 
         if not _SSL_HOOKED:
 
@@ -331,8 +331,8 @@ def load_settings():
             validate_settings(settings)
         except FileNotFoundError:
             # 최초 부팅(settings.json 미존재) 시 환경변수 기반 초기 인증/포트 부트스트랩 지원
-            env_user = str(os.environ.get("AUTH_USERNAME") or "").strip()
-            env_pass = str(os.environ.get("AUTH_PASSWORD") or "").strip()
+            env_user = (os.environ.get("AUTH_USERNAME") or "").strip()
+            env_pass = (os.environ.get("AUTH_PASSWORD") or "").strip()
             if env_user:
                 settings["auth_username"] = env_user
             if env_pass:
@@ -342,14 +342,14 @@ def load_settings():
                     settings["auth_password"] = generate_password_hash(env_pass)
                 except Exception:
                     settings["auth_password"] = env_pass
-            env_port = str(os.environ.get("PORT") or "").strip()
+            env_port = (os.environ.get("PORT") or "").strip()
             if env_port.isdigit() and 1 <= int(env_port) <= 65535:
                 settings["port"] = int(env_port)
-            env_proxy = str(os.environ.get("OUTBOUND_PROXY") or "").strip()
+            env_proxy = (os.environ.get("OUTBOUND_PROXY") or "").strip()
             if env_proxy:
                 settings["outbound_proxy"] = env_proxy
                 settings["outbound_proxy_enabled"] = True
-            env_proxy_mode = str(os.environ.get("OUTBOUND_PROXY_MODE") or "").strip().lower()
+            env_proxy_mode = (os.environ.get("OUTBOUND_PROXY_MODE") or "").strip().lower()
             if env_proxy_mode in ("always", "on_failure"):
                 settings["outbound_proxy_mode"] = env_proxy_mode
         except (OSError, ValueError, TypeError):
@@ -439,7 +439,7 @@ def serialize_public_settings(
         "gdrive_ssid": settings.get("gdrive_ssid", ""),
         "gdrive_client_id": settings.get("gdrive_client_id", ""),
         "gdrive_client_secret": settings.get("gdrive_client_secret", ""),
-        "gdrive_oauth_connected": bool(gdrive_oauth_connected),
+        "gdrive_oauth_connected": gdrive_oauth_connected,
         "gdrive_account_email": settings.get("gdrive_account_email", ""),
         "gdrive_auto_copy_on_quota": bool(
             settings.get("gdrive_auto_copy_on_quota", True)

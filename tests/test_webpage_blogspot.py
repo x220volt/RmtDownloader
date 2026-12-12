@@ -1,7 +1,7 @@
 """블로그스팟 및 HTML 다운로드 방지/웹페이지 리졸버 단위 테스트."""
 
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from urllib.parse import urlparse
 
 from downloader.resolvers import default_dispatcher
@@ -95,7 +95,7 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
         </html>
         """
         page_url = "https://blog.naver.com/jsyhmju/224446546866"
-        with unittest.mock.patch("downloader.resolvers.mediafire.MediaFireResolver.resolve") as mock_mf_resolve:
+        with patch("downloader.resolvers.mediafire.MediaFireResolver.resolve") as mock_mf_resolve:
             mock_mf_resolve.return_value = {
                 "url": "https://download1593.mediafire.com/token/file.zip",
                 "filename": "어메이징_스파이더맨2_한국어_패쳐_1.0.zip",

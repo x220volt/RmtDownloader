@@ -148,7 +148,7 @@ class RomspureResolver(BaseResolver):
 
         # 게임 제목 및 서브폴더 추출
         raw_title = (
-            str(soup.title.string).strip() if (soup.title and soup.title.string) else ""
+            soup.title.string.strip() if (soup.title and soup.title.string) else ""
         )
         clean_title = re.sub(r"^(?:Download\s+)+", "", raw_title, flags=re.I).strip()
         clean_title = re.sub(r"\s*[-|].*$", "", clean_title).strip()
@@ -263,7 +263,7 @@ class RomspureResolver(BaseResolver):
             try:
                 is_cf_challenge = (
                     check_resp.status_code in (403, 503)
-                    or "challenge" in str(check_resp.headers.get("cf-mitigated", "")).lower()
+                    or "challenge" in check_resp.headers.get("cf-mitigated", "").lower()
                 )
             finally:
                 check_resp.close()

@@ -46,10 +46,10 @@ class Aria2HttpDownloadTask:
         self.headers = dict(headers or {})
         self.cookies = cookies or ""
         self.referer = referer or ""
-        self.split = max(1, min(16, int(split)))
+        self.split = max(1, min(16, split))
         self.progress_callback = safe_callback(progress_callback)
         self.status_callback = safe_callback(status_callback)
-        self.allow_html = bool(allow_html)
+        self.allow_html = allow_html
         self.proxy = (proxy or "").strip()
 
         self._process: Optional[subprocess.Popen] = None
@@ -157,7 +157,7 @@ class Aria2HttpDownloadTask:
 
         if self.headers:
             for k, v in self.headers.items():
-                k_lower = str(k).lower()
+                k_lower = k.lower()
                 if (k_lower == "cookie" and self.cookies) or (
                     k_lower == "referer" and self.referer
                 ):

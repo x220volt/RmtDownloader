@@ -762,7 +762,7 @@ class KoneWatcher:
         - recheck_latest_count == 0: 현재 게시판의 모든 글을 확인 완료로 시딩하고 최신 글을 새 기준점으로 설정
         - recheck_latest_count > 0: 최신 일반 게시글 N개를 미확인 상태로 되돌린 뒤 즉시 재확인 및 다운로드 추출
         """
-        recheck_latest_count = max(0, min(10, int(recheck_latest_count or 0)))
+        recheck_latest_count = max(0, min(10, recheck_latest_count or 0))
         if recheck_latest_count == 0:
             with self._lock:
                 self._seen_posts.clear()
@@ -986,7 +986,7 @@ class KoneWatcher:
         self, post_url: str, post_title: str = "", post_id: str = ""
     ) -> dict:
         """특정 게시글 URL의 다운로드 링크를 추출하여 즉시 대기열에 추가합니다."""
-        post_url = str(post_url or "").strip()
+        post_url = (post_url or "").strip()
         if not post_url:
             return {"success": False, "error": "게시글 주소가 비어 있습니다."}
         try:

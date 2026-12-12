@@ -23,6 +23,7 @@ class TestHangulteoResolver(unittest.TestCase):
             self.assertTrue(self.resolver.can_handle(u))
             matched = default_dispatcher.get_resolver(u)
             self.assertIsNotNone(matched)
+            assert matched is not None
             self.assertEqual(matched.name, "Hangulteo")
 
         self.assertFalse(self.resolver.can_handle("https://example.com/lhzero"))

@@ -168,7 +168,7 @@ def login_required(f: Callable) -> Callable:
             bearer_token = auth_header[7:].strip()
 
         has_explicit_auth = bool(
-            auth or header_user or header_pw or bearer_token
+            (auth is not None) or header_user or header_pw or bearer_token
         )
 
         if has_explicit_auth:
@@ -177,8 +177,8 @@ def login_required(f: Callable) -> Callable:
                 return f(*args, **kwargs)
 
             # Basic Auth 또는 X-Auth-User / X-Auth-Password 인증
-            cand_user = auth.username if auth else (header_user or "")
-            cand_pw = auth.password if auth else (header_pw or "")
+            cand_user = auth.username if auth is not None else (header_user or "")
+            cand_pw = auth.password if auth is not None else (header_pw or "")
 
             if cand_user and cand_pw and validate_credentials(cand_user, cand_pw, settings):
                 return f(*args, **kwargs)

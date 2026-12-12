@@ -124,7 +124,7 @@ def is_permanent_error(err_msg: str) -> bool:
     """재시도해도 성공할 수 없는 영구적인 오류인지 확인합니다."""
     if not err_msg:
         return False
-    msg = str(err_msg).lower()
+    msg = err_msg.lower()
     return any(k in msg for k in PERMANENT_ERROR_KEYWORDS)
 
 

@@ -102,9 +102,9 @@ class AkiraBoxResolver(BaseResolver):
         except Exception:
             return False
 
-    def _fetch_metadata_from_html(self, page_url: str) -> dict:
+    def _fetch_metadata_from_html(self, page_url: str) -> dict[str, Any]:
         """페이지 HTML 또는 Next.js RSC 스트림에서 파일명, 크기, SHA256 정보를 추출합니다."""
-        meta = {"filename": None, "size": None, "sha256": None, "title": None}
+        meta: dict[str, Any] = {"filename": None, "size": None, "sha256": None, "title": None}
         try:
             resp = requests.get(
                 page_url,
@@ -122,16 +122,18 @@ class AkiraBoxResolver(BaseResolver):
 
             # 1. OpenGraph / Twitter meta 태그 (순수 파일명이 그대로 저장되어 있어 가장 신뢰도 높음)
             og_title = soup.find("meta", property="og:title")
-            if og_title and og_title.get("content"):
-                cand = og_title["content"].strip()
+            og_content = og_title.get("content") if og_title else None
+            if isinstance(og_content, str) and og_content.strip():
+                cand = og_content.strip()
                 cand = re.sub(r"\s*·\s*AkiraBox.*$", "", cand, flags=re.I).strip()
                 if cand and cand != "Next.MetadataOutlet":
                     meta["filename"] = cand
 
             if not meta["filename"]:
                 tw_title = soup.find("meta", attrs={"name": "twitter:title"})
-                if tw_title and tw_title.get("content"):
-                    cand = tw_title["content"].strip()
+                tw_content = tw_title.get("content") if tw_title else None
+                if isinstance(tw_content, str) and tw_content.strip():
+                    cand = tw_content.strip()
                     cand = re.sub(r"\s*·\s*AkiraBox.*$", "", cand, flags=re.I).strip()
                     if cand and cand != "Next.MetadataOutlet":
                         meta["filename"] = cand

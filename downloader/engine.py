@@ -287,7 +287,7 @@ def parse_retry_after_seconds(
         return None
     raw_val = None
     for k, v in headers.items():
-        if str(k).lower() == "retry-after":
+        if k.lower() == "retry-after":
             raw_val = str(v or "").strip()
             break
     if not raw_val:
@@ -385,7 +385,7 @@ def _validate_file_response(
     is_attachment = cd_raw.strip().lower().startswith("attachment")
     header_filename = extract_filename_from_headers(response.headers, None)
 
-    explicit_html = bool(allow_html) or (is_attachment and _is_html_filename(header_filename))
+    explicit_html = allow_html or (is_attachment and _is_html_filename(header_filename))
     if is_html_ct and not explicit_html:
         html_sample = ""
         try:
@@ -430,7 +430,7 @@ def _validate_file_response(
     is_json_ct = content_type in ("application/json", "text/json")
     target_name = header_filename or filename or ""
     clean_target = target_name.split("?")[0].split("#")[0].strip().lower()
-    explicit_json = bool(allow_html) or clean_target.endswith(".json")
+    explicit_json = allow_html or clean_target.endswith(".json")
     if is_json_ct and not explicit_json:
         err_msg = ""
         try:
@@ -478,9 +478,9 @@ class DownloadTask:
         self.status_callback = safe_callback(status_callback)
         self.method = (method or "GET").upper()
         self.post_data = post_data
-        self.max_retries = max(0, int(max_retries))
-        self.retry_delay_base = max(0.0, float(retry_delay_base))
-        self.allow_html = bool(allow_html)
+        self.max_retries = max(0, max_retries)
+        self.retry_delay_base = max(0.0, retry_delay_base)
+        self.allow_html = allow_html
         self.proxy = (proxy or "").strip()
 
         self._is_stopped = False
@@ -931,7 +931,7 @@ class DownloadTask:
                         if self.status_callback:
                             try:
                                 self.status_callback(
-                                    f"서버 요청 한도 초과(429): {int(round(wait_sec))}초 대기 후 재시도 ({stream_retry_count}/{MAX_RETRIES})"
+                                    f"서버 요청 한도 초과(429): {round(wait_sec)}초 대기 후 재시도 ({stream_retry_count}/{MAX_RETRIES})"
                                 )
                             except Exception:
                                 pass

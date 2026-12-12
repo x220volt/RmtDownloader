@@ -7,6 +7,7 @@ import re
 import struct
 import time
 from contextlib import ExitStack
+from typing import Any
 
 import httpx
 import requests
@@ -44,7 +45,7 @@ MEGA_ERRORS = {
 }
 
 
-def decrypt_node_key(k_str: str, cipher: AES) -> list[int] | None:
+def decrypt_node_key(k_str: str, cipher: Any) -> list[int] | None:
     """MEGA 폴더 노드의 암호화된 키 문자열(k)을 복호화하여 32비트 정수 리스트(key_a32)로 반환합니다."""
     if not k_str:
         return None
@@ -600,8 +601,8 @@ class MegaResolver(BaseResolver):
             master_key = a32_to_bytes(b64_to_a32(folder_key))
             cipher = AES.new(master_key, AES.MODE_ECB)
 
-            folder_map = {}  # handle -> {'name': name, 'parent': parent}
-            file_nodes = []
+            folder_map: dict[str, dict[str, Any]] = {}  # handle -> {'name': name, 'parent': parent}
+            file_nodes: list[dict[str, Any]] = []
             detected_folder_name = ""
 
             for n in nodes:

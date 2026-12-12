@@ -35,7 +35,7 @@ def atomic_write_json(path: str | Path, payload: Any, indent: int = 2) -> None:
 
 def validate_proxy_url(proxy_url: str, label: str = "프록시") -> str:
     """프록시 URL을 정규화하고 지원 스킴(http/https/socks5/socks5h)을 검증합니다."""
-    cleaned = str(proxy_url or "").strip()
+    cleaned = (proxy_url or "").strip()
     if cleaned and not cleaned.lower().startswith(ALLOWED_PROXY_SCHEMES):
         raise ValueError(
             f"{label} 주소는 http://, https://, socks5:// 또는 socks5h:// 형식이어야 합니다."

@@ -19,7 +19,7 @@ USER_AGENT = (
 
 # kio.ac 커스텀 Base64 64문자 색인
 KIO_B64_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
-KIO_B64_MAP = {c: i for i, c in enumerate(KIO_B64_CHARS)}
+KIO_B64_MAP: dict[str, int] = {c: i for i, c in enumerate(KIO_B64_CHARS)}
 
 DEFAULT_EDGE_API = "https://alef.mittere.io"
 API_COLLECTION_GET = "https://api.kio.ac/v0/collection/get"

@@ -186,12 +186,12 @@ def stealth_browser_session(
     use_headless = (
         headless
         if headless is not None
-        else bool(sys.platform.startswith("linux") and not os.environ.get("DISPLAY"))
+        else (sys.platform.startswith("linux") and not os.environ.get("DISPLAY"))
     )
 
     page = None
     temp_dir = ""
-    attempts = max(1, int(max_connect_retries))
+    attempts = max(1, max_connect_retries)
     last_err: Optional[Exception] = None
 
     for attempt in range(1, attempts + 1):

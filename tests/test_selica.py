@@ -222,6 +222,7 @@ class SelicaResolverTests(unittest.TestCase):
     def test_addon_registration(self):
         addon = addon_registry.get_addon("selica")
         self.assertIsNotNone(addon)
+        assert addon is not None
         self.assertEqual(addon.name, "Selica")
         self.assertEqual(addon.badge_class, "badge-selica")
         self.assertTrue(addon.can_handle("https://selica.kr/msx/msxtrain1"))

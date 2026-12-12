@@ -74,7 +74,7 @@ def build_oauth_url(client_id: str, redirect_uri: str, state: str = "") -> str:
 
 def extract_oauth_code(raw_input: str) -> str:
     """사용자가 붙여넣은 인증 코드 또는 리다이렉트 전체 URL에서 code 파라미터를 추출합니다."""
-    text = str(raw_input or "").strip()
+    text = (raw_input or "").strip()
     if not text:
         return ""
     if "://" in text or "code=" in text:

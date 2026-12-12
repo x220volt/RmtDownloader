@@ -184,9 +184,9 @@ def _has_enabled_dlkey_input(
         inp_id = str(inp.get("id") or "").strip()
         raw_classes = inp.get("class")
         inp_classes = (
-            [str(c).strip() for c in raw_classes]
+            [c.strip() for c in raw_classes]
             if isinstance(raw_classes, list)
-            else ([str(raw_classes).strip()] if raw_classes else [])
+            else ([raw_classes.strip()] if raw_classes else [])
         )
         matched = (inp_id in input_ids) or any(
             cls in input_classes for cls in inp_classes

@@ -136,7 +136,7 @@ app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(
 )
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-if str(os.environ.get("SESSION_COOKIE_SECURE", "")).strip().lower() in (
+if os.environ.get("SESSION_COOKIE_SECURE", "").strip().lower() in (
     "1",
     "true",
     "yes",
@@ -150,11 +150,11 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 def _configure_proxy_fix(flask_app: Flask) -> int:
     """시놀로지 역방향 프록시 / Nginx / Caddy 등 리버스 프록시 헤더(X-Forwarded-*)를 신뢰하도록 설정합니다."""
     raw_count = os.environ.get("TRUST_PROXY_COUNT")
-    if raw_count is None or str(raw_count).strip() == "":
+    if raw_count is None or raw_count.strip() == "":
         count = 1 if is_docker_env() else 0
     else:
         try:
-            count = max(0, int(str(raw_count).strip()))
+            count = max(0, int(raw_count.strip()))
         except ValueError:
             count = 0
     if count > 0:
@@ -381,13 +381,13 @@ def get_storage_info(download_dir: str | None = None, force_refresh: bool = Fals
 
     folder_size = 0
     file_count = 0
-    skip_scan_env = str(os.environ.get("SKIP_FOLDER_SCAN", "")).strip().lower() in (
+    skip_scan_env = os.environ.get("SKIP_FOLDER_SCAN", "").strip().lower() in (
         "1",
         "true",
         "yes",
         "on",
     )
-    folder_scan_skipped = bool(skip_scan_env and not force_refresh)
+    folder_scan_skipped = skip_scan_env and not force_refresh
     if not folder_scan_skipped:
         try:
             if os.path.exists(target_dir):
@@ -413,7 +413,7 @@ def get_storage_info(download_dir: str | None = None, force_refresh: bool = Fals
 
     ttl_default = 120.0 if is_docker_env() else 15.0
     try:
-        ttl_raw = str(os.environ.get("STORAGE_SCAN_TTL_SEC", "")).strip()
+        ttl_raw = os.environ.get("STORAGE_SCAN_TTL_SEC", "").strip()
         scan_ttl = max(5.0, float(ttl_raw)) if ttl_raw else ttl_default
     except ValueError:
         scan_ttl = ttl_default
@@ -1779,11 +1779,13 @@ def get_settings():
     from downloader.gdrive_api import is_gdrive_oauth_configured
 
     s = load_settings()
+    raw_token = s.get("api_token")
+    api_token = raw_token if isinstance(raw_token, str) and raw_token else get_or_create_api_token()
     return jsonify(
         serialize_public_settings(
             s,
             gdrive_oauth_connected=is_gdrive_oauth_configured(s),
-            api_token=s.get("api_token") or get_or_create_api_token(),
+            api_token=api_token,
         )
     )
 
@@ -1977,7 +1979,7 @@ def _resolve_gdrive_redirect_uri() -> str:
     GDRIVE_REDIRECT_URI 환경변수가 지정된 경우(역방향 프록시 HTTPS + Web OAuth 클라이언트) 이를 우선 사용하고,
     기본값은 Google Desktop App OAuth 클라이언트와 호환되는 localhost/127.0.0.1 콜백 URI를 반환합니다.
     """
-    env_redirect = str(os.environ.get("GDRIVE_REDIRECT_URI") or "").strip()
+    env_redirect = (os.environ.get("GDRIVE_REDIRECT_URI") or "").strip()
     if env_redirect.lower().startswith(("http://", "https://")):
         return env_redirect
     req_host = (request.host or "").split(":")[0].strip().lower()
@@ -2081,14 +2083,14 @@ try {{
 </script></body></html>"""
         return body, (200 if ok else 400)
 
-    error = str(request.args.get("error") or "").strip()
+    error = (request.args.get("error") or "").strip()
     if error:
         return _render_popup_html(
             False, "Google 연결 취소됨", f"Google 인증이 취소되었거나 실패했습니다: {error}"
         )
 
-    code = str(request.args.get("code") or "").strip()
-    state = str(request.args.get("state") or "").strip()
+    code = (request.args.get("code") or "").strip()
+    state = (request.args.get("state") or "").strip()
     if not code or not state:
         return _render_popup_html(
             False, "잘못된 콜백 요청", "인증 코드 또는 상태(state) 파라미터가 누락되었습니다."
@@ -2371,7 +2373,7 @@ def test_network_egress():
             else:
                 egress_ip = resp.text.strip()
             if egress_ip:
-                latency_ms = int(round((time.time() - t0) * 1000))
+                latency_ms = round((time.time() - t0) * 1000)
                 return jsonify(
                     {
                         "success": True,
@@ -2581,8 +2583,8 @@ except Exception:
 if __name__ == "__main__":
     ensure_single_instance()
     settings = load_settings()
-    env_host = str(os.environ.get("HOST") or "").strip()
-    env_port = str(os.environ.get("PORT") or "").strip()
+    env_host = (os.environ.get("HOST") or "").strip()
+    env_port = (os.environ.get("PORT") or "").strip()
     host = env_host or ("0.0.0.0" if is_docker_env() else str(settings.get("host", "0.0.0.0")))
     port = (
         int(env_port)
@@ -2595,14 +2597,14 @@ if __name__ == "__main__":
 
     print_banner(host, port, local_ips, username, password)
 
-    wsgi_pref = str(
+    wsgi_pref = (
         os.environ.get("WSGI_SERVER", "waitress" if is_docker_env() else "flask")
     ).strip().lower()
     if wsgi_pref == "waitress":
         try:
             from waitress import serve as waitress_serve  # type: ignore[import-not-found]
 
-            raw_threads = str(os.environ.get("WEB_THREADS", "16")).strip()
+            raw_threads = os.environ.get("WEB_THREADS", "16").strip()
             web_threads = max(4, min(64, int(raw_threads))) if raw_threads.isdigit() else 16
             logger.info(
                 "Waitress 프로덕션 WSGI 서버 시작 (host=%s, port=%s, threads=%s, proxy_fix=%s)",

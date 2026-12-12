@@ -48,7 +48,7 @@ MAX_JOBS_ENTRIES = 5000
 
 
 def _sanitize_ini_value(value: str) -> str:
-    return re.sub(r"[\r\n]+", " ", str(value or "")).strip()
+    return re.sub(r"[\r\n]+", " ", value or "").strip()
 
 
 def save_url_shortcut_file(
@@ -214,27 +214,27 @@ class DownloadJob:
                     clean_opts[k] = str(v)
 
         return {
-            "id": str(self.id),
-            "original_url": str(self.original_url),
-            "download_dir": str(self.download_dir or ""),
+            "id": self.id,
+            "original_url": self.original_url,
+            "download_dir": self.download_dir or "",
             "options": clean_opts,
-            "status": str(self.status),
-            "service_name": str(self.service_name),
-            "filename": str(self.filename or ""),
-            "file_path": str(self.file_path or ""),
-            "error_message": str(self.error_message or ""),
-            "downloaded_bytes": int(self.downloaded_bytes or 0),
-            "total_bytes": int(self.total_bytes) if self.total_bytes is not None else None,
-            "progress": round(float(self.progress or 0.0), 1),
-            "is_auto": bool(self.is_auto),
-            "download_type": str(self.download_type),
-            "created_at": str(self.created_at),
-            "completed_at": str(self.completed_at) if self.completed_at else None,
-            "referer": str(self.referer or ""),
-            "source_title": str(self.source_title or ""),
-            "source_url": str(self.source_url or ""),
-            "retry_count": int(self.retry_count or 0),
-            "max_retries": int(self.max_retries or 3),
+            "status": self.status,
+            "service_name": self.service_name,
+            "filename": self.filename or "",
+            "file_path": self.file_path or "",
+            "error_message": self.error_message or "",
+            "downloaded_bytes": self.downloaded_bytes or 0,
+            "total_bytes": self.total_bytes if self.total_bytes is not None else None,
+            "progress": round(self.progress or 0.0, 1),
+            "is_auto": self.is_auto,
+            "download_type": self.download_type,
+            "created_at": self.created_at,
+            "completed_at": self.completed_at if self.completed_at else None,
+            "referer": self.referer or "",
+            "source_title": self.source_title or "",
+            "source_url": self.source_url or "",
+            "retry_count": self.retry_count or 0,
+            "max_retries": self.max_retries or 3,
         }
 
     @classmethod
@@ -902,7 +902,7 @@ class DownloadManager:
         """Google Drive 공식 API로 생성된 임시 사본을 백그라운드에서 안전하게 삭제합니다."""
         if not copy_id:
             return
-        cid = str(copy_id).strip()
+        cid = copy_id.strip()
         if not cid:
             return
 
@@ -1234,7 +1234,7 @@ class DownloadManager:
     @staticmethod
     def _derive_subfolder_from_filename(filename: str) -> str:
         """파일명에서 분할압축·일반 확장자를 제거해 안정적인 자동 서브폴더명을 추출합니다."""
-        raw = fix_mojibake(str(filename or "")).strip()
+        raw = fix_mojibake(filename or "").strip()
         if not raw:
             return ""
         base = os.path.basename(raw.replace("\\", "/")).strip()
@@ -1256,6 +1256,32 @@ class DownloadManager:
             return ""
         return sanitize_folder_name(stem)
 
+    @staticmethod
+    def _join_safe_rel_dir(base_dir: str, rel_dir: str) -> str:
+        """상대 하위 폴더 경로(rel_dir)의 각 세그먼트를 정제해 base_dir 하위 경로를 안전하게 조합합니다."""
+        if not rel_dir:
+            return base_dir
+        raw_parts = re.split(r"[\\/]+", rel_dir.strip())
+        safe_parts: list[str] = []
+        for part in raw_parts:
+            seg = part.strip()
+            if not seg or seg in (".", ".."):
+                continue
+            cleaned = sanitize_folder_name(seg)
+            if cleaned and cleaned not in (".", ".."):
+                safe_parts.append(cleaned)
+        if not safe_parts:
+            return base_dir
+        joined = os.path.join(base_dir, *safe_parts)
+        try:
+            abs_base = os.path.abspath(base_dir)
+            abs_joined = os.path.abspath(joined)
+            if os.path.commonpath([abs_base, abs_joined]) != abs_base:
+                return base_dir
+        except ValueError:
+            return base_dir
+        return joined
+
     def _apply_subfolder_and_capture(
         self, job: DownloadJob, resolved: dict, settings: dict
     ) -> None:
@@ -1275,7 +1301,7 @@ class DownloadManager:
                     or ""
                 ).strip()
                 if not raw_title:
-                    src_title = str(job.source_title or "").strip()
+                    src_title = (job.source_title or "").strip()
                     if src_title and not src_title.lower().startswith(("http://", "https://", "magnet:")):
                         raw_title = src_title
                 if raw_title:
@@ -1337,7 +1363,7 @@ class DownloadManager:
 
                 explicit_page_urls = {
                     str(resolved.get("source_page_url") or "").strip(),
-                    str(job.source_url or "").strip(),
+                    (job.source_url or "").strip(),
                 }
                 is_raw_download_target = (
                     bool(resolved_dl_url)
@@ -1413,20 +1439,27 @@ class DownloadManager:
         """해석 결과에 포함된 다중 첨부파일(`files`) 및 후속 작업(`extra_jobs`)을 큐에 등록합니다."""
         group_id = job.options.get("group_id") or job.id
         job.options["group_id"] = group_id
+        base_group_dir = str(job.options.get("group_base_dir") or job.download_dir)
 
         extra_files = resolved.get("files", [])
         if len(extra_files) > 1:
             logger.info(
-                f"다중 첨부파일 감지: 추가 {len(extra_files) - 1}개 파일을 큐에 자동 등록합니다 (폴더: {job.download_dir})."
+                f"다중 첨부파일 감지: 추가 {len(extra_files) - 1}개 파일을 큐에 자동 등록합니다 (폴더: {base_group_dir})."
             )
             for extra in extra_files[1:]:
                 extra_url = extra.get("url", "")
                 extra_name = extra.get("name", "")
+                extra_rel_dir = str(extra.get("rel_dir") or "").strip()
+                extra_dir = (
+                    self._join_safe_rel_dir(base_group_dir, extra_rel_dir)
+                    if extra_rel_dir
+                    else base_group_dir
+                )
                 if self._is_duplicate_in_group(
                     group_id,
                     extra_url,
                     filename=extra_name,
-                    dest_dir=job.download_dir,
+                    dest_dir=extra_dir,
                 ):
                     logger.info(
                         "한건의 다운로드 내 중복 파일 자동 제외: %s (%s)",
@@ -1435,7 +1468,11 @@ class DownloadManager:
                     )
                     continue
 
+                if extra_dir != base_group_dir:
+                    os.makedirs(extra_dir, exist_ok=True)
+
                 extra_opts = dict(job.options)
+                extra_opts.pop("group_base_dir", None)
                 for key in (
                     "headers",
                     "cookies",
@@ -1446,13 +1483,14 @@ class DownloadManager:
                     if key in resolved:
                         extra_opts[key] = resolved[key]
                 extra_opts["subfolder_applied"] = True
+                extra_opts["rel_dir_applied"] = True
                 extra_opts["group_id"] = group_id
                 for key in ("referer", "headers", "cookies"):
                     if key in extra:
                         extra_opts[key] = extra[key]
                 new_job = DownloadJob(
                     url=extra["url"],
-                    download_dir=job.download_dir,
+                    download_dir=extra_dir,
                     options=extra_opts,
                 )
                 new_job.filename = extra_name
@@ -1485,7 +1523,7 @@ class DownloadManager:
                 group_id,
                 extra_url,
                 filename=extra_name,
-                dest_dir=job.download_dir,
+                dest_dir=base_group_dir,
             ):
                 logger.info(
                     "한건의 다운로드 내 중복 후속 작업 자동 제외: %s (%s)",
@@ -1504,6 +1542,8 @@ class DownloadManager:
                     "method",
                     "post_data",
                     "_pre_resolved",
+                    "group_base_dir",
+                    "rel_dir_applied",
                 ):
                     extra_opts.pop(transient_key, None)
                 parent_host = (
@@ -1518,7 +1558,7 @@ class DownloadManager:
                 extra_opts.update(extra.get("options", {}))
                 extra_opts["subfolder_applied"] = True
                 extra_opts["group_id"] = group_id
-                new_job = DownloadJob(extra_url, job.download_dir, extra_opts)
+                new_job = DownloadJob(extra_url, base_group_dir, extra_opts)
                 new_job.filename = extra_name
                 self.jobs[new_job.id] = new_job
                 self._broadcast("job_added", new_job.to_dict())
@@ -1593,7 +1633,7 @@ class DownloadManager:
     def _schedule_job_retry(self, job: DownloadJob, err_msg: str) -> None:
         """재시도 가능한 오류 발생 시 지연 타이머를 등록해 작업을 재큐잉합니다."""
         job.retry_count += 1
-        err_lower = str(err_msg or "").lower()
+        err_lower = (err_msg or "").lower()
         is_rate_limit = (
             "429" in err_lower
             or "too many requests" in err_lower
@@ -1856,34 +1896,48 @@ class DownloadManager:
 
                 group_id = job.options.get("group_id") or job.id
                 job.options["group_id"] = group_id
+                base_group_dir = str(
+                    job.options.get("group_base_dir") or job.download_dir
+                )
 
                 # 동일 다운로드 그룹(group_id) 내 중복 파일/직링크 검사 및 필터링
                 if resolved.get("files"):
                     unique_files = []
                     seen_urls = set()
-                    seen_names = set()
+                    seen_names: set[tuple[str, str]] = set()
 
                     original_first_file = resolved["files"][0] if resolved["files"] else None
 
                     for f in resolved["files"]:
                         f_url = f.get("url", "")
                         f_name = f.get("name", "")
+                        f_rel_dir = str(f.get("rel_dir") or "").strip()
+                        f_target_dir = (
+                            self._join_safe_rel_dir(base_group_dir, f_rel_dir)
+                            if f_rel_dir
+                            else base_group_dir
+                        )
                         clean_u = clean_url(f_url) if f_url else ""
                         canon_u = canonical_url_key(f_url) if f_url else ""
                         clean_n = sanitize_filename(f_name).strip().lower() if f_name else ""
+                        name_key = (
+                            (os.path.abspath(f_target_dir).lower(), clean_n)
+                            if clean_n
+                            else None
+                        )
 
                         if clean_u and clean_u in seen_urls:
                             continue
                         if canon_u and canon_u in seen_urls:
                             continue
-                        if clean_n and clean_n in seen_names:
+                        if name_key and name_key in seen_names:
                             continue
 
                         if self._is_duplicate_in_group(
                             group_id,
                             f_url,
                             filename=f_name,
-                            dest_dir=job.download_dir,
+                            dest_dir=f_target_dir,
                             exclude_job_id=job.id,
                         ):
                             logger.info(
@@ -1897,8 +1951,8 @@ class DownloadManager:
                             seen_urls.add(clean_u)
                         if canon_u:
                             seen_urls.add(canon_u)
-                        if clean_n:
-                            seen_names.add(clean_n)
+                        if name_key:
+                            seen_names.add(name_key)
                         unique_files.append(f)
 
                     if not unique_files:
@@ -1932,14 +1986,41 @@ class DownloadManager:
                             or unique_files[0].get("filename", "")
                         )
                         resolved["file_size"] = unique_files[0].get("size")
+                        resolved["rel_dir"] = unique_files[0].get("rel_dir", "")
+                        for key in ("headers", "cookies", "referer"):
+                            if key in unique_files[0]:
+                                resolved[key] = unique_files[0][key]
+
+                    if any(str(f.get("rel_dir") or "").strip() for f in unique_files):
+                        job.options["group_base_dir"] = base_group_dir
+                    primary_rel_dir = str(
+                        unique_files[0].get("rel_dir")
+                        or resolved.get("rel_dir")
+                        or ""
+                    ).strip()
+                    if primary_rel_dir and not job.options.get("rel_dir_applied"):
+                        job.download_dir = self._join_safe_rel_dir(
+                            base_group_dir, primary_rel_dir
+                        )
+                        os.makedirs(job.download_dir, exist_ok=True)
                 else:
                     r_url = resolved.get("url") or job.original_url
                     r_name = resolved.get("filename") or job.filename
+                    primary_rel_dir = (
+                        ""
+                        if job.options.get("rel_dir_applied")
+                        else str(resolved.get("rel_dir") or "").strip()
+                    )
+                    target_dir = (
+                        self._join_safe_rel_dir(base_group_dir, primary_rel_dir)
+                        if primary_rel_dir
+                        else base_group_dir
+                    )
                     if self._is_duplicate_in_group(
                         group_id,
                         r_url,
                         filename=r_name,
-                        dest_dir=job.download_dir,
+                        dest_dir=target_dir,
                         exclude_job_id=job.id,
                     ):
                         logger.info(
@@ -1960,6 +2041,10 @@ class DownloadManager:
                         job.thread = None
                         self.queue.task_done()
                         continue
+                    if primary_rel_dir:
+                        job.options["group_base_dir"] = base_group_dir
+                        job.download_dir = target_dir
+                        os.makedirs(job.download_dir, exist_ok=True)
 
                 aborted_after_resolve = False
                 with self._lock:
@@ -2216,7 +2301,7 @@ class DownloadManager:
                             mask_proxy_url(fb_proxy),
                         )
                         on_status("직접 다운로드 예외 감지 -> 보조 프록시로 재시도 중...")
-                        proxy_kwargs = dict(policy.standard_kwargs)
+                        proxy_kwargs: dict[str, Any] = dict(policy.standard_kwargs)
                         proxy_kwargs["proxy"] = fb_proxy
                         proxy_task = DownloadTask(
                             **proxy_kwargs,

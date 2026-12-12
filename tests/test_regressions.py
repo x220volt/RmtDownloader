@@ -3522,7 +3522,7 @@ class GigaFileBundleResolverTests(unittest.TestCase):
                 jobs_file=Path(tmp_dir) / "jobs.json",
             )
             try:
-                captured_calls: list[tuple[str, str, str]] = []
+                captured_calls: list[tuple[object, ...]] = []
 
                 def fake_thread(target=None, args=(), **kwargs):
                     captured_calls.append(args)
@@ -3736,7 +3736,7 @@ class GigaFileBundleResolverTests(unittest.TestCase):
                 sess = requests.Session()
                 apply_gdrive_cookies(sess, loaded)
                 self.assertNotIn("Cookie", sess.headers)
-                jar_dict = {c.name: c.value for c in sess.cookies}
+                jar_dict = dict(sess.cookies.items())
                 self.assertEqual(jar_dict["SID"], "g.a000TEST_SID")
                 self.assertEqual(jar_dict["__Secure-1PSID"], "sec1==")
 

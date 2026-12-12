@@ -14,6 +14,7 @@ class AkiraBoxResolverTests(unittest.TestCase):
     def test_addon_registration(self):
         addon = addon_registry.get_addon("akirabox")
         self.assertIsNotNone(addon)
+        assert addon is not None
         self.assertEqual(addon.name, "AkiraBox")
         self.assertEqual(addon.badge_class, "badge-akirabox")
         resolver = addon.create_resolver()

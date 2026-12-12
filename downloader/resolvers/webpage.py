@@ -766,7 +766,7 @@ class WebPageResolver(BaseResolver):
                     or a.get("data-filename")
                     or ""
                 )
-                explicit_name = str(attr_fn).strip() if isinstance(attr_fn, str) else ""
+                explicit_name = attr_fn.strip() if isinstance(attr_fn, str) else ""
 
                 if not explicit_name:
                     # 스마트에디터 ONE 및 티스토리 fileblock 등 첨부파일 모듈 구조 탐색

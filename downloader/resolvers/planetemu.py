@@ -263,7 +263,7 @@ class PlanetEmuResolver(BaseResolver):
                 cookie_parts.append(f"{k}={v}")
         elif isinstance(session.cookies, list):
             for c in session.cookies:
-                c_name = getattr(c, "name", str(c))
+                c_name = getattr(c, "name", c)
                 c_val = getattr(c, "value", "")
                 cookie_parts.append(f"{c_name}={c_val}")
         cookies_str = "; ".join(cookie_parts) or None
