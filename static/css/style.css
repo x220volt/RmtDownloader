@@ -2747,6 +2747,22 @@ body {
   flex: 1;
 }
 
+.job-group-child-path {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 4px;
+  padding: 1px 6px;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+
 .job-group-child-name {
   font-size: 0.85rem;
   font-weight: 600;
@@ -2754,6 +2770,7 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .job-group-child-extlink {

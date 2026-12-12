@@ -291,20 +291,86 @@ function formatEtaFromSeconds(seconds) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function normalizeDirPath(dirPath) {
+  if (!dirPath) return '';
+  const norm = String(dirPath).replace(/\\/g, '/').replace(/\/+$/, '');
+  return norm || (String(dirPath).trim().startsWith('/') ? '/' : '');
+}
+
+function extractDirLabelFromBase(dirPath, baseDir) {
+  const normDir = normalizeDirPath(dirPath);
+  const normBase = normalizeDirPath(baseDir);
+  if (!normDir || !normBase) return '';
+  if (normDir === normBase) return '';
+  if (normBase === '/') {
+    return normDir.replace(/^\/+/, '');
+  }
+  const prefix = `${normBase}/`;
+  if (normDir.startsWith(prefix)) {
+    return normDir.slice(prefix.length);
+  }
+  // Windows 드라이브 대소문자 차이 호환
+  if (
+    /^[a-zA-Z]:/.test(normDir) &&
+    normDir.toLowerCase().startsWith(prefix.toLowerCase())
+  ) {
+    return normDir.slice(prefix.length);
+  }
+  return '';
+}
+
+function computeCommonDirPath(items) {
+  const dirs = (items || [])
+    .map((j) => normalizeDirPath(j && j.download_dir))
+    .filter(Boolean);
+  if (dirs.length === 0) return '';
+  if (dirs.length === 1) return dirs[0];
+  const isWin = /^[a-zA-Z]:/.test(dirs[0]);
+  let commonParts = dirs[0].split('/');
+  for (let i = 1; i < dirs.length; i++) {
+    const parts = dirs[i].split('/');
+    const maxLen = Math.min(commonParts.length, parts.length);
+    let k = 0;
+    while (k < maxLen) {
+      const a = commonParts[k];
+      const b = parts[k];
+      const eq = isWin ? a.toLowerCase() === b.toLowerCase() : a === b;
+      if (!eq) break;
+      k++;
+    }
+    commonParts = commonParts.slice(0, k);
+    if (commonParts.length === 0) break;
+  }
+  if (commonParts.length === 0) return '';
+  if (commonParts.length === 1 && commonParts[0] === '') return '/';
+  return commonParts.join('/');
+}
+
 function extractSubfolderLabel(job) {
   if (!job) return '';
   if (job.download_dir && serverInfo && serverInfo.download_dir) {
-    const normJobDir = job.download_dir.replace(/\\/g, '/').replace(/\/+$/, '');
-    const normBaseDir = serverInfo.download_dir.replace(/\\/g, '/').replace(/\/+$/, '');
-    if (normJobDir.startsWith(normBaseDir) && normJobDir.length > normBaseDir.length) {
-      return normJobDir.slice(normBaseDir.length).replace(/^\/+/, '');
-    }
+    const rel = extractDirLabelFromBase(job.download_dir, serverInfo.download_dir);
+    if (rel) return rel;
   }
   return job.subfolder || '';
 }
 
-function computeGroupTitle(items, primary) {
-  const sf = extractSubfolderLabel(primary);
+function extractGroupSubfolderLabel(items, primary, commonDir) {
+  const targetDir = commonDir || computeCommonDirPath(items);
+  if (targetDir && serverInfo && serverInfo.download_dir) {
+    const rel = extractDirLabelFromBase(targetDir, serverInfo.download_dir);
+    if (rel) return rel;
+  }
+  return extractSubfolderLabel(primary);
+}
+
+function extractChildRelativePath(child, commonDir) {
+  if (!child || !child.download_dir || !commonDir) return '';
+  return extractDirLabelFromBase(child.download_dir, commonDir);
+}
+
+function computeGroupTitle(items, primary, commonDir) {
+  const sf = extractGroupSubfolderLabel(items, primary, commonDir);
   if (sf) return sf;
   if (primary && primary.source_title) return primary.source_title;
   const names = items.map((j) => j.filename || '').filter(Boolean);
@@ -333,12 +399,20 @@ function buildJobGroups(jobs) {
 
   const groups = [];
   byGroup.forEach((rawItems, gid) => {
-    const items = rawItems.slice().sort((a, b) =>
-      (a.filename || '').localeCompare(b.filename || '', undefined, {
+    const commonDir = computeCommonDirPath(rawItems);
+    const items = rawItems.slice().sort((a, b) => {
+      const pathA = extractChildRelativePath(a, commonDir);
+      const pathB = extractChildRelativePath(b, commonDir);
+      const pathCmp = pathA.localeCompare(pathB, undefined, {
         numeric: true,
         sensitivity: 'base',
-      })
-    );
+      });
+      if (pathCmp !== 0) return pathCmp;
+      return (a.filename || '').localeCompare(b.filename || '', undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+    });
     const primary = items.find((j) => j.id === gid) || items[0];
 
     let completedCount = 0;
@@ -438,7 +512,9 @@ function buildJobGroups(jobs) {
       etaStr,
       created_at: earliestCreated || primary.created_at || '',
       completed_at: latestCompleted || primary.completed_at || '',
-      displayTitle: items.length > 1 ? computeGroupTitle(items, primary) : (primary.filename || '파일'),
+      commonDir,
+      subfolderLabel: extractGroupSubfolderLabel(items, primary, commonDir),
+      displayTitle: items.length > 1 ? computeGroupTitle(items, primary, commonDir) : (primary.filename || '파일'),
     });
   });
 
@@ -945,7 +1021,7 @@ function createGroupJobCard(group) {
   const serviceTagClass = getServiceTagClass(primary.service_name);
   const statusBadge = getStatusBadge(group.status, isCloud);
   const isResolving = group.status === 'resolving';
-  const subfolderName = extractSubfolderLabel(primary);
+  const subfolderName = group.subfolderLabel || extractSubfolderLabel(primary);
   const displaySource = primary.source_title || (primary.source_url ? getDomainFromUrl(primary.source_url) : '');
   const sourceHref = safeLinkUrl(primary.source_url || primary.referer || '');
 
@@ -991,6 +1067,11 @@ function createGroupJobCard(group) {
       const cProg = child.status === 'completed' ? 100 : (child.progress || 0);
       const cSafeUrl = safeLinkUrl(child.original_url);
       const cBytes = `${child.downloaded_str || '0 B'} / ${child.total_str || '알 수 없음'}`;
+      const cRelPath = extractChildRelativePath(child, group.commonDir);
+      const cFullSub = extractSubfolderLabel(child);
+      const cDisplayTitle = cRelPath
+        ? `${cRelPath}/${child.filename}`
+        : (cFullSub ? `${cFullSub}/${child.filename}` : child.filename);
       const showChildErr =
         child.error_message &&
         child.status !== 'downloading' &&
@@ -1000,7 +1081,8 @@ function createGroupJobCard(group) {
         <div class="job-group-child status-${child.status}" id="job-${child.id}">
           <div class="job-group-child-top">
             <div class="job-group-child-title-wrap">
-              <span class="job-group-child-name" title="${escapeHtml(child.filename)}">${escapeHtml(child.filename)}</span>
+              ${cRelPath ? `<span class="job-group-child-path" title="하위 폴더: ${escapeHtml(cRelPath)}">📁 ${escapeHtml(cRelPath)}/</span>` : ''}
+              <span class="job-group-child-name" title="${escapeHtml(cDisplayTitle)}">${escapeHtml(child.filename)}</span>
               ${child.original_url ? `
                 <button type="button" class="btn-copy-url" data-copy-url="${escapeHtml(child.original_url)}" title="개별 링크 복사">📋</button>
                 ${cSafeUrl ? `<a href="${escapeHtml(cSafeUrl)}" target="_blank" rel="noopener noreferrer" class="job-group-child-extlink" title="${escapeHtml(child.original_url)}">↗</a>` : ''}
