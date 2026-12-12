@@ -2323,6 +2323,8 @@ async function openSettings() {
       if (settingSaveSourceUrlLink) settingSaveSourceUrlLink.checked = Boolean(data.save_source_url_link);
       const settingIgnoreSslCerts = document.getElementById('settingIgnoreSslCerts');
       if (settingIgnoreSslCerts) settingIgnoreSslCerts.checked = Boolean(data.ignore_ssl_certs);
+      const settingAllowHtmlDownloads = document.getElementById('settingAllowHtmlDownloads');
+      if (settingAllowHtmlDownloads) settingAllowHtmlDownloads.checked = Boolean(data.allow_html_downloads);
       const settingAria2HttpEnabled = document.getElementById('settingAria2HttpEnabled');
       if (settingAria2HttpEnabled) settingAria2HttpEnabled.checked = Boolean(data.aria2_http_enabled);
       const settingAria2HttpSplit = document.getElementById('settingAria2HttpSplit');
@@ -2467,6 +2469,8 @@ async function saveSettings(e) {
   if (settingSaveSourceUrlLink) payload.save_source_url_link = settingSaveSourceUrlLink.checked;
   const settingIgnoreSslCerts = document.getElementById('settingIgnoreSslCerts');
   if (settingIgnoreSslCerts) payload.ignore_ssl_certs = settingIgnoreSslCerts.checked;
+  const settingAllowHtmlDownloads = document.getElementById('settingAllowHtmlDownloads');
+  if (settingAllowHtmlDownloads) payload.allow_html_downloads = settingAllowHtmlDownloads.checked;
   if (payload.outbound_proxy_enabled && !payload.outbound_proxy) {
     showToast('전역 아웃바운드 프록시를 켜려면 프록시 주소를 입력해 주세요.', true);
     const outInput = document.getElementById('settingOutboundProxy');

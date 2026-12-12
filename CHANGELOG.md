@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.2.13] - 2026-12-13
+- **📄 HTML 파일 다운로드 허용 전역 설정 추가 (`config.py`, `app.py`, `downloader/transfer_policy.py`, `downloader/manager.py`, `templates/index.html`, `static/js/app.js`)**:
+  - 웹 대시보드 **⚙️ 설정 → 기본/다운로드 설정**에 **`📄 HTML 파일 다운로드 허용 (웹 패처 .html 등 차단 해제)`**(`allow_html_downloads`, 기본 `false`) 옵션을 추가해, HTML 형식의 웹 패처·문서 파일을 차단 없이 즉시 저장할 수 있도록 지원 *(기본값 해제 시 기존 HTML 차단 및 개별 `⚡ 강제 다운로드` 동작 유지)*.
+- **📋 크롬 확장 프로그램 입력창 클립보드 붙여넣기 버튼 추가 (`extension/popup.html`, `extension/popup.js`, `extension/popup.css`)**:
+  - 크롬 확장 팝업의 **링크 직접 추가** 영역에 **`📋 붙여넣기`** 버튼을 추가해 클릭 한 번으로 시스템 클립보드 텍스트를 입력창에 붙여넣고, 추출 암호 힌트가 포함된 경우 암호 입력칸까지 자동 채워지도록 개선.
+
+---
+
 ## [v0.2.12] - 2026-12-12
 - **☁️ Google Drive 할당량 초과 자동 OAuth 사본 우회 안정화 (`downloader/resolvers/gdrive.py`, `downloader/manager.py`, `downloader/engine.py`, `downloader/aria2_http_engine.py`)**:
   - `GoogleDriveResolver`의 사전 직링크 검증(`chk_resp`) 도중 OAuth API 오류(`RuntimeError` 등)가 `except Exception`에 삼켜져 할당량 초과 링크가 그대로 전송 단계로 넘어가던 버그를 수정하고, `#uc-download-link` 경로에도 사전 할당량 검증을 확장.

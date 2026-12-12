@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
-APP_VERSION = "0.2.12"
+APP_VERSION = "0.2.13"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -83,6 +83,7 @@ DEFAULT_SETTINGS = {
     "capture_source_page": False,
     "save_source_url_link": False,
     "ignore_ssl_certs": False,
+    "allow_html_downloads": False,
     "aria2_http_enabled": False,
     "aria2_http_split": 8,
     "session_lifetime_days": 30,
@@ -182,6 +183,7 @@ def validate_settings(settings):
         "capture_source_page",
         "save_source_url_link",
         "ignore_ssl_certs",
+        "allow_html_downloads",
         "aria2_http_enabled",
         "gdrive_auto_copy_on_quota",
         "gdrive_delete_temp_copy",
@@ -481,6 +483,7 @@ def serialize_public_settings(
         "capture_source_page": settings.get("capture_source_page", False),
         "save_source_url_link": bool(settings.get("save_source_url_link", False)),
         "ignore_ssl_certs": settings.get("ignore_ssl_certs", False),
+        "allow_html_downloads": bool(settings.get("allow_html_downloads", False)),
         "aria2_http_enabled": settings.get("aria2_http_enabled", False),
         "aria2_http_split": settings.get("aria2_http_split", 8),
         "session_lifetime_days": settings.get("session_lifetime_days", 30),

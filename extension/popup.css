@@ -1024,8 +1024,15 @@ body {
   background: var(--bg-input);
 }
 
+.btn-paste-manual {
+  flex-shrink: 0;
+  padding: 7px 11px;
+  white-space: nowrap;
+}
+
 .btn-send-manual {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 7px 14px;
 }
 

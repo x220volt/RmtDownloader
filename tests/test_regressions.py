@@ -5349,6 +5349,42 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
                 finally:
                     dm.stop()
 
+    def test_global_allow_html_downloads_setting_propagates_to_transfer_policy(self):
+        """전역 설정 allow_html_downloads가 설정 직렬화·검증 및 HttpTransferPolicy에 반영되어야 함."""
+        import config as cfg
+        from downloader.manager import DownloadJob
+        from downloader.transfer_policy import HttpTransferPolicy
+
+        self.assertFalse(cfg.DEFAULT_SETTINGS["allow_html_downloads"])
+        pub_off = cfg.serialize_public_settings(dict(cfg.DEFAULT_SETTINGS))
+        self.assertFalse(pub_off["allow_html_downloads"])
+        pub_on = cfg.serialize_public_settings(
+            {**cfg.DEFAULT_SETTINGS, "allow_html_downloads": True}
+        )
+        self.assertTrue(pub_on["allow_html_downloads"])
+
+        with self.assertRaises(ValueError):
+            cfg.validate_settings(
+                {**cfg.DEFAULT_SETTINGS, "allow_html_downloads": "yes"}
+            )
+
+        job = DownloadJob(
+            url="https://example.com/patcher.html",
+            download_dir="downloads",
+        )
+        job.resolved_url = "https://example.com/patcher.html"
+        job.filename = "PS1_Patcher.html"
+
+        pol_off = HttpTransferPolicy.from_job(
+            job, {}, {**cfg.DEFAULT_SETTINGS, "allow_html_downloads": False}
+        )
+        self.assertFalse(pol_off.request_kwargs["allow_html"])
+
+        pol_on = HttpTransferPolicy.from_job(
+            job, {}, {**cfg.DEFAULT_SETTINGS, "allow_html_downloads": True}
+        )
+        self.assertTrue(pol_on.request_kwargs["allow_html"])
+
 
 if __name__ == "__main__":
     unittest.main()

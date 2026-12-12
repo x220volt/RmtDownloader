@@ -45,6 +45,7 @@ const directAddArrow = document.getElementById("directAddArrow");
 const manualUrlInput = document.getElementById("manualUrlInput");
 const manualSubfolderInput = document.getElementById("manualSubfolderInput");
 const manualPasswordInput = document.getElementById("manualPasswordInput");
+const pasteManualBtn = document.getElementById("pasteManualBtn");
 const sendManualBtn = document.getElementById("sendManualBtn");
 
 const serverUrlInput = document.getElementById("serverUrlInput");
@@ -324,7 +325,10 @@ function setupEventListeners() {
     });
   }
 
-  // 직접 입력 전송 버튼 및 Ctrl+Enter 단축키
+  // 직접 입력 붙여넣기 / 전송 버튼 및 Ctrl+Enter 단축키
+  if (pasteManualBtn) {
+    pasteManualBtn.addEventListener("click", pasteClipboardToManualInput);
+  }
   if (sendManualBtn) {
     sendManualBtn.addEventListener("click", sendManualUrl);
   }
@@ -2348,6 +2352,75 @@ async function sendCurrentTab() {
     sendCurrentTabBtn.disabled = false;
     sendCurrentTabBtn.innerHTML = originalHtml;
   }
+}
+
+async function readClipboardTextSafely() {
+  if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+    try {
+      return await navigator.clipboard.readText();
+    } catch (err) {
+      // 일부 환경에서 focus 타이밍 이슈 시 execCommand 폴백 시도
+    }
+  }
+  try {
+    const tmp = document.createElement("textarea");
+    tmp.style.position = "fixed";
+    tmp.style.opacity = "0";
+    tmp.style.pointerEvents = "none";
+    document.body.appendChild(tmp);
+    tmp.focus();
+    const ok = document.execCommand("paste");
+    const text = ok ? tmp.value : "";
+    document.body.removeChild(tmp);
+    return text;
+  } catch (e) {
+    return "";
+  }
+}
+
+async function pasteClipboardToManualInput() {
+  if (!manualUrlInput) return;
+  const clipText = (await readClipboardTextSafely()).trim();
+  if (!clipText) {
+    showPopupToast("클립보드에 붙여넣을 텍스트가 없습니다.", true);
+    return;
+  }
+
+  if (directAddContent && !directAddContent.classList.contains("show")) {
+    directAddContent.classList.add("show");
+    if (directAddArrow) directAddArrow.textContent = "▲";
+  }
+
+  const currentVal = manualUrlInput.value.trim();
+  if (!currentVal) {
+    manualUrlInput.value = clipText;
+  } else if (!currentVal.includes(clipText)) {
+    manualUrlInput.value = `${currentVal}\n${clipText}`;
+  }
+
+  let extractedPw = false;
+  try {
+    const parsed = parseClipboardDownloadText(clipText);
+    if (
+      parsed &&
+      parsed.password &&
+      manualPasswordInput &&
+      !manualPasswordInput.value.trim()
+    ) {
+      manualPasswordInput.value = parsed.password;
+      extractedPw = true;
+    }
+  } catch (e) {}
+
+  manualUrlInput.focus();
+  manualUrlInput.selectionStart = manualUrlInput.value.length;
+  manualUrlInput.selectionEnd = manualUrlInput.value.length;
+
+  showPopupToast(
+    extractedPw
+      ? "📋 클립보드 내용과 추출 암호를 붙여넣었습니다."
+      : "📋 클립보드 내용을 붙여넣었습니다."
+  );
 }
 
 async function sendManualUrl() {

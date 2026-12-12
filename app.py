@@ -1920,6 +1920,7 @@ def update_settings():
         "gdrive_auto_copy_on_quota",
         "gdrive_delete_temp_copy",
         "outbound_proxy_enabled",
+        "allow_html_downloads",
     ):
         if bkey in data:
             data[bkey] = bool(data[bkey])

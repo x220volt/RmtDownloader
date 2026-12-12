@@ -60,7 +60,10 @@ class HttpTransferPolicy:
             headers=option("headers"),
             cookies=option("cookies"),
             referer=effective_referer,
-            allow_html=bool(option("allow_html", False)),
+            allow_html=bool(
+                option("allow_html", False)
+                or settings.get("allow_html_downloads", False)
+            ),
             proxy=effective_proxy or None,
         )
         # aria2c는 SOCKS 프록시를 직접 지원하지 않으므로 SOCKS 프록시 사용 시 requests 엔진 사용

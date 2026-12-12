@@ -90,6 +90,7 @@ _GLOBAL_SETTINGS_KEYS = frozenset(
         "capture_source_page",
         "save_source_url_link",
         "ignore_ssl_certs",
+        "allow_html_downloads",
         "aria2_http_enabled",
         "aria2_http_split",
         "extension_dir",
