@@ -4,6 +4,16 @@
 
 ---
 
+## [v0.2.12] - 2026-12-12
+- **☁️ Google Drive 할당량 초과 자동 OAuth 사본 우회 안정화 (`downloader/resolvers/gdrive.py`, `downloader/manager.py`, `downloader/engine.py`, `downloader/aria2_http_engine.py`)**:
+  - `GoogleDriveResolver`의 사전 직링크 검증(`chk_resp`) 도중 OAuth API 오류(`RuntimeError` 등)가 `except Exception`에 삼켜져 할당량 초과 링크가 그대로 전송 단계로 넘어가던 버그를 수정하고, `#uc-download-link` 경로에도 사전 할당량 검증을 확장.
+  - 전송 단계(`DownloadTask` / `Aria2HttpDownloadTask`)에서 Google Drive 24시간 할당량 초과가 감지된 경우에도 `DownloadManager`가 런타임으로 Google Drive 공식 API 임시 사본 생성 → 다운로드 → 완료/중단 시 임시 사본 자동 삭제를 수행하도록 폴백 추가.
+  - `options`에 빈 문자열(`""`)로 넘어온 `gdrive_refresh_token` 등이 `settings.json`의 정상 연결 토큰을 덮어쓰지 않도록 보강.
+- **🧩 크롬 확장 프로그램 다중 파일 그룹 하위 폴더 경로 표시 반영 (`extension/popup.js`, `extension/popup.css`)**:
+  - 웹 대시보드(`v0.2.11`)와 동일하게 크롬 확장 팝업 그룹 목록에서도 공통 루트 폴더 헤더, 하위 파일 **`📁 하위폴더/`** 상대 경로 배지, `(하위 폴더 경로, 파일명)` 정렬을 적용.
+
+---
+
 ## [v0.2.11] - 2026-12-12
 - **📂 다중 파일 그룹 하위 폴더 경로 표시 및 폴더순 정렬 개선 (`static/js/app.js`, `static/css/style.css`)**:
   - 중첩 폴더 다운로드 그룹 내 하위 파일들이 서로 다른 하위 폴더에 저장되는 경우 파일명 앞에 **`📁 하위폴더/`** 상대 경로 배지를 표시해 동일/유사 파일명이 중복 다운로드로 오인되지 않도록 개선.

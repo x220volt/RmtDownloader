@@ -1080,6 +1080,7 @@ class DownloadManager:
             job.speed_str = "0 KB/s"
             job.options = _strip_legacy_settings_snapshot(job.options)
             job.options.pop("_fallback_proxy_tried", None)
+            job.options.pop("_gdrive_oauth_fallback_tried", None)
             had_fb_proxy = bool(job.options.pop("_use_fallback_proxy", None))
             had_fb_proxy = bool(job.options.pop("_fallback_proxy_applied", None)) or had_fb_proxy
             if had_fb_proxy:
@@ -1630,6 +1631,7 @@ class DownloadManager:
                     "group_base_dir",
                     "rel_dir_applied",
                     "_fallback_proxy_tried",
+                    "_gdrive_oauth_fallback_tried",
                 ):
                     extra_opts.pop(transient_key, None)
                 had_parent_fb = bool(extra_opts.pop("_use_fallback_proxy", None))
@@ -1722,6 +1724,125 @@ class DownloadManager:
         except Exception as wp_err:
             logger.warning("웹페이지 내 다운로드 링크 검출 실패: %s", wp_err)
             return False
+
+    @staticmethod
+    def _is_gdrive_quota_error(err_obj: Any) -> bool:
+        """오류가 Google Drive 일일 다운로드 할당량 초과인지 판별합니다."""
+        msg = str(err_obj or "")
+        low = msg.lower()
+        return any(
+            marker in low or marker in msg
+            for marker in (
+                "google drive 일일 다운로드 할당량",
+                "too many users",
+                "quota exceeded",
+                "최근에 너무 많은 사용자",
+            )
+        )
+
+    def _try_gdrive_oauth_quota_fallback(
+        self,
+        job_id: str,
+        job: DownloadJob,
+        resolved: dict,
+        resolve_opts: dict,
+        settings: dict,
+        on_progress,
+        on_status,
+    ) -> dict | None:
+        """전송 단계에서 Google Drive 할당량 초과가 감지된 경우 OAuth 2.0 임시 사본 다운로드로 자동 전환합니다."""
+        if job.options.get("_gdrive_oauth_fallback_tried") or job.options.get(
+            "gdrive_temp_copy_id"
+        ):
+            return None
+
+        from .resolvers.gdrive import (
+            GoogleDriveResolver,
+            extract_gdrive_id,
+            extract_gdrive_resourcekey,
+        )
+
+        candidate_urls = [
+            job.resolved_url,
+            resolved.get("url"),
+            resolved.get("referer"),
+            job.original_url,
+            job.options.get("referer"),
+        ]
+        file_id = ""
+        resource_key = ""
+        for u in candidate_urls:
+            if not u or not isinstance(u, str):
+                continue
+            if not file_id:
+                file_id = extract_gdrive_id(u)
+            if not resource_key:
+                resource_key = extract_gdrive_resourcekey(u)
+            if file_id and resource_key:
+                break
+
+        if not file_id:
+            return None
+
+        job.options["_gdrive_oauth_fallback_tried"] = True
+        on_status("Google Drive 할당량 초과 감지 -> 공식 API 임시 사본 생성 중...")
+        api_res = GoogleDriveResolver()._try_resolve_via_official_api(
+            file_id,
+            resource_key=resource_key,
+            filename=job.filename,
+            options=resolve_opts,
+            force_copy=True,
+        )
+        if not api_res:
+            return None
+
+        new_copy_id = api_res.get("gdrive_temp_copy_id")
+        with self._lock:
+            if (
+                self._stop_event.is_set()
+                or self.jobs.get(job_id) is not job
+                or job.status != "downloading"
+            ):
+                job.task = None
+                job.thread = None
+                self._cleanup_gdrive_temp_copy_async(new_copy_id)
+                return {"_aborted": True}
+            job.resolved_url = api_res["url"]
+            job.service_name = api_res.get("source_service", "Google Drive (API 사본)")
+            if api_res.get("filename"):
+                job.filename = api_res["filename"]
+            if new_copy_id:
+                job.options["gdrive_temp_copy_id"] = new_copy_id
+            for key in ("headers", "cookies", "referer"):
+                if key in api_res:
+                    job.options[key] = api_res[key]
+            self._broadcast("job_updated", job.to_dict())
+
+        api_policy = HttpTransferPolicy.from_job(job, api_res, settings)
+        api_task = DownloadTask(
+            **api_policy.standard_kwargs,
+            progress_callback=on_progress,
+            status_callback=on_status,
+        )
+        with self._lock:
+            if (
+                self._stop_event.is_set()
+                or self.jobs.get(job_id) is not job
+                or job.status != "downloading"
+            ):
+                job.task = None
+                job.thread = None
+                aborted_cid = job.options.pop("gdrive_temp_copy_id", None)
+                self._cleanup_gdrive_temp_copy_async(aborted_cid)
+                return {"_aborted": True}
+            job.task = api_task
+            self._save_jobs()
+
+        on_status("Google Drive 공식 API 임시 사본으로 다운로드 전환 중...")
+        api_result = api_task.run()
+        if not isinstance(api_result, dict):
+            raise ValueError("Download task returned an invalid result")
+        return api_result
 
     def _schedule_job_retry(self, job: DownloadJob, err_msg: str) -> None:
         """재시도 가능한 오류 발생 시 지연 타이머를 등록해 작업을 재큐잉합니다."""
@@ -2279,7 +2400,9 @@ class DownloadManager:
                     raise ValueError("Download task returned an invalid result")
 
                 # aria2c 고속 분할 다운로드 실패 시 표준 DownloadTask로 자동 전환 (Fallback)
-                is_html_error = "웹페이지(HTML)" in (result.get("error") or "")
+                is_html_error = "웹페이지(HTML)" in (
+                    result.get("error") or ""
+                ) or self._is_gdrive_quota_error(result.get("error"))
                 if (
                     use_aria2
                     and policy is not None
@@ -2369,15 +2492,62 @@ class DownloadManager:
                         if not isinstance(result, dict):
                             raise ValueError("Download task returned an invalid result")
 
+                if (
+                    result.get("status") == "failed"
+                    and not getattr(active_task, "_is_stopped", False)
+                    and self._is_gdrive_quota_error(result.get("error"))
+                ):
+                    gdrive_res = self._try_gdrive_oauth_quota_fallback(
+                        job_id,
+                        job,
+                        resolved,
+                        resolve_opts,
+                        settings,
+                        on_progress,
+                        on_status,
+                    )
+                    if gdrive_res is not None:
+                        if gdrive_res.get("_aborted"):
+                            self.queue.task_done()
+                            continue
+                        result = gdrive_res
+
                 if result.get("status") == "failed" and "웹페이지(HTML)" in result.get(
                     "error", ""
                 ):
                     raise ValueError(result["error"])
             except Exception as exc:
+                # 전송 단계에서 Google Drive 할당량 초과 예외(PermissionError) 발생 시 공식 API 임시 사본으로 자동 전환
+                recovered_via_gdrive = False
+                if (
+                    not getattr(active_task, "_is_stopped", False)
+                    and self._is_gdrive_quota_error(exc)
+                ):
+                    try:
+                        gdrive_res = self._try_gdrive_oauth_quota_fallback(
+                            job_id,
+                            job,
+                            resolved,
+                            resolve_opts,
+                            settings,
+                            on_progress,
+                            on_status,
+                        )
+                        if gdrive_res is not None:
+                            if gdrive_res.get("_aborted"):
+                                self.queue.task_done()
+                                continue
+                            result = gdrive_res
+                            task_exc = None
+                            recovered_via_gdrive = True
+                    except Exception as gdrive_exc:
+                        exc = gdrive_exc
+
                 # 예외로 중단된 다운로드도 'on_failure' 보조 프록시 대상이면 1회 이어받기 재시도
                 recovered_via_proxy = False
                 if (
-                    policy is not None
+                    not recovered_via_gdrive
+                    and policy is not None
                     and not getattr(active_task, "_is_stopped", False)
                     and not job.options.get("_fallback_proxy_tried")
                     and not (policy.request_kwargs.get("proxy") or "")
@@ -2426,7 +2596,7 @@ class DownloadManager:
                         except Exception as proxy_exc:
                             exc = proxy_exc
 
-                if not recovered_via_proxy:
+                if not recovered_via_gdrive and not recovered_via_proxy:
                     task_exc = exc
                     if (
                         "웹페이지(HTML)" in str(exc)

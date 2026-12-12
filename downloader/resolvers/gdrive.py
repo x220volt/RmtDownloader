@@ -220,6 +220,10 @@ class GoogleDriveResolver(BaseResolver):
                 "gdrive_client_id",
                 "gdrive_client_secret",
                 "gdrive_refresh_token",
+            ):
+                if k in options and str(options[k] or "").strip():
+                    settings[k] = str(options[k]).strip()
+            for k in (
                 "gdrive_auto_copy_on_quota",
                 "gdrive_delete_temp_copy",
             ):
@@ -544,85 +548,8 @@ class GoogleDriveResolver(BaseResolver):
                                 f"[GoogleDriveResolver] 대용량 바이러스 경고 폼 파싱 완료: {final_url}"
                             )
 
-                    # 발급된 직링크 유효성 및 Quota 초과 여부 즉시 검증
-                    if final_url and ("confirm=" in final_url or "uuid=" in final_url):
-                        chk_resp = None
-                        try:
-                            chk_resp = session.get(final_url, stream=True, timeout=10)
-                            chk_ct = chk_resp.headers.get("Content-Type", "").lower()
-                            chk_cd = chk_resp.headers.get("Content-Disposition") or ""
-                            is_chk_attach = "attachment" in chk_cd.lower()
-
-                            if "text/html" in chk_ct and not is_chk_attach:
-                                chk_text = chk_resp.text[:4000]
-                                if (
-                                    "Too many users" in chk_text
-                                    or "Quota exceeded" in chk_text
-                                    or "최근에 너무 많은 사용자" in chk_text
-                                    or "용량 초과" in chk_text
-                                ):
-                                    chk_resp.close()
-                                    chk_resp = None
-                                    api_res = self._try_resolve_via_official_api(
-                                        file_id,
-                                        resource_key=resource_key,
-                                        filename=filename,
-                                        options=options,
-                                        force_copy=True,
-                                    )
-                                    if api_res:
-                                        return api_res
-                                    raise PermissionError(
-                                        "Google Drive 일일 다운로드 할당량(24시간)이 초과되어 현재 직접 다운로드할 수 없습니다. "
-                                        "(최근에 너무 많은 사용자가 이 파일을 보거나 다운로드했습니다.)\n\n"
-                                        "💡 [자동 해결 방법]:\n"
-                                        "- 설정 > 외부 플랫폼 연동에서 'Google Drive 공식 API (OAuth 2.0)'를 연결하면 "
-                                        "할당량 초과 시 자동으로 내 드라이브 임시 사본 생성 → 다운로드 → 임시 사본 삭제까지 처리됩니다."
-                                    )
-                                if (
-                                    "infected with a virus" in chk_text.lower()
-                                    or "감염된 파일" in chk_text
-                                ):
-                                    raise PermissionError(
-                                        "Google Drive 파일 다운로드 불가: 구글 바이러스 검사에서 악성 파일로 감지되어 소유자 계정으로만 다운로드가 허용됩니다."
-                                    )
-                                if (
-                                    "You need access" in chk_text
-                                    or "액세스 권한 필요" in chk_text
-                                ):
-                                    chk_resp.close()
-                                    chk_resp = None
-                                    api_res = self._try_resolve_via_official_api(
-                                        file_id,
-                                        resource_key=resource_key,
-                                        filename=filename,
-                                        options=options,
-                                        force_copy=False,
-                                    )
-                                    if api_res:
-                                        return api_res
-                                    raise PermissionError(
-                                        "Google Drive 파일 접근 권한이 필요합니다. 공유 설정을 확인하세요."
-                                    )
-                            else:
-                                cd_fn = extract_filename_from_headers(chk_resp.headers, None)
-                                if cd_fn:
-                                    filename = cd_fn
-                                cl = chk_resp.headers.get("Content-Length")
-                                if cl and cl.isdigit():
-                                    file_size = int(cl)
-                        except PermissionError:
-                            raise
-                        except Exception as e:
-                            logger.debug(f"[GoogleDriveResolver] 최종 직링크 사전 검증 중 예외 (무시): {e}")
-                        finally:
-                            if chk_resp is not None:
-                                try:
-                                    chk_resp.close()
-                                except Exception:
-                                    pass
-                    else:
-                        # 링크 기반 확인 토큰 추출 (#uc-download-link 등)
+                    # Form에서 추출하지 못한 경우 링크 기반 확인 토큰 추출 (#uc-download-link 등)
+                    if not (final_url and ("confirm=" in final_url or "uuid=" in final_url)):
                         link = soup.select_one("#uc-download-link") or soup.select_one(
                             "a[href*='export=download']"
                         )
@@ -684,6 +611,96 @@ class GoogleDriveResolver(BaseResolver):
                                 raise RuntimeError(
                                     f"Google Drive 직링크 추출 실패: 파일 대신 안내 웹페이지가 수신되었습니다 ({title_text})."
                                 )
+
+                    # 발급된 직링크 유효성 및 Quota 초과 여부 즉시 검증
+                    # (네트워크 사전 프로브 예외만 무시하고, 공식 API 전환 중 발생한 실제 오류는 삼키지 않음)
+                    if final_url and (
+                        "confirm=" in final_url
+                        or "uuid=" in final_url
+                        or "export=download" in final_url
+                    ):
+                        chk_resp = None
+                        probe_state = ""
+                        try:
+                            chk_resp = session.get(final_url, stream=True, timeout=15)
+                            chk_ct = chk_resp.headers.get("Content-Type", "").lower()
+                            chk_cd = chk_resp.headers.get("Content-Disposition") or ""
+                            is_chk_attach = "attachment" in chk_cd.lower()
+
+                            if "text/html" in chk_ct and not is_chk_attach:
+                                chk_text = chk_resp.text[:32768]
+                                chk_low = chk_text.lower()
+                                if (
+                                    "too many users" in chk_low
+                                    or "quota exceeded" in chk_low
+                                    or "download quota" in chk_low
+                                    or "최근에 너무 많은 사용자" in chk_text
+                                    or "용량 초과" in chk_text
+                                ):
+                                    probe_state = "quota"
+                                elif (
+                                    "infected with a virus" in chk_low
+                                    or "감염된 파일" in chk_text
+                                ):
+                                    probe_state = "virus"
+                                elif (
+                                    "you need access" in chk_low
+                                    or "액세스 권한 필요" in chk_text
+                                ):
+                                    probe_state = "access"
+                            else:
+                                cd_fn = extract_filename_from_headers(chk_resp.headers, None)
+                                if cd_fn:
+                                    filename = cd_fn
+                                cl = chk_resp.headers.get("Content-Length")
+                                if cl and cl.isdigit():
+                                    file_size = int(cl)
+                        except Exception as e:
+                            logger.warning(
+                                "[GoogleDriveResolver] 최종 직링크 사전 검증 요청 예외 (전송 단계에서 재확인): %s",
+                                e,
+                            )
+                        finally:
+                            if chk_resp is not None:
+                                try:
+                                    chk_resp.close()
+                                except Exception:
+                                    pass
+
+                        if probe_state == "quota":
+                            api_res = self._try_resolve_via_official_api(
+                                file_id,
+                                resource_key=resource_key,
+                                filename=filename,
+                                options=options,
+                                force_copy=True,
+                            )
+                            if api_res:
+                                return api_res
+                            raise PermissionError(
+                                "Google Drive 일일 다운로드 할당량(24시간)이 초과되어 현재 직접 다운로드할 수 없습니다. "
+                                "(최근에 너무 많은 사용자가 이 파일을 보거나 다운로드했습니다.)\n\n"
+                                "💡 [자동 해결 방법]:\n"
+                                "- 설정 > 외부 플랫폼 연동에서 'Google Drive 공식 API (OAuth 2.0)'를 연결하고 "
+                                "'할당량 초과 시 자동 사본 생성' 옵션을 켜면 자동으로 내 드라이브 임시 사본 생성 → 다운로드 → 임시 사본 삭제까지 처리됩니다."
+                            )
+                        if probe_state == "virus":
+                            raise PermissionError(
+                                "Google Drive 파일 다운로드 불가: 구글 바이러스 검사에서 악성 파일로 감지되어 소유자 계정으로만 다운로드가 허용됩니다."
+                            )
+                        if probe_state == "access":
+                            api_res = self._try_resolve_via_official_api(
+                                file_id,
+                                resource_key=resource_key,
+                                filename=filename,
+                                options=options,
+                                force_copy=False,
+                            )
+                            if api_res:
+                                return api_res
+                            raise PermissionError(
+                                "Google Drive 파일 접근 권한이 필요합니다. 공유 설정을 확인하세요."
+                            )
 
                 if not filename and options and options.get("filename"):
                     opt_fn = str(options["filename"]).strip()

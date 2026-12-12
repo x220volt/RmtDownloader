@@ -1805,6 +1805,30 @@ body.standalone-update-page .popup-container {
   min-width: 0;
 }
 
+.popup-group-child-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.popup-group-child-path {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  border-radius: 3px;
+  padding: 0 4px;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+
 .popup-group-child-name {
   font-size: 10.5px;
   font-weight: 500;
@@ -1812,6 +1836,7 @@ body.standalone-update-page .popup-container {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
   flex: 1;
 }
 

@@ -944,8 +944,76 @@ function formatPopupEta(seconds) {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-function computePopupGroupTitle(items, primary) {
-  const sf = extractSubfolderName(primary) || primary.subfolder || "";
+function normalizePopupDirPath(dirPath) {
+  if (!dirPath) return "";
+  const norm = String(dirPath).replace(/\\/g, "/").replace(/\/+$/, "");
+  return norm || (String(dirPath).trim().startsWith("/") ? "/" : "");
+}
+
+function extractPopupDirLabelFromBase(dirPath, baseDir) {
+  const normDir = normalizePopupDirPath(dirPath);
+  const normBase = normalizePopupDirPath(baseDir);
+  if (!normDir || !normBase) return "";
+  if (normDir === normBase) return "";
+  if (normBase === "/") {
+    return normDir.replace(/^\/+/, "");
+  }
+  const prefix = `${normBase}/`;
+  if (normDir.startsWith(prefix)) {
+    return normDir.slice(prefix.length);
+  }
+  if (
+    /^[a-zA-Z]:/.test(normDir) &&
+    normDir.toLowerCase().startsWith(prefix.toLowerCase())
+  ) {
+    return normDir.slice(prefix.length);
+  }
+  return "";
+}
+
+function computePopupCommonDirPath(items) {
+  const dirs = (items || [])
+    .map((j) => normalizePopupDirPath(j && j.download_dir))
+    .filter(Boolean);
+  if (dirs.length === 0) return "";
+  if (dirs.length === 1) return dirs[0];
+  const isWin = /^[a-zA-Z]:/.test(dirs[0]);
+  let commonParts = dirs[0].split("/");
+  for (let i = 1; i < dirs.length; i++) {
+    const parts = dirs[i].split("/");
+    const maxLen = Math.min(commonParts.length, parts.length);
+    let k = 0;
+    while (k < maxLen) {
+      const a = commonParts[k];
+      const b = parts[k];
+      const eq = isWin ? a.toLowerCase() === b.toLowerCase() : a === b;
+      if (!eq) break;
+      k++;
+    }
+    commonParts = commonParts.slice(0, k);
+    if (commonParts.length === 0) break;
+  }
+  if (commonParts.length === 0) return "";
+  if (commonParts.length === 1 && commonParts[0] === "") return "/";
+  return commonParts.join("/");
+}
+
+function extractPopupGroupSubfolderLabel(items, primary, commonDir) {
+  const targetDir = commonDir || computePopupCommonDirPath(items);
+  if (targetDir && baseDownloadDir) {
+    const rel = extractPopupDirLabelFromBase(targetDir, baseDownloadDir);
+    if (rel) return rel;
+  }
+  return extractSubfolderName(primary) || (primary && primary.subfolder) || "";
+}
+
+function extractPopupChildRelativePath(child, commonDir) {
+  if (!child || !child.download_dir || !commonDir) return "";
+  return extractPopupDirLabelFromBase(child.download_dir, commonDir);
+}
+
+function computePopupGroupTitle(items, primary, commonDir) {
+  const sf = extractPopupGroupSubfolderLabel(items, primary, commonDir);
   if (sf) return sf;
   if (primary && primary.source_title) return primary.source_title;
   const names = items.map((j) => j.filename || "").filter(Boolean);
@@ -971,12 +1039,20 @@ function buildPopupJobGroups(jobs) {
 
   const groups = [];
   byGroup.forEach((rawItems, gid) => {
-    const items = rawItems.slice().sort((a, b) =>
-      (a.filename || "").localeCompare(b.filename || "", undefined, {
+    const commonDir = computePopupCommonDirPath(rawItems);
+    const items = rawItems.slice().sort((a, b) => {
+      const pathA = extractPopupChildRelativePath(a, commonDir);
+      const pathB = extractPopupChildRelativePath(b, commonDir);
+      const pathCmp = pathA.localeCompare(pathB, undefined, {
         numeric: true,
         sensitivity: "base",
-      })
-    );
+      });
+      if (pathCmp !== 0) return pathCmp;
+      return (a.filename || "").localeCompare(b.filename || "", undefined, {
+        numeric: true,
+        sensitivity: "base",
+      });
+    });
     const primary = items.find((j) => j.id === gid) || items[0];
 
     let completedCount = 0;
@@ -1065,7 +1141,9 @@ function buildPopupJobGroups(jobs) {
       etaStr,
       created_at: earliestCreated || primary.created_at || "",
       completed_at: latestCompleted || primary.completed_at || "",
-      displayTitle: items.length > 1 ? computePopupGroupTitle(items, primary) : (primary.filename || "파일"),
+      commonDir,
+      subfolderLabel: extractPopupGroupSubfolderLabel(items, primary, commonDir),
+      displayTitle: items.length > 1 ? computePopupGroupTitle(items, primary, commonDir) : (primary.filename || "파일"),
     });
   });
 
@@ -1223,12 +1301,8 @@ function renderJobs() {
 }
 
 function extractSubfolderName(job) {
-  if (job.download_dir && baseDownloadDir) {
-    const normJobDir = job.download_dir.replace(/\\/g, "/").replace(/\/+$/, "");
-    const normBaseDir = baseDownloadDir.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (normJobDir.startsWith(normBaseDir) && normJobDir.length > normBaseDir.length) {
-      return normJobDir.slice(normBaseDir.length).replace(/^\/+/, "");
-    }
+  if (job && job.download_dir && baseDownloadDir) {
+    return extractPopupDirLabelFromBase(job.download_dir, baseDownloadDir);
   }
   return "";
 }
@@ -1469,13 +1543,15 @@ function createGroupCard(group) {
   card.className = "job-card job-group-card";
   card.id = `group-${group.id}`;
   card.dataset.status = group.status;
-  const childStatusSig = group.items.map((j) => `${j.id}:${j.status}`).join(",");
+  const childStatusSig = group.items
+    .map((j) => `${j.id}:${j.status}:${j.download_dir || ""}`)
+    .join(",");
   card.dataset.groupSig = `${group.status}:${group.totalCount}:${group.completedCount}:${group.failedCount}:${group.cancelledCount || 0}:${isExpanded ? 1 : 0}:${childStatusSig}`;
 
   const isCloud = Boolean(primary.is_cloud);
   const serviceTagClass = getServiceTagClass(primary.service_name, isCloud);
   const statusInfo = getStatusInfo(group.status, isCloud);
-  const subfolderName = extractSubfolderName(primary);
+  const subfolderName = group.subfolderLabel || extractSubfolderName(primary);
   const displaySource = primary.source_title || (primary.source_url ? getDomainFromUrl(primary.source_url) : "");
   const sourceHref = safeLinkUrl(primary.source_url || primary.referer || "");
 
@@ -1520,10 +1596,18 @@ function createGroupCard(group) {
       const cProg = child.status === "completed" ? 100 : Math.min(100, Math.max(0, child.progress || 0));
       const cForceEligible = isPopupForceDownloadEligible(child);
       const cHasErr = child.error_message && ["failed", "cancelled"].includes(child.status);
+      const cRelPath = extractPopupChildRelativePath(child, group.commonDir);
+      const cFullSub = extractSubfolderName(child);
+      const cDisplayTitle = cRelPath
+        ? `${cRelPath}/${child.filename}`
+        : (cFullSub ? `${cFullSub}/${child.filename}` : child.filename);
       return `
         <div class="popup-group-child" data-child-id="${escapeHtml(child.id)}">
           <div class="popup-group-child-top">
-            <span class="popup-group-child-name" title="${escapeHtml(child.filename)}">${escapeHtml(child.filename)}</span>
+            <div class="popup-group-child-title-wrap">
+              ${cRelPath ? `<span class="popup-group-child-path" title="하위 폴더: ${escapeHtml(cRelPath)}">📁 ${escapeHtml(cRelPath)}/</span>` : ""}
+              <span class="popup-group-child-name" title="${escapeHtml(cDisplayTitle)}">${escapeHtml(child.filename)}</span>
+            </div>
             <div class="popup-group-child-actions">${renderActionButtons(child)}</div>
           </div>
           <div class="job-progress-track compact">

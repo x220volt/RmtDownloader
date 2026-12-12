@@ -5174,6 +5174,181 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
             finally:
                 dm.stop()
 
+    def test_gdrive_quota_probe_surfaces_oauth_error_and_ignores_empty_option_tokens(self):
+        """Google Drive 사전 프로브 중 OAuth API 오류(RuntimeError 등)를 삼키지 않고 전달하며, 빈 옵션 토큰이 설정 토큰을 덮어쓰지 않아야 함."""
+        from downloader.resolvers.gdrive import GoogleDriveResolver
+
+        resolver = GoogleDriveResolver()
+        fake_session = MagicMock()
+        fake_session.__enter__.return_value = fake_session
+        fake_session.__exit__.return_value = None
+        fake_session.headers = {}
+        fake_session.cookies = MagicMock()
+        fake_session.cookies.items.return_value = []
+
+        view_resp = MagicMock(
+            status_code=200,
+            text="<html><title>game.xdelta - Google Drive</title></html>",
+            headers={"Content-Type": "text/html"},
+        )
+        warn_resp = MagicMock(
+            status_code=200,
+            url="https://drive.usercontent.google.com/download?id=1pO1qNI7_HlVJUr_6NaX8VjzdoJoz0cNY&export=download",
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            text=(
+                '<form id="download-form" action="https://drive.usercontent.google.com/download">'
+                '<input name="id" value="1pO1qNI7_HlVJUr_6NaX8VjzdoJoz0cNY">'
+                '<input name="export" value="download">'
+                '<input name="confirm" value="t">'
+                '<input name="uuid" value="u-1234">'
+                "</form>"
+            ),
+        )
+        warn_resp.__enter__.return_value = warn_resp
+        warn_resp.__exit__.return_value = None
+
+        quota_resp = MagicMock(
+            status_code=200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            text="<html><body>Sorry, you can't view or download this file at this time. Too many users have viewed or downloaded this file recently.</body></html>",
+        )
+        fake_session.get.side_effect = [view_resp, warn_resp, quota_resp]
+
+        with (
+            patch("downloader.resolvers.gdrive.requests.Session", return_value=fake_session),
+            patch(
+                "config.load_settings",
+                return_value={
+                    "gdrive_client_id": "cid-123",
+                    "gdrive_client_secret": "csec-123",
+                    "gdrive_refresh_token": "rtok-valid",
+                    "gdrive_auto_copy_on_quota": True,
+                },
+            ),
+            patch(
+                "downloader.gdrive_api.get_access_token",
+                side_effect=RuntimeError("Google Access Token 갱신 실패: invalid_client"),
+            ) as mock_token,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                resolver.resolve(
+                    "https://drive.google.com/file/d/1pO1qNI7_HlVJUr_6NaX8VjzdoJoz0cNY/view",
+                    options={"gdrive_refresh_token": ""},
+                )
+            self.assertIn("invalid_client", str(ctx.exception))
+            mock_token.assert_called_once_with("cid-123", "csec-123", "rtok-valid")
+
+    def test_manager_runtime_gdrive_quota_fallback_copies_and_cleans_up(self):
+        """전송 단계에서 Google Drive 할당량 초과 예외가 발생해도 Manager가 OAuth 임시 사본 다운로드로 자동 전환하고 완료 후 사본을 정리해야 함."""
+        import os
+        import time
+
+        from downloader.manager import DownloadManager
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            calls: list[str] = []
+            cleaned_ids: list[str] = []
+
+            class FakeGDriveTask:
+                def __init__(self, url, dest_dir, filename="", headers=None, **kwargs):
+                    self.url = url
+                    self.dest_dir = dest_dir
+                    self.filename = filename or "patch.xdelta"
+                    self.headers = headers or {}
+                    self._is_stopped = False
+
+                def run(self):
+                    calls.append(self.url)
+                    if "googleapis.com" not in self.url:
+                        raise PermissionError(
+                            "Google Drive 일일 다운로드 할당량(24시간)이 초과되어 현재 직접 다운로드할 수 없습니다."
+                        )
+                    out_path = os.path.join(self.dest_dir, self.filename)
+                    with open(out_path, "wb") as fp:
+                        fp.write(b"xdelta-ok")
+                    return {
+                        "status": "completed",
+                        "file_path": out_path,
+                        "filename": self.filename,
+                        "total_bytes": 9,
+                        "downloaded_bytes": 9,
+                    }
+
+                def pause(self):
+                    pass
+
+                def stop(self):
+                    self._is_stopped = True
+
+            settings = {
+                "download_dir": tmp_dir,
+                "max_concurrent_downloads": 1,
+                "auto_subfolder": False,
+                "check_duplicate_url": False,
+                "capture_source_page": False,
+                "save_source_url_link": False,
+                "gdrive_client_id": "cid-1",
+                "gdrive_client_secret": "csec-1",
+                "gdrive_refresh_token": "rtok-1",
+                "gdrive_auto_copy_on_quota": True,
+                "gdrive_delete_temp_copy": True,
+            }
+
+            initial_resolved = {
+                "url": "https://drive.usercontent.google.com/download?id=1pO1qNI7_HlVJUr_6NaX8VjzdoJoz0cNY&export=download&confirm=t",
+                "filename": "patch.xdelta",
+                "referer": "https://drive.google.com/file/d/1pO1qNI7_HlVJUr_6NaX8VjzdoJoz0cNY/view",
+                "source_service": "Google Drive",
+                "source_page_url": "https://cafe.naver.com/py2jin/14617",
+            }
+            api_copy_resolved = {
+                "url": "https://www.googleapis.com/drive/v3/files/TEMP_COPY_999?alt=media&acknowledgeAbuse=true&supportsAllDrives=true",
+                "filename": "patch.xdelta",
+                "headers": {"Authorization": "Bearer fake-token"},
+                "cookies": "",
+                "referer": "https://drive.google.com/file/d/1pO1qNI7_HlVJUr_6NaX8VjzdoJoz0cNY/view",
+                "source_service": "Google Drive (API 사본)",
+                "gdrive_temp_copy_id": "TEMP_COPY_999",
+            }
+
+            with (
+                patch("downloader.manager.DownloadTask", FakeGDriveTask),
+                patch(
+                    "downloader.manager.default_dispatcher.resolve",
+                    return_value=initial_resolved,
+                ),
+                patch(
+                    "downloader.resolvers.gdrive.GoogleDriveResolver._try_resolve_via_official_api",
+                    return_value=api_copy_resolved,
+                ) as mock_api_copy,
+            ):
+                dm = DownloadManager(settings_getter=lambda: dict(settings))
+                dm._start_workers()
+                try:
+                    with patch.object(
+                        dm,
+                        "_cleanup_gdrive_temp_copy_async",
+                        side_effect=lambda copy_id: (
+                            cleaned_ids.append(copy_id) if copy_id else None
+                        ),
+                    ):
+                        job = dm.add_url("https://cafe.naver.com/py2jin/14617")
+                        assert job is not None
+                        deadline = time.time() + 10
+                        while time.time() < deadline:
+                            if job.status in ("completed", "failed"):
+                                break
+                            time.sleep(0.05)
+                    self.assertEqual(job.status, "completed", job.error_message)
+                    self.assertEqual(len(calls), 2)
+                    self.assertIn("drive.usercontent.google.com", calls[0])
+                    self.assertIn("googleapis.com/drive/v3/files/TEMP_COPY_999", calls[1])
+                    self.assertEqual(job.service_name, "Google Drive (API 사본)")
+                    mock_api_copy.assert_called_once()
+                    self.assertEqual(cleaned_ids, ["TEMP_COPY_999"])
+                finally:
+                    dm.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
