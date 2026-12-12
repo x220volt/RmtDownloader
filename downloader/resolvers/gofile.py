@@ -463,7 +463,7 @@ class GofileResolver(BaseResolver):
 
         options = options or {}
         configured_token = options.get("gofile_token", "").strip()
-        opt_mode = str(options.get("outbound_proxy_mode") or "always").strip().lower()
+        opt_mode = str(options.get("outbound_proxy_mode") or "on_failure").strip().lower()
         opt_outbound = (
             str(options.get("outbound_proxy") or "").strip()
             if (

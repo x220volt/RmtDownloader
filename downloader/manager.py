@@ -998,7 +998,10 @@ class DownloadManager:
             job.speed_bps = 0.0
             job.speed_str = "0 KB/s"
             job.options.pop("_fallback_proxy_tried", None)
-            job.options.pop("_use_fallback_proxy", None)
+            had_fb_proxy = bool(job.options.pop("_use_fallback_proxy", None))
+            had_fb_proxy = bool(job.options.pop("_fallback_proxy_applied", None)) or had_fb_proxy
+            if had_fb_proxy:
+                job.options.pop("proxy", None)
 
             # .part 파일이 디스크에 남아있다면 크기를 확인하여 진행도 유지 (이어받기 준비)
             part_size = self._sync_job_progress_from_part(job, reset_if_missing=True)
@@ -1544,8 +1547,16 @@ class DownloadManager:
                     "_pre_resolved",
                     "group_base_dir",
                     "rel_dir_applied",
+                    "_fallback_proxy_tried",
                 ):
                     extra_opts.pop(transient_key, None)
+                had_parent_fb = bool(extra_opts.pop("_use_fallback_proxy", None))
+                had_parent_fb = (
+                    bool(extra_opts.pop("_fallback_proxy_applied", None))
+                    or had_parent_fb
+                )
+                if had_parent_fb:
+                    extra_opts.pop("proxy", None)
                 parent_host = (
                     urllib.parse.urlparse(job.resolved_url or job.original_url).hostname
                     or ""
@@ -1836,6 +1847,7 @@ class DownloadManager:
                                 job.original_url, options=fb_opts
                             )
                         job.options["_use_fallback_proxy"] = True
+                        job.options["_fallback_proxy_applied"] = True
                         job.options["proxy"] = fb_proxy
                     else:
                         raise

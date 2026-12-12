@@ -2194,7 +2194,7 @@ async function openSettings() {
       const settingOutboundProxyEnabled = document.getElementById('settingOutboundProxyEnabled');
       if (settingOutboundProxyEnabled) settingOutboundProxyEnabled.checked = Boolean(data.outbound_proxy_enabled);
       const settingOutboundProxyMode = document.getElementById('settingOutboundProxyMode');
-      if (settingOutboundProxyMode) settingOutboundProxyMode.value = data.outbound_proxy_mode || 'always';
+      if (settingOutboundProxyMode) settingOutboundProxyMode.value = data.outbound_proxy_mode || 'on_failure';
       const settingOutboundProxy = document.getElementById('settingOutboundProxy');
       if (settingOutboundProxy) settingOutboundProxy.value = data.outbound_proxy || '';
       const outboundProxyTestResult = document.getElementById('outboundProxyTestResult');
@@ -2320,7 +2320,7 @@ async function saveSettings(e) {
     gofile_token: settingGofileToken.value.trim(),
     gofile_proxy: document.getElementById('settingGofileProxy') ? document.getElementById('settingGofileProxy').value.trim() : '',
     outbound_proxy_enabled: document.getElementById('settingOutboundProxyEnabled') ? document.getElementById('settingOutboundProxyEnabled').checked : false,
-    outbound_proxy_mode: document.getElementById('settingOutboundProxyMode') ? document.getElementById('settingOutboundProxyMode').value : 'always',
+    outbound_proxy_mode: document.getElementById('settingOutboundProxyMode') ? document.getElementById('settingOutboundProxyMode').value : 'on_failure',
     outbound_proxy: document.getElementById('settingOutboundProxy') ? document.getElementById('settingOutboundProxy').value.trim() : '',
     terabox_cookie: settingTeraboxCookie ? settingTeraboxCookie.value.trim() : '',
     naver_cafe_cookie: settingNaverCafeCookie ? settingNaverCafeCookie.value.trim() : '',

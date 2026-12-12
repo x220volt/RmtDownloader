@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.2.6] - 2026-12-12
+- **🛡️ 아웃바운드 프록시 기본 모드 및 보조 프록시 고착 버그 수정 (`config.py`, `app.py`, `downloader/manager.py`, `downloader/resolvers/gofile.py`, `static/js/app.js`)**:
+  - `outbound_proxy_mode` 기본값을 `"on_failure"`로 통일하고, 해당 키가 없던 기존 `settings.json` 로드 시 `OUTBOUND_PROXY_MODE` 환경변수(또는 `"on_failure"`)가 무시된 채 `"always"`로 덮어써지던 버그를 수정.
+  - `on_failure` 모드에서 보조 프록시가 1회 적용된 작업의 수동 재시도(`retry_job`) 및 파생 후속 작업(`extra_jobs`)에서 주입된 `proxy` 키가 남지 않도록 정리해 다시 직접 연결부터 시도하도록 보완.
+- **🔎 테라박스 보안 인증(`errno: 460030 / dragdrop`) 진단 및 오류 분류 개선 (`downloader/resolvers/terabox.py`, `downloader/error_classifier.py`)**:
+  - 테라박스 `/share/list`·`/share/transfer`의 `460030 (dragdrop)` 보안 인증 응답이 `"파일 없음"` 또는 `"암호 불일치"`로 오표시되던 문제를 수정하고, 영구/비폴백 오류로 분류해 불필요한 자동 재시도 및 보조 프록시 폴백을 차단.
+
+---
+
 ## [v0.2.5] - 2026-12-12
 - **🔐 Proton Drive 공개 공유 링크 정식 지원 (`downloader/resolvers/protondrive.py`, `downloader/addons/services/protondrive.py`, `downloader/browser_solver.py`)**:
   - `drive.proton.me/urls/...#<key>` 공개 공유 링크 전용 리졸버 및 헤드리스 Chromium 기반 E2EE 복호화 다운로드 태스크(`ProtonDriveDownloadTask`) 추가.

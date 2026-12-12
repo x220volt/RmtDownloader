@@ -400,6 +400,41 @@ class TestTeraBoxNestedFolders(unittest.TestCase):
                 finally:
                     mgr.stop()
 
+    def test_dragdrop_captcha_460030_reports_clear_permission_error(self):
+        """테라박스 errno 460030(dragdrop) 응답 시 '파일 없음'이 아닌 명확한 보안 인증 안내를 반환해야 함."""
+        resolver = TeraBoxResolver()
+        fake_session = MagicMock()
+        fake_session.__enter__.return_value = fake_session
+        fake_session.__exit__.return_value = None
+        fake_session.headers = {}
+        fake_session.cookies = MagicMock()
+        fake_session.cookies.get_dict.return_value = {}
+
+        def fake_get(url, params=None, headers=None, **kwargs):
+            if "/share/list" not in url:
+                return _make_response(
+                    url="https://www.1024tera.com/sharing/link?surl=cap123",
+                    text='<html>fn%28%22ABCDEF123456%22%29</html>',
+                )
+            return _make_response(
+                url=url,
+                content_type="application/json",
+                json_data={"errno": 460030, "errmsg": "dragdrop"},
+            )
+
+        fake_session.get.side_effect = fake_get
+
+        with patch(
+            "downloader.resolvers.terabox.requests.Session", return_value=fake_session
+        ):
+            with self.assertRaises(PermissionError) as ctx:
+                resolver.resolve(
+                    "https://1024terabox.com/s/1cap123",
+                    options={"terabox_mode": "download", "terabox_cookie": ""},
+                )
+            self.assertIn("460030", str(ctx.exception))
+            self.assertIn("dragdrop", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

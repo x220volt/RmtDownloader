@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
-APP_VERSION = "0.2.5"
+APP_VERSION = "0.2.6"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -50,7 +50,7 @@ DEFAULT_SETTINGS = {
     "gofile_token": "",
     "gofile_proxy": "",
     "outbound_proxy_enabled": False,
-    "outbound_proxy_mode": "always",
+    "outbound_proxy_mode": "on_failure",
     "outbound_proxy": "",
     "auth_enabled": True,
     "auth_username": "admin",
@@ -130,7 +130,7 @@ def get_outbound_proxy_mode(settings: dict | None = None) -> str:
         raw = str(settings.get("outbound_proxy_mode") or "").strip().lower()
     if not raw:
         raw = (os.environ.get("OUTBOUND_PROXY_MODE") or "").strip().lower()
-    return raw if raw in ("always", "on_failure") else "always"
+    return raw if raw in ("always", "on_failure") else "on_failure"
 
 
 def get_active_always_proxy(settings: dict | None = None) -> str:
@@ -205,7 +205,7 @@ def validate_settings(settings):
         "none",
     ):
         raise ValueError("Invalid subfolder_rule")
-    if settings.get("outbound_proxy_mode", "always") not in ("always", "on_failure"):
+    if settings.get("outbound_proxy_mode", "on_failure") not in ("always", "on_failure"):
         raise ValueError("outbound_proxy_mode: expected always or on_failure")
 
 
@@ -328,6 +328,12 @@ def load_settings():
             if not isinstance(saved, dict):
                 raise ValueError("Settings must be a JSON object")
             settings.update(saved)
+            if "outbound_proxy_mode" not in saved:
+                env_proxy_mode = (
+                    os.environ.get("OUTBOUND_PROXY_MODE") or ""
+                ).strip().lower()
+                if env_proxy_mode in ("always", "on_failure"):
+                    settings["outbound_proxy_mode"] = env_proxy_mode
             validate_settings(settings)
         except FileNotFoundError:
             # 최초 부팅(settings.json 미존재) 시 환경변수 기반 초기 인증/포트 부트스트랩 지원
@@ -431,7 +437,7 @@ def serialize_public_settings(
         "gofile_token": settings.get("gofile_token", ""),
         "gofile_proxy": settings.get("gofile_proxy", ""),
         "outbound_proxy_enabled": bool(settings.get("outbound_proxy_enabled", False)),
-        "outbound_proxy_mode": settings.get("outbound_proxy_mode", "always"),
+        "outbound_proxy_mode": settings.get("outbound_proxy_mode", "on_failure"),
         "outbound_proxy": settings.get("outbound_proxy", ""),
         "gdrive_cookie": settings.get("gdrive_cookie", ""),
         "gdrive_sid": settings.get("gdrive_sid", ""),

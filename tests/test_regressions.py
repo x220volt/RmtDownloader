@@ -4624,7 +4624,11 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             policy_http = HttpTransferPolicy.from_job(
                 job,
                 {"url": job.resolved_url, "filename": job.filename},
-                {"aria2_http_enabled": True, "outbound_proxy": "http://gluetun:8888"},
+                {
+                    "aria2_http_enabled": True,
+                    "outbound_proxy": "http://gluetun:8888",
+                    "outbound_proxy_mode": "always",
+                },
             )
             self.assertEqual(policy_http.request_kwargs.get("proxy"), "http://gluetun:8888")
             self.assertTrue(policy_http.use_aria2)
@@ -4632,7 +4636,11 @@ class GigaFileBundleResolverTests(unittest.TestCase):
             policy_socks = HttpTransferPolicy.from_job(
                 job,
                 {"url": job.resolved_url, "filename": job.filename},
-                {"aria2_http_enabled": True, "outbound_proxy": "socks5h://127.0.0.1:1080"},
+                {
+                    "aria2_http_enabled": True,
+                    "outbound_proxy": "socks5h://127.0.0.1:1080",
+                    "outbound_proxy_mode": "always",
+                },
             )
             self.assertEqual(
                 policy_socks.request_kwargs.get("proxy"), "socks5h://127.0.0.1:1080"
@@ -5066,7 +5074,10 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
         self.assertFalse(is_proxy_fallback_eligible_error(_req.exceptions.HTTPError("server error", response=resp_403)))
 
     def test_retry_job_resets_fallback_proxy_tried_flag(self):
+        import json as _json
         import tempfile
+        from pathlib import Path
+        import config as config_module
         from downloader.manager import DownloadJob, DownloadManager
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
@@ -5075,7 +5086,12 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
                 job = DownloadJob(
                     "https://example.com/retry.zip",
                     tmp_dir,
-                    options={"_fallback_proxy_tried": True, "_use_fallback_proxy": True},
+                    options={
+                        "_fallback_proxy_tried": True,
+                        "_use_fallback_proxy": True,
+                        "_fallback_proxy_applied": True,
+                        "proxy": "socks5h://warp:1080",
+                    },
                 )
                 job.status = "failed"
                 dm.jobs[job.id] = job
@@ -5083,8 +5099,30 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
                     self.assertTrue(dm.retry_job(job.id))
                 self.assertNotIn("_fallback_proxy_tried", job.options)
                 self.assertNotIn("_use_fallback_proxy", job.options)
+                self.assertNotIn("_fallback_proxy_applied", job.options)
+                self.assertNotIn("proxy", job.options)
             finally:
                 dm.stop()
+
+            # outbound_proxy_mode 키가 없는 구버전 settings.json 로드 시 'on_failure' 기본값 유지(상시 프록시 오적용 방지)
+            legacy_cfg = Path(tmp_dir) / "legacy_settings.json"
+            legacy_cfg.write_text(
+                _json.dumps(
+                    {
+                        "outbound_proxy_enabled": True,
+                        "outbound_proxy": "socks5h://127.0.0.1:40000",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(config_module, "CONFIG_FILE", legacy_cfg):
+                loaded = config_module.load_settings()
+                self.assertEqual(loaded["outbound_proxy_mode"], "on_failure")
+                self.assertEqual(config_module.get_active_always_proxy(loaded), "")
+                self.assertEqual(
+                    config_module.get_fallback_proxy(loaded),
+                    "socks5h://127.0.0.1:40000",
+                )
 
 
 if __name__ == "__main__":

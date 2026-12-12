@@ -483,6 +483,18 @@ class TeraBoxResolver(BaseResolver):
 
             if list_data.get("errno") != 0:
                 err_code = list_data.get("errno")
+                err_text = str(
+                    list_data.get("errmsg")
+                    or list_data.get("err_msg")
+                    or list_data.get("show_msg")
+                    or ""
+                ).strip()
+                if err_code == 460030 or "dragdrop" in err_text.lower():
+                    raise PermissionError(
+                        f"테라박스 서버가 보안 인증(캡차/dragdrop, errno: {err_code})을 요구하여 자동 조회가 차단되었습니다.\n"
+                        "웹 브라우저에서 테라박스 링크를 직접 열어 보안 인증을 완료하거나, "
+                        "전역 아웃바운드 프록시(WARP/VPN '항상 사용')를 사용 중이라면 '실패 시에만 사용' 또는 끄기로 변경한 뒤 다시 시도해 주세요."
+                    )
                 if not verified and pwd_candidates:
                     logger.info(
                         f"테라박스 추가 암호 인증 시도 중 (surl: {surl}, 후보군: {len(pwd_candidates)}개, 이전 errno: {err_code})"
@@ -526,6 +538,18 @@ class TeraBoxResolver(BaseResolver):
                     raise ValueError(
                         "테라박스 공유 링크가 만료되었거나 암호 인증이 필요합니다. "
                         "링크 뒤에 ?pwd=비밀번호 형태로 암호를 함께 입력해 주세요."
+                    )
+                err_text = str(
+                    list_data.get("errmsg")
+                    or list_data.get("err_msg")
+                    or list_data.get("show_msg")
+                    or ""
+                ).strip()
+                if err_code == 460030 or "dragdrop" in err_text.lower():
+                    raise PermissionError(
+                        f"테라박스 서버가 보안 인증(캡차/dragdrop, errno: {err_code})을 요구하여 자동 조회가 차단되었습니다.\n"
+                        "웹 브라우저에서 테라박스 링크를 직접 열어 보안 인증을 완료하거나, "
+                        "전역 아웃바운드 프록시(WARP/VPN '항상 사용')를 사용 중이라면 '실패 시에만 사용' 또는 끄기로 변경한 뒤 다시 시도해 주세요."
                     )
                 if err_code != 0:
                     logger.warning(f"테라박스 share/list 응답 오류 (errno: {err_code})")
@@ -685,8 +709,11 @@ class TeraBoxResolver(BaseResolver):
                 )
                 t_data = t_resp.json() if t_resp.ok else {}
 
-                # 만약 대상 폴더가 존재하지 않아 오류(errno 2 등) 발생 시 루트('/')로 재시도
-                if t_data.get("errno") != 0 and target_cloud_path != "/":
+                # 만약 대상 폴더가 존재하지 않아 오류(errno 2 등) 발생 시 루트('/')로 재시도 (보안 인증 460030은 제외)
+                if (
+                    t_data.get("errno") not in (0, 460030)
+                    and target_cloud_path != "/"
+                ):
                     logger.warning(
                         f"테라박스 폴더({target_cloud_path}) 저장 실패(errno={t_data.get('errno')}), 루트('/')로 재시도합니다."
                     )
@@ -724,7 +751,19 @@ class TeraBoxResolver(BaseResolver):
                         "source_service": "TeraBox (클라우드 저장)",
                     }
                 else:
-                    err_msg = t_data.get("show_msg") or f"오류 코드 {err_no}"
+                    raw_t_err = str(
+                        t_data.get("errmsg")
+                        or t_data.get("err_msg")
+                        or t_data.get("show_msg")
+                        or ""
+                    ).strip()
+                    if err_no == 460030 or "dragdrop" in raw_t_err.lower():
+                        raise PermissionError(
+                            f"테라박스 서버가 보안 인증(캡차/dragdrop, errno: {err_no})을 요구하여 클라우드 저장이 차단되었습니다.\n"
+                            "웹 브라우저에서 테라박스 로그인 상태로 보안 인증을 완료한 뒤 쿠키(ndus)를 갱신하거나, "
+                            "아웃바운드 프록시('항상 사용') 해제 또는 작업 방식을 'PC 직접 다운로드'로 전환해 시도해 주세요."
+                        )
+                    err_msg = raw_t_err or f"오류 코드 {err_no}"
                     raise ValueError(
                         f"내 테라박스에 저장 실패 ({err_msg}). 테라박스 계정 쿠키 유효성 또는 남은 용량을 확인해 주세요."
                     )

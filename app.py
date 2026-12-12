@@ -1906,7 +1906,7 @@ def update_settings():
     data.pop("gdrive_oauth_connected", None)
 
     if "outbound_proxy_mode" in data:
-        mode_val = str(data.get("outbound_proxy_mode") or "always").strip().lower()
+        mode_val = str(data.get("outbound_proxy_mode") or "on_failure").strip().lower()
         if mode_val not in ("always", "on_failure"):
             return jsonify(
                 {
