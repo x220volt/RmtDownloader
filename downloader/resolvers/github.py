@@ -240,7 +240,12 @@ class GitHubResolver(BaseResolver):
             "Accept": "*/*",
         }
         if referer:
-            headers["Referer"] = referer
+            safe_ref = referer
+            try:
+                safe_ref.encode("latin-1")
+            except UnicodeEncodeError:
+                safe_ref = quote(safe_ref, safe=":/?#[]@!$&'()*+,;=%-._~")
+            headers["Referer"] = safe_ref
 
         result: dict[str, Any] = {
             "url": dl_url,

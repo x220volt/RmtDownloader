@@ -11,7 +11,7 @@ import unicodedata
 from collections.abc import Mapping
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 
@@ -518,6 +518,19 @@ class DownloadTask:
                 )
             else:
                 req_headers["Cookie"] = self.cookies
+
+        # HTTP 헤더 값은 latin-1 인코딩만 허용되므로 비-ASCII 문자가 포함된 헤더(Referer 등)를 안전하게 퍼센트 인코딩
+        safe_req_headers: dict[str, str] = {}
+        for hk, hv in req_headers.items():
+            if hv is None:
+                continue
+            val_str = hv if isinstance(hv, str) else str(hv)
+            try:
+                val_str.encode("latin-1")
+            except UnicodeEncodeError:
+                val_str = quote(val_str, safe=":/?#[]@!$&'()*+,;=%-._~ ")
+            safe_req_headers[hk] = val_str
+        req_headers = safe_req_headers
 
         # 1. 요청 세션 및 재개할 임시 파일 확인
         def _build_session() -> requests.Session:

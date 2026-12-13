@@ -189,6 +189,45 @@ DOWNLOADABLE_EXTENSIONS = (
     ".cbr",
 )
 
+# 웹페이지 HTML 파싱 대상에서 제외해 DirectLinkResolver로 직행해야 할 텍스트/패치/문서 확장자
+NON_WEBPAGE_DIRECT_EXTENSIONS = (
+    ".txt",
+    ".pnach",
+    ".cht",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".json",
+    ".xml",
+    ".yaml",
+    ".yml",
+    ".csv",
+    ".tsv",
+    ".log",
+    ".nfo",
+    ".srt",
+    ".ass",
+    ".ssa",
+    ".smi",
+    ".sub",
+    ".vtt",
+    ".sav",
+    ".srm",
+    ".mcr",
+    ".mcd",
+    ".doc",
+    ".docx",
+    ".hwp",
+    ".hwpx",
+    ".rtf",
+    ".xls",
+    ".xlsx",
+    ".ppt",
+    ".pptx",
+    ".patch",
+    ".diff",
+)
+
 # 분할 압축 파일 확장자 정규식 (.z01~.z999, .r00~.r99, .s00~.s99, .a00~.a99, .001~.9999 등)
 SPLIT_ARCHIVE_REGEX = re.compile(
     r"\.(?:z\d{2,3}|r\d{2,3}|s\d{2,3}|a\d{2,3}|c\d{2,3}|\d{3,4})$",
@@ -449,6 +488,14 @@ def _html_to_lined_text(element) -> str:
     return clone.get_text()
 
 
+class _DirectFileResponse(Exception):
+    """WebPageResolver가 가져온 응답이 HTML 웹페이지가 아닌 직접 다운로드 파일일 때 전달하는 내부 신호."""
+
+    def __init__(self, resolved: dict):
+        super().__init__("direct file response")
+        self.resolved = resolved
+
+
 class WebPageResolver(BaseResolver):
     """커뮤니티 게시글이나 일반 웹페이지 내부에 포함된 다운로드 링크를 검출하여 해석하는 리졸버."""
 
@@ -461,8 +508,11 @@ class WebPageResolver(BaseResolver):
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return False
 
-        # 이미 명백한 바이너리 파일 확장자를 가진 직링크는 DirectResolver로 넘김
+        # 이미 명백한 바이너리/텍스트/문서 파일 확장자를 가진 직링크는 DirectResolver로 넘김
         if _has_downloadable_extension(url):
+            return False
+        path_lower = (parsed.path or "").lower()
+        if any(path_lower.endswith(ext) for ext in NON_WEBPAGE_DIRECT_EXTENSIONS):
             return False
         if "image.dcinside.com/download.php" in url.lower():
             return False
@@ -471,7 +521,6 @@ class WebPageResolver(BaseResolver):
         if any(host == h or host.endswith("." + h) for h in COMMUNITY_HOSTS):
             return True
 
-        path_lower = (parsed.path or "").lower()
         if path_lower.endswith((".html", ".htm", ".php", ".asp", ".aspx", ".jsp")):
             return True
 
@@ -487,7 +536,13 @@ class WebPageResolver(BaseResolver):
 
         return False
 
-    def _fetch_html(self, url: str, options: dict | None = None) -> tuple[str, str]:
+    def _fetch_html(
+        self,
+        url: str,
+        options: dict | None = None,
+        *,
+        detect_direct_file: bool = False,
+    ) -> tuple[str, str]:
         """대상 웹페이지의 HTML을 가져옵니다 (필요 시 네이버 블로그 프레임 추적 및 스텔스 브라우저 폴백)."""
         opts = options or {}
         headers = {
@@ -547,6 +602,33 @@ class WebPageResolver(BaseResolver):
                         need_browser = True
                     else:
                         resp.raise_for_status()
+                        if detect_direct_file:
+                            ct_low = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                            cd_low = (resp.headers.get("Content-Disposition") or "").lower()
+                            is_attachment = "attachment" in cd_low
+                            is_non_html = bool(ct_low) and ct_low not in (
+                                "text/html",
+                                "application/xhtml+xml",
+                            )
+                            if is_attachment or is_non_html:
+                                from ..engine import extract_filename_from_headers
+
+                                direct_fn = extract_filename_from_headers(
+                                    resp.headers, None
+                                ) or sanitize_filename(
+                                    unquote(urlparse(final_url).path.split("/")[-1])
+                                )
+                                direct_res: dict[str, object] = {
+                                    "url": final_url,
+                                    "filename": direct_fn or None,
+                                    "source_service": "Direct",
+                                }
+                                cl_val = resp.headers.get("Content-Length") or ""
+                                if cl_val.isdigit() and int(cl_val) > 0:
+                                    direct_res["size"] = int(cl_val)
+                                if opts.get("referer"):
+                                    direct_res["referer"] = str(opts["referer"])
+                                raise _DirectFileResponse(direct_res)
                         html_text = _decode_response_html(resp)
                         if is_kone and not _has_kone_content(html_text):
                             need_browser = True
@@ -572,6 +654,8 @@ class WebPageResolver(BaseResolver):
                                 if resp_inner.ok:
                                     html_text = _decode_response_html(resp_inner)
                                     final_url = resp_inner.url
+            except _DirectFileResponse:
+                raise
             except Exception as e:
                 logger.warning(
                     f"[WebPageResolver] 일반 HTTP 요청 실패 ({e}) -> 브라우저 폴백 시도"
@@ -597,6 +681,8 @@ class WebPageResolver(BaseResolver):
                 )
                 if browser_html:
                     html_text = browser_html
+            except _DirectFileResponse:
+                raise
             except Exception as e:
                 logger.warning(f"[WebPageResolver] 스텔스 브라우저 패치 실패: {e}")
 
@@ -624,7 +710,46 @@ class WebPageResolver(BaseResolver):
             if r.name not in ("WebPage Post", "Direct Link", "Tistory", "NaverCafe")
         ]
 
-        from ..url_helper import is_shortened_url, unshorten_url
+        from ..url_helper import (
+            is_shortened_url,
+            trim_url_trailing_prose,
+            unshorten_url,
+        )
+
+        _REFERENCE_CITATION_RE = re.compile(
+            r"(?:참고\s*(?:했|하였|하고|하셔|용|링크|문서|자료|페이지)|원본\s*출처|레퍼런스|\breference\b)",
+            re.IGNORECASE,
+        )
+
+        def _is_github_single_file_url(u: str) -> bool:
+            try:
+                p = urlparse(u)
+                h = (p.hostname or "").lower()
+                if h == "raw.githubusercontent.com":
+                    return True
+                if h in ("github.com", "www.github.com"):
+                    parts = [seg for seg in p.path.split("/") if seg]
+                    if len(parts) >= 4 and parts[2].lower() in ("blob", "raw"):
+                        return True
+            except Exception:
+                pass
+            return False
+
+        def _is_reference_citation_context(ctx: str) -> bool:
+            if not ctx:
+                return False
+            return bool(_REFERENCE_CITATION_RE.search(ctx))
+
+        def _find_line_context(full_text: str, target_url: str) -> str:
+            if not full_text or not target_url:
+                return ""
+            needle = target_url.split("?")[0].split("#")[0]
+            if len(needle) > 64:
+                needle = needle[:64]
+            for ln in full_text.splitlines():
+                if needle in ln:
+                    return ln.strip()
+            return ""
 
         def _is_cloud_service_url(u: str) -> bool:
             if not u:
@@ -651,6 +776,7 @@ class WebPageResolver(BaseResolver):
             name: str = "",
             pwd: str = "",
             extra_opts: dict | None = None,
+            is_reference: bool = False,
         ):
             u_clean = clean_url(u)
             if not u_clean:
@@ -685,6 +811,7 @@ class WebPageResolver(BaseResolver):
                     "url": u_clean,
                     "name": name,
                     "options": cand_opts,
+                    "_is_reference": is_reference,
                 }
             )
 
@@ -750,11 +877,14 @@ class WebPageResolver(BaseResolver):
                     ("#", "javascript:", "mailto:", "tel:")
                 ):
                     continue
-                full_href = normalize_obfuscated_cloud_urls(urljoin(page_url, raw_href))
+                full_href = trim_url_trailing_prose(
+                    normalize_obfuscated_cloud_urls(urljoin(page_url, raw_href))
+                )
 
-                # 주변 문맥(부모 블록 텍스트)에서 암호 탐색
+                # 주변 문맥(부모 블록 텍스트)에서 암호 및 참고/인용 문맥 탐색
                 parent_block = a.find_parent(["p", "div", "li", "td"]) or a
                 context_text = parent_block.get_text(" ", strip=True)
+                is_ref_ctx = _is_reference_citation_context(context_text)
                 ctx_pwd_m = PASSWORD_REGEX.search(context_text)
                 link_pwd = (
                     ctx_pwd_m.group(1).strip() if ctx_pwd_m else fallback_body_pwd
@@ -804,7 +934,12 @@ class WebPageResolver(BaseResolver):
                         explicit_name = path_leaf
 
                 if _is_cloud_service_url(full_href):
-                    _add_candidate(cloud_candidates, full_href, pwd=link_pwd)
+                    _add_candidate(
+                        cloud_candidates,
+                        full_href,
+                        pwd=link_pwd,
+                        is_reference=is_ref_ctx and _is_github_single_file_url(full_href),
+                    )
                 elif (
                     a.has_attr("download")
                     or explicit_name
@@ -817,7 +952,11 @@ class WebPageResolver(BaseResolver):
                             else ""
                         )
                         _add_candidate(
-                            direct_file_candidates, full_href, name=fn, pwd=link_pwd
+                            direct_file_candidates,
+                            full_href,
+                            name=fn,
+                            pwd=link_pwd,
+                            is_reference=is_ref_ctx and not a.has_attr("download"),
                         )
 
             # (b) 본문 텍스트 전체에서 URL, Base64 인코딩 링크, ttps:// 난독화 링크, 암호 추출
@@ -829,6 +968,8 @@ class WebPageResolver(BaseResolver):
                 tc_url = tc.get("url", "")
                 tc_opts = tc.get("options") or {}
                 tc_pwd = tc_opts.get("password") or fallback_body_pwd
+                tc_line_ctx = _find_line_context(body_text, tc_url)
+                tc_is_ref = _is_reference_citation_context(tc_line_ctx)
                 if _is_cloud_service_url(tc_url):
                     _add_candidate(
                         cloud_candidates,
@@ -836,6 +977,7 @@ class WebPageResolver(BaseResolver):
                         name=tc.get("name", ""),
                         pwd=tc_pwd,
                         extra_opts=tc_opts,
+                        is_reference=tc_is_ref and _is_github_single_file_url(tc_url),
                     )
                 elif _has_downloadable_extension(tc_url) and not _is_image_url_or_name(
                     tc_url
@@ -846,6 +988,7 @@ class WebPageResolver(BaseResolver):
                         name=tc.get("name", ""),
                         pwd=tc_pwd,
                         extra_opts=tc_opts,
+                        is_reference=tc_is_ref,
                     )
 
             # (c) 줄바꿈으로 쪼개진 멀티라인 Base64 블록(aHR0cHM6, bWFnbmV0 등) 추가 탐지
@@ -992,7 +1135,16 @@ class WebPageResolver(BaseResolver):
         # 릴리스 태그 페이지가 모든 에셋을 포함하므로 중복 다운로드를 방지하기 위해 태그 페이지를 우선 유지
         from ..url_helper import is_github_release_asset_of_tag
 
-        raw_candidates = cloud_candidates + direct_file_candidates
+        # 전용 파일 호스팅/릴리스 클라우드 링크를 단일 GitHub blob/raw 파일 링크보다 우선 배치
+        primary_cloud = [
+            c for c in cloud_candidates if not _is_github_single_file_url(c.get("url", ""))
+        ]
+        github_single_files = [
+            c for c in cloud_candidates if _is_github_single_file_url(c.get("url", ""))
+        ]
+        has_primary_download = bool(primary_cloud)
+
+        raw_candidates = primary_cloud + github_single_files + direct_file_candidates
         tag_urls = [
             c["url"]
             for c in raw_candidates
@@ -1001,6 +1153,11 @@ class WebPageResolver(BaseResolver):
         filtered_candidates = []
         for c in raw_candidates:
             c_url = c.get("url", "")
+            if has_primary_download and c.get("_is_reference"):
+                logger.info(
+                    f"[WebPageResolver] 주요 클라우드 다운로드 링크가 존재하므로 본문 참고용 인용 링크 제외: {c_url}"
+                )
+                continue
             if "/releases/download/" in c_url.lower():
                 if any(
                     is_github_release_asset_of_tag(c_url, t_url) for t_url in tag_urls
@@ -1009,6 +1166,7 @@ class WebPageResolver(BaseResolver):
                         f"[WebPageResolver] 릴리스 태그 페이지가 이미 존재하므로 중복 에셋 링크 제외: {c_url}"
                     )
                     continue
+            c.pop("_is_reference", None)
             filtered_candidates.append(c)
 
         return post_title, filtered_candidates
@@ -1135,6 +1293,8 @@ class WebPageResolver(BaseResolver):
                     resolved["extra_jobs"] = extra_jobs
 
                 return resolved
+            except _DirectFileResponse:
+                raise
             except Exception as e:
                 logger.warning(
                     f"[WebPageResolver] 후보 링크 해석 실패 ({cand_url}): {e}"
@@ -1153,5 +1313,10 @@ class WebPageResolver(BaseResolver):
         )
 
     def resolve(self, url: str, options: dict | None = None) -> dict:
-        html_text, final_url = self._fetch_html(url, options=options)
+        try:
+            html_text, final_url = self._fetch_html(
+                url, options=options, detect_direct_file=True
+            )
+        except _DirectFileResponse as direct_sig:
+            return direct_sig.resolved
         return self.resolve_from_html(html_text, final_url, options=options)

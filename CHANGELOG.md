@@ -4,6 +4,16 @@
 
 ---
 
+## [v0.2.14] - 2026-12-13
+- **🔎 게시글 자동링크 깨짐(`%C2%A0`·짝 없는 괄호/조사) 정제 및 참고용 인용 링크 필터링 (`downloader/url_helper.py`, `downloader/resolvers/webpage.py`, `downloader/engine.py`, `downloader/resolvers/github.py`)**:
+  - 에디터 자동링크가 URL 뒤에 붙은 괄호·조사·`&nbsp;(%C2%A0)` 문장까지 `href`로 흡수해 `404` 오류 및 중복 작업을 만들던 문제를 `trim_url_trailing_prose()`로 정제 *(균형 괄호 파일명은 보존)*.
+  - `Referer` 등 HTTP 요청 헤더에 비-ASCII 문자가 포함되어도 `'latin-1' codec can't encode` 예외 없이 퍼센트 인코딩되도록 보강.
+  - 전용 클라우드 링크를 GitHub 단일 파일(`blob`/`raw`)보다 우선 배치하고, 주요 클라우드 다운로드가 존재하는 게시글에서는 `참고했습니다`/`참고하고` 등 인용 문맥의 보조 링크를 자동 제외.
+- **📄 `.txt`·`.pnach` 등 직접 파일 및 비-HTML 응답 `WebPageResolver` 오인식 수정 (`downloader/resolvers/webpage.py`)**:
+  - `github.io` 등 정적 호스팅 도메인의 `.txt`, `.pnach`, `.cht`, `.ini`, `.json`, `.nfo`, `.srt` 등 직접 파일 URL을 `WebPageResolver`가 가로채 HTML 게시글로 파싱하려던 문제를 수정하고, 확장자가 없는 URL이라도 비-HTML(`text/plain`, `attachment` 등) 응답이면 즉시 직링크 다운로드로 전환하도록 보강.
+
+---
+
 ## [v0.2.13] - 2026-12-13
 - **📄 HTML 파일 다운로드 허용 전역 설정 추가 (`config.py`, `app.py`, `downloader/transfer_policy.py`, `downloader/manager.py`, `templates/index.html`, `static/js/app.js`)**:
   - 웹 대시보드 **⚙️ 설정 → 기본/다운로드 설정**에 **`📄 HTML 파일 다운로드 허용 (웹 패처 .html 등 차단 해제)`**(`allow_html_downloads`, 기본 `false`) 옵션을 추가해, HTML 형식의 웹 패처·문서 파일을 차단 없이 즉시 저장할 수 있도록 지원 *(기본값 해제 시 기존 HTML 차단 및 개별 `⚡ 강제 다운로드` 동작 유지)*.

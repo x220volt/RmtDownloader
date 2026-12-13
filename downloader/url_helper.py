@@ -433,6 +433,93 @@ PASSWORD_REGEX = re.compile(
 )
 
 
+def trim_url_trailing_prose(url: str) -> str:
+    """URL 끝에 잘못 붙은 NBSP(%C2%A0) 문장, 짝 없는 닫는 괄호()[]{} 및 뒤따르는 조사/구두점을 제거합니다.
+
+    정상적인 균형 괄호(예: Game_(Japan).zip)는 보존합니다.
+    """
+    if not url or not isinstance(url, str):
+        return ""
+    s = url.strip()
+    if not s.lower().startswith(("http://", "https://")):
+        return s.rstrip(".,;!?'\"<>\\")
+
+    # 네이버 카페/블로그 에디터 자동링크가 &nbsp;(%C2%A0) 뒤 문장까지 href로 흡수한 경우 절단
+    nbsp_m = re.search(r"%c2%a0", s, re.IGNORECASE)
+    if nbsp_m:
+        s = s[: nbsp_m.start()]
+
+    # scheme://host 이후 구간에서 짝 없는 닫는 괄호 (), [], {} (문자 및 %29/%5D/%7D 인코딩 포함) 탐지
+    scheme_end = s.find("://")
+    if scheme_end != -1:
+        path_start = s.find("/", scheme_end + 3)
+        if path_start == -1:
+            path_start = len(s)
+        counts = {"(": 0, "[": 0, "{": 0}
+        i = path_start
+        n = len(s)
+        cut_at: int | None = None
+        while i < n:
+            ch = s[i]
+            if ch == "%" and i + 2 < n:
+                pct = s[i : i + 3].upper()
+                if pct == "%28":
+                    counts["("] += 1
+                    i += 3
+                    continue
+                if pct == "%29":
+                    if counts["("] == 0:
+                        cut_at = i
+                        break
+                    counts["("] -= 1
+                    i += 3
+                    continue
+                if pct == "%5B":
+                    counts["["] += 1
+                    i += 3
+                    continue
+                if pct == "%5D":
+                    if counts["["] == 0:
+                        cut_at = i
+                        break
+                    counts["["] -= 1
+                    i += 3
+                    continue
+                if pct == "%7B":
+                    counts["{"] += 1
+                    i += 3
+                    continue
+                if pct == "%7D":
+                    if counts["{"] == 0:
+                        cut_at = i
+                        break
+                    counts["{"] -= 1
+                    i += 3
+                    continue
+            if ch in counts:
+                counts[ch] += 1
+            elif ch == ")":
+                if counts["("] == 0:
+                    cut_at = i
+                    break
+                counts["("] -= 1
+            elif ch == "]":
+                if counts["["] == 0:
+                    cut_at = i
+                    break
+                counts["["] -= 1
+            elif ch == "}":
+                if counts["{"] == 0:
+                    cut_at = i
+                    break
+                counts["{"] -= 1
+            i += 1
+        if cut_at is not None:
+            s = s[:cut_at]
+
+    return s.rstrip(".,;!?'\"<>\\")
+
+
 def extract_urls_and_passwords_from_text(text: str) -> list[tuple[str, str]]:
     """
     텍스트 내에 포함된 모든 URL과 각 URL에 대응되는 비밀번호/추출코드를 순서대로 추출합니다.
@@ -448,7 +535,7 @@ def extract_urls_and_passwords_from_text(text: str) -> list[tuple[str, str]]:
 
     results = []
     for i, m in enumerate(matches):
-        raw_u = m.group(0).rstrip(".,;!?'\"<>)]}")
+        raw_u = trim_url_trailing_prose(m.group(0))
 
         # 해당 URL 주변 텍스트 범위 (이전 URL 끝 ~ 다음 URL 시작)
         prev_end = matches[i - 1].end() if i > 0 else 0

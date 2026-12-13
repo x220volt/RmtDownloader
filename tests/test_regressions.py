@@ -5385,6 +5385,118 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
         )
         self.assertTrue(pol_on.request_kwargs["allow_html"])
 
+    def test_url_trailing_prose_trim_and_webpage_reference_filtering(self):
+        """네이버 카페 자동링크 %C2%A0·짝 없는 괄호/조사 정제, 비-ASCII Referer 인코딩 및 참고 링크 필터링 검증."""
+        from downloader.resolvers.github import GitHubResolver
+        from downloader.resolvers.webpage import WebPageResolver
+        from downloader.url_helper import clean_url, trim_url_trailing_prose
+
+        # 1. %29%EB%A5%BC%C2%A0... 및 )를 정제 + 균형 괄호 보존
+        broken_href = (
+            "https://github.com/PCSX2/pcsx2_patches/blob/main/patches/"
+            "SLUS-20336_015CB6F4.pnach%29%EB%A5%BC%C2%A0%EC%B0%B8%EA%B3%A0%ED%96%88%EC%8A%B5%EB%8B%88%EB%8B%A4."
+        )
+        broken_text = (
+            "https://github.com/PCSX2/pcsx2_patches/blob/main/patches/"
+            "SLUS-20336_015CB6F4.pnach)를"
+        )
+        expected_clean = (
+            "https://github.com/PCSX2/pcsx2_patches/blob/main/patches/"
+            "SLUS-20336_015CB6F4.pnach"
+        )
+        self.assertEqual(trim_url_trailing_prose(broken_href), expected_clean)
+        self.assertEqual(trim_url_trailing_prose(broken_text), expected_clean)
+        self.assertEqual(clean_url(broken_href), expected_clean)
+        self.assertEqual(clean_url(broken_text), expected_clean)
+
+        balanced_url = "https://example.com/files/Game_(Japan)_(Rev_1).zip"
+        self.assertEqual(trim_url_trailing_prose(balanced_url), balanced_url)
+        self.assertEqual(
+            trim_url_trailing_prose(f"{balanced_url})를"),
+            balanced_url,
+        )
+
+        # 2. GitHubResolver Referer 비-ASCII 문자 latin-1 안전 인코딩
+        gh_res = GitHubResolver()._build_direct_result(
+            "https://raw.githubusercontent.com/o/r/main/a.pnach",
+            "a.pnach",
+            repo="r",
+            referer="https://github.com/o/r/blob/main/한글파일.pnach",
+        )
+        gh_res["headers"]["Referer"].encode("latin-1")
+
+        # 3. 주요 클라우드 링크(Google Drive)가 있는 게시글에서는 참고 인용 링크(.pnach / .pdf) 제외
+        sample_html = f"""
+        <html><body><article>
+          <h1>스파이더맨 한글패치</h1>
+          <p>(<a href="{broken_href}">{broken_text}</a>)를 참고했습니다. 이 누적판에는 보정을 추가했습니다.</p>
+          <p>(<a href="https://manuals.plus/m/abc123.pdf%29.%C2%A0%EC%84%A4%EB%AA%85">https://manuals.plus/m/abc123.pdf</a>). 메뉴 설명을 참고하고 대조했습니다.</p>
+          <p><a href="https://drive.google.com/file/d/1h29jqeLV0gylbzsX12POvQWunJbeLVCX/view?usp=sharing">SpiderMan_KO_R20.zip</a></p>
+        </article></body></html>
+        """
+        _, cands = WebPageResolver().extract_candidates_from_html(
+            sample_html, "https://cafe.naver.com/py2jin/14436"
+        )
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(
+            cands[0]["url"],
+            "https://drive.google.com/file/d/1h29jqeLV0gylbzsX12POvQWunJbeLVCX/view?usp=sharing",
+        )
+
+        # 4. 다른 주요 클라우드 링크가 없을 때는 정제된 단일 .pnach 링크를 중복 없이 정상 추출
+        only_ref_html = f"""
+        <html><body><article>
+          <h1>와이드스크린 패치</h1>
+          <p>(<a href="{broken_href}">{broken_text}</a>)를 참고했습니다.</p>
+        </article></body></html>
+        """
+        _, cands_only = WebPageResolver().extract_candidates_from_html(
+            only_ref_html, "https://cafe.naver.com/py2jin/99999"
+        )
+        self.assertEqual(len(cands_only), 1)
+        self.assertEqual(cands_only[0]["url"], expected_clean)
+
+    def test_webpage_resolver_delegates_direct_txt_and_non_html_files(self):
+        """github.io 등의 .txt/.pnach 직접 파일은 WebPageResolver가 가로채지 않고 DirectLinkResolver로 넘겨야 하며, 확장자 없는 non-HTML 응답도 직링크로 반환해야 함."""
+        from downloader.resolvers.dispatcher import default_dispatcher
+        from downloader.resolvers.webpage import WebPageResolver
+
+        wp = WebPageResolver()
+        txt_url = "https://nyangpunch123.github.io/super-hero-sakusen-korean-patch/readme-09-dialogue.txt"
+        self.assertFalse(wp.can_handle(txt_url))
+        self.assertFalse(wp.can_handle("https://example.github.io/patches/SLUS-20336.pnach"))
+        self.assertTrue(wp.can_handle("https://nyangpunch123.github.io/super-hero-sakusen-korean-patch/"))
+
+        matched = next(
+            (r.name for r in default_dispatcher.resolvers if r.can_handle(txt_url)),
+            None,
+        )
+        self.assertEqual(matched, "Direct Link")
+
+        # 확장자가 없는 URL이 text/plain을 반환해도 WebPageResolver.resolve()가 직링크로 안전하게 반환해야 함
+        fake_resp = MagicMock(
+            status_code=200,
+            ok=True,
+            url="https://example.github.io/project/readme",
+            headers={
+                "Content-Type": "text/plain; charset=utf-8",
+                "Content-Length": "1234",
+            },
+            text="Korean patch readme text",
+        )
+        fake_resp.raise_for_status.return_value = None
+        fake_session = MagicMock()
+        fake_session.__enter__.return_value = fake_session
+        fake_session.__exit__.return_value = None
+        fake_session.headers = {}
+        fake_session.get.return_value = fake_resp
+
+        with patch("downloader.resolvers.webpage.requests.Session", return_value=fake_session):
+            res = wp.resolve("https://example.github.io/project/readme")
+        self.assertEqual(res["url"], "https://example.github.io/project/readme")
+        self.assertEqual(res["source_service"], "Direct")
+        self.assertEqual(res["size"], 1234)
+
 
 if __name__ == "__main__":
     unittest.main()
