@@ -57,6 +57,17 @@ const interceptDownloadsCheck = document.getElementById("interceptDownloadsCheck
 const interceptDownloadsMode = document.getElementById("interceptDownloadsMode");
 const interceptDownloadsScope = document.getElementById("interceptDownloadsScope");
 const interceptScopeGroup = document.getElementById("interceptScopeGroup");
+const quickInterceptToggle = document.getElementById("quickInterceptToggle");
+const quickInterceptText = document.getElementById("quickInterceptText");
+
+function syncQuickInterceptUI(enabled) {
+  if (!quickInterceptToggle) return;
+  const on = enabled !== false;
+  quickInterceptToggle.classList.toggle("active", on);
+  if (quickInterceptText) {
+    quickInterceptText.textContent = on ? "🧲 가로채기 ON" : "🧲 가로채기 OFF";
+  }
+}
 const testConnBtn = document.getElementById("testConnBtn");
 const saveSettingsBtn = document.getElementById("saveSettingsBtn");
 const testResult = document.getElementById("testResult");
@@ -455,7 +466,21 @@ function setupEventListeners() {
       if (interceptScopeGroup) {
         interceptScopeGroup.style.display = interceptDownloadsCheck.checked ? "" : "none";
       }
+      syncQuickInterceptUI(interceptDownloadsCheck.checked);
       setStorageConfig({ interceptDownloads: interceptDownloadsCheck.checked });
+    });
+  }
+  if (quickInterceptToggle) {
+    quickInterceptToggle.addEventListener("click", () => {
+      const nextState = !quickInterceptToggle.classList.contains("active");
+      syncQuickInterceptUI(nextState);
+      if (interceptDownloadsCheck) {
+        interceptDownloadsCheck.checked = nextState;
+      }
+      if (interceptScopeGroup) {
+        interceptScopeGroup.style.display = nextState ? "" : "none";
+      }
+      setStorageConfig({ interceptDownloads: nextState });
     });
   }
   if (interceptDownloadsMode) {
@@ -625,6 +650,7 @@ async function loadSettings() {
   if (interceptDownloadsCheck) {
     interceptDownloadsCheck.checked = config.interceptDownloads !== false;
   }
+  syncQuickInterceptUI(config.interceptDownloads !== false);
   if (interceptDownloadsMode) {
     interceptDownloadsMode.value = config.interceptDownloadsMode === "auto" ? "auto" : "confirm";
   }

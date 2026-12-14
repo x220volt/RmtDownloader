@@ -982,6 +982,49 @@ body {
   margin-left: 20px;
 }
 
+.quick-intercept-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.55);
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+
+.quick-intercept-pill .pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #64748b;
+}
+
+.quick-intercept-pill.active {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.quick-intercept-pill.active .pill-dot {
+  background: #10b981;
+}
+
+.settings-section-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  letter-spacing: 0.03em;
+  padding-bottom: 4px;
+  margin-top: 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+}
+
 .form-row {
   display: flex;
   gap: 6px;

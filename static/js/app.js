@@ -6,6 +6,8 @@
 // 전역 상태
 let jobsMap = new Map();
 let currentTab = 'active'; // 'active', 'completed', 'all'
+let currentSourceFilter = 'all'; // 'all', 'auto', 'manual'
+let currentJobSearch = '';
 let currentPage = 1;
 let pageSize = 10;
 let sseSource = null;
@@ -523,7 +525,36 @@ function buildJobGroups(jobs) {
 
 function renderJobs() {
   jobsList.innerHTML = '';
-  const filtered = getFilteredJobs();
+  let filtered = getFilteredJobs();
+  if (currentSourceFilter !== 'all') {
+    filtered = filtered.filter((group) => {
+      const members = group.isGroup ? (group.jobs || []) : [group.primary];
+      const isAutoGroup = members.some((j) => Boolean(j && (j.is_auto || j.download_type === 'auto')));
+      return currentSourceFilter === 'auto' ? isAutoGroup : !isAutoGroup;
+    });
+  }
+  const q = currentJobSearch.trim().toLowerCase();
+  if (q) {
+    filtered = filtered.filter((group) => {
+      const members = group.isGroup ? (group.jobs || []) : [group.primary];
+      const hay = members
+        .map((j) =>
+          [
+            j && j.filename,
+            j && j.source_title,
+            j && j.subfolder,
+            j && j.download_dir,
+            j && j.original_url,
+            j && j.service_name,
+          ]
+            .filter(Boolean)
+            .join(' ')
+        )
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }
   const totalItems = filtered.length;
   const totalPages = Math.ceil(totalItems / pageSize) || 1;
 
@@ -1371,6 +1402,11 @@ function updateJobCounts() {
 
   if (clearCompletedBtn) clearCompletedBtn.disabled = (rawCompletedCount === 0);
   if (clearFailedBtn) clearFailedBtn.disabled = (rawFailedCount === 0);
+  const retryAllFailedBtn = document.getElementById('retryAllFailedBtn');
+  if (retryAllFailedBtn) {
+    const failedOnlyCount = Object.values(jobsMap).filter((j) => j && j.status === 'failed').length;
+    retryAllFailedBtn.disabled = (failedOnlyCount === 0);
+  }
 
   recalcSpeedAndActive();
   if (statCompleted) statCompleted.textContent = `${completedCount}개`;
@@ -2723,6 +2759,7 @@ window.downloadKonePost = async function (url, title, id) {
 // ==========================================
 let _watcherTemplatesCache = [];
 let _watcherPluginsBound = false;
+const _expandedWatcherPluginIds = new Set();
 
 function _escapeAttr(str) {
   return String(str == null ? '' : str)
@@ -3010,22 +3047,26 @@ function _renderWatcherPluginCard(item) {
   const detailParser = (m.detail && m.detail.parser) || 'html';
   const badgeColor = st.is_checking ? '#f59e0b' : enabled ? '#10b981' : '#64748b';
   const statusMsg = lastSt.message || (enabled ? '감시 활성화됨' : '대기 중');
+  const isExpanded = _expandedWatcherPluginIds.has(pid);
 
   const fieldsHtml = schema
     .map((f) => {
       const val = cfg[f.key] !== undefined ? cfg[f.key] : (f.default !== undefined ? f.default : '');
       const ftype = f.type || 'text';
+      const isFullWidth = f.key === 'board_url' || f.key === 'cookie' || ftype === 'url' || ftype === 'password';
+      const spanStyle = isFullWidth ? 'grid-column: 1 / -1;' : '';
       if (ftype === 'checkbox') {
         return `
-          <label class="form-label" style="display:flex; align-items:center; gap:8px; cursor:pointer; margin:4px 0;">
+          <label class="form-label" style="${spanStyle} display:flex; align-items:center; gap:7px; cursor:pointer; margin:2px 0; align-self:end; padding:6px 0;">
             <input type="checkbox" data-wp-field="${_escapeAttr(f.key)}" ${val ? 'checked' : ''} style="accent-color: var(--accent-primary); width: 15px; height: 15px;">
-            <span style="color:#e2e8f0; font-size:0.84rem;">${_escapeAttr(f.label || f.key)}</span>
+            <span style="color:#e2e8f0; font-size:0.8rem;">${_escapeAttr(f.label || f.key)}</span>
           </label>`;
       }
       return `
-        <div class="form-group" style="margin-bottom:8px;">
-          <label class="form-label" style="font-size:0.8rem;">${_escapeAttr(f.label || f.key)}</label>
+        <div class="form-group" style="${spanStyle} margin-bottom:0;">
+          <label class="form-label" style="font-size:0.75rem; margin-bottom:3px;">${_escapeAttr(f.label || f.key)}</label>
           <input type="${_escapeAttr(ftype)}" class="form-input" data-wp-field="${_escapeAttr(f.key)}"
+            style="font-size:0.8rem; padding:6px 9px;"
             value="${_escapeAttr(val)}"
             placeholder="${_escapeAttr(f.placeholder || '')}"
             ${f.min !== undefined ? `min="${_escapeAttr(f.min)}"` : ''}
@@ -3035,20 +3076,25 @@ function _renderWatcherPluginCard(item) {
     .join('');
 
   const wm = st.last_checked_post;
+  const wmSummaryText = wm
+    ? `${wm.title}${wm.checked_at ? ` (${wm.checked_at})` : ''}`
+    : '기준점 미설정';
+  const baseFolderLabel = cfg.base_subfolder ? `📁 ${cfg.base_subfolder}` : '📁 루트';
+
   const wmHtml = wm
     ? `<a href="${_escapeAttr(wm.url)}" target="_blank" rel="noopener noreferrer" style="color:#e2e8f0; font-weight:600; text-decoration:none;">${_escapeAttr(wm.title)}</a>` +
-      `<div style="font-size:0.74rem; color:#94a3b8; margin-top:2px;">확인 시각: ${_escapeAttr(wm.checked_at || '-')} · ${_escapeAttr(wm.message || '')}</div>`
-    : '아직 확인된 게시글 기준점이 없습니다. <strong>⚡ 지금 즉시 확인</strong> 또는 <strong>📌 기준점 재설정</strong>을 눌러주세요.';
+      `<div style="font-size:0.73rem; color:#94a3b8; margin-top:2px;">확인 시각: ${_escapeAttr(wm.checked_at || '-')} · ${_escapeAttr(wm.message || '')}</div>`
+    : '아직 확인된 게시글 기준점이 없습니다. <strong>⚡ 확인</strong> 또는 <strong>📌 기준점 재설정</strong>을 눌러주세요.';
 
   const logs = Array.isArray(st.recent_logs) ? st.recent_logs : [];
   const logsHtml = logs.length
-    ? `<div style="margin-top:10px;">
-         <div style="font-size:0.74rem; font-weight:700; color:#94a3b8; margin-bottom:4px;">📋 최근 처리 내역 (${logs.length}건)</div>
-         <div style="max-height:130px; overflow-y:auto; font-size:0.74rem; background:rgba(0,0,0,0.3); border-radius:var(--radius-sm); border:1px solid rgba(255,255,255,0.06); padding:6px 10px;">
+    ? `<div style="margin-top:8px;">
+         <div style="font-size:0.73rem; font-weight:700; color:#94a3b8; margin-bottom:4px;">📋 최근 처리 내역 (${logs.length}건)</div>
+         <div style="max-height:115px; overflow-y:auto; font-size:0.73rem; background:rgba(0,0,0,0.3); border-radius:var(--radius-sm); border:1px solid rgba(255,255,255,0.06); padding:5px 9px;">
            ${logs
              .map((lg) => {
                const icon = lg.status === 'success' ? '✅' : lg.status === 'failed' ? '❌' : lg.status === 'filtered' ? '🚫' : '📄';
-               return `<div style="padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.04); display:flex; justify-content:space-between; gap:8px;">
+               return `<div style="padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.04); display:flex; justify-content:space-between; gap:8px;">
                  <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${icon} <a href="${_escapeAttr(lg.url)}" target="_blank" rel="noopener noreferrer" style="color:#e2e8f0; text-decoration:none;">${_escapeAttr(lg.title)}</a></span>
                  <span style="color:#94a3b8; white-space:nowrap;">${_escapeAttr(lg.message || '')} (${_escapeAttr(lg.time || '')})</span>
                </div>`;
@@ -3060,49 +3106,59 @@ function _renderWatcherPluginCard(item) {
 
   return `
     <div class="watcher-plugin-card" data-plugin-id="${_escapeAttr(pid)}"
-      style="background: rgba(0,0,0,0.25); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid rgba(255,255,255,0.06);">
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; margin:0;">
-            <input type="checkbox" data-wp-toggle="${_escapeAttr(pid)}" ${enabled ? 'checked' : ''} style="accent-color: var(--accent-primary); width: 16px; height: 16px;">
-            <strong style="color:#fff; font-size:0.92rem;">${_escapeAttr(m.name || pid)}</strong>
-          </label>
-          <span style="font-size:0.7rem; padding:2px 6px; border-radius:999px; background:rgba(56,189,248,0.15); color:#38bdf8;">v${_escapeAttr(m.version || '1.0.0')}</span>
-          <span style="font-size:0.7rem; padding:2px 6px; border-radius:999px; background:rgba(148,163,184,0.15); color:#cbd5e1;">${_escapeAttr(listParser)} / ${_escapeAttr(detailParser)}</span>
-        </div>
-        <div style="display:flex; gap:6px;">
-          <a href="/api/watcher-plugins/${encodeURIComponent(pid)}/export" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 8px; text-decoration:none;">⬇ JSON</a>
-          <button type="button" class="btn btn-secondary" data-wp-delete="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 8px; color:#fca5a5;">🗑 삭제</button>
-        </div>
-      </div>
-
-      ${m.description ? `<div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:10px;">${_escapeAttr(m.description)}</div>` : ''}
-
-      <div class="wp-fields-grid">${fieldsHtml}</div>
-
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06);">
-        <div style="font-size:0.8rem; color:var(--text-muted);">
-          <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${badgeColor}; margin-right:6px;"></span>
-          <span>${_escapeAttr(statusMsg)}</span>
-        </div>
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary" data-wp-save="${_escapeAttr(pid)}" style="font-size:0.78rem; padding:5px 11px;">💾 설정 저장</button>
-          <button type="button" class="btn btn-secondary" data-wp-check="${_escapeAttr(pid)}" style="font-size:0.78rem; padding:5px 11px;">⚡ 지금 즉시 확인</button>
-        </div>
-      </div>
-
-      <div style="margin-top:10px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:var(--radius-sm); padding:9px 11px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
-          <span style="font-size:0.75rem; font-weight:700; color:#34d399;">📌 감시 기준점 (마지막 확인 글)</span>
-          <div style="display:flex; gap:5px;">
-            <button type="button" class="btn btn-secondary" data-wp-rescan="${_escapeAttr(pid)}" style="font-size:0.7rem; padding:2px 7px;">🔁 최신 글 다시 스캔</button>
-            <button type="button" class="btn btn-secondary" data-wp-reset="${_escapeAttr(pid)}" style="font-size:0.7rem; padding:2px 7px;">📌 기준점 재설정</button>
+      style="background: rgba(0,0,0,0.25); border: 1px solid ${enabled ? 'rgba(16,185,129,0.35)' : 'var(--border-color)'}; border-radius: var(--radius-sm); overflow: hidden;">
+      <!-- 컴팩트 요약 헤더 (항상 표시) -->
+      <div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 5px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; min-width:0;">
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; margin:0;">
+              <input type="checkbox" data-wp-toggle="${_escapeAttr(pid)}" ${enabled ? 'checked' : ''} style="accent-color: var(--accent-primary); width: 15px; height: 15px;">
+              <strong style="color:#fff; font-size:0.88rem;">${_escapeAttr(m.name || pid)}</strong>
+            </label>
+            <span style="font-size:0.68rem; padding:1px 6px; border-radius:999px; background:rgba(56,189,248,0.15); color:#38bdf8;">v${_escapeAttr(m.version || '1.0.0')}</span>
+            <span style="font-size:0.72rem; color:var(--text-muted); display:inline-flex; align-items:center; gap:5px;">
+              <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${badgeColor};"></span>
+              <span>${_escapeAttr(statusMsg)}</span>
+            </span>
+          </div>
+          <div style="display:flex; gap:5px; align-items:center; flex-shrink:0;">
+            <button type="button" class="btn btn-secondary" data-wp-check="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 8px;" title="지금 즉시 새 글 확인">⚡ 확인</button>
+            <button type="button" class="btn btn-secondary" data-wp-expand="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 9px;">${isExpanded ? '접기 ▲' : '⚙ 설정 ▼'}</button>
+            <a href="/api/watcher-plugins/${encodeURIComponent(pid)}/export" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 7px; text-decoration:none;" title="JSON 내보내기">⬇</a>
+            <button type="button" class="btn btn-secondary" data-wp-delete="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 7px; color:#fca5a5;" title="플러그인 삭제">🗑</button>
           </div>
         </div>
-        <div style="font-size:0.8rem; color:#e2e8f0; line-height:1.45;">${wmHtml}</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:0.73rem; color:#94a3b8; padding-left:21px;">
+          <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${_escapeAttr(wmSummaryText)}">📌 ${_escapeAttr(wmSummaryText)}</span>
+          <span style="white-space:nowrap; flex-shrink:0; color:#cbd5e1;">${_escapeAttr(baseFolderLabel)} · ${_escapeAttr(listParser)}</span>
+        </div>
       </div>
 
-      ${logsHtml}
+      <!-- 상세 설정 및 로그 (아코디언 펼침 영역) -->
+      <div class="wp-card-body" style="display:${isExpanded ? 'block' : 'none'}; padding: 10px 12px 12px; border-top: 1px solid rgba(255,255,255,0.07); background: rgba(0,0,0,0.18);">
+        ${m.description ? `<div style="font-size:0.75rem; color:var(--text-muted); margin-bottom:8px;">${_escapeAttr(m.description)}</div>` : ''}
+
+        <div class="wp-fields-grid" style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px;">
+          ${fieldsHtml}
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:6px; flex-wrap:wrap; margin-top:10px;">
+          <button type="button" class="btn btn-primary" data-wp-save="${_escapeAttr(pid)}" style="font-size:0.78rem; padding:5px 12px;">💾 설정 저장</button>
+        </div>
+
+        <div style="margin-top:9px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:var(--radius-sm); padding:8px 10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:3px;">
+            <span style="font-size:0.74rem; font-weight:700; color:#34d399;">📌 감시 기준점 (마지막 확인 글)</span>
+            <div style="display:flex; gap:5px;">
+              <button type="button" class="btn btn-secondary" data-wp-rescan="${_escapeAttr(pid)}" style="font-size:0.7rem; padding:2px 7px;">🔁 최신 글 다시 스캔</button>
+              <button type="button" class="btn btn-secondary" data-wp-reset="${_escapeAttr(pid)}" style="font-size:0.7rem; padding:2px 7px;">📌 기준점 재설정</button>
+            </div>
+          </div>
+          <div style="font-size:0.78rem; color:#e2e8f0; line-height:1.4;">${wmHtml}</div>
+        </div>
+
+        ${logsHtml}
+      </div>
     </div>`;
 }
 
@@ -3152,6 +3208,21 @@ function _bindWatcherPluginCardEvents(listEl) {
       });
     }
 
+    const expandBtn = cardEl.querySelector('[data-wp-expand]');
+    const bodyEl = cardEl.querySelector('.wp-card-body');
+    if (expandBtn && bodyEl) {
+      expandBtn.addEventListener('click', () => {
+        const open = bodyEl.style.display !== 'none';
+        bodyEl.style.display = open ? 'none' : 'block';
+        expandBtn.textContent = open ? '⚙ 설정 ▼' : '접기 ▲';
+        if (open) {
+          _expandedWatcherPluginIds.delete(pid);
+        } else {
+          _expandedWatcherPluginIds.add(pid);
+        }
+      });
+    }
+
     const saveBtn = cardEl.querySelector('[data-wp-save]');
     if (saveBtn) {
       saveBtn.addEventListener('click', () => saveConfig(`[${pid}] 설정이 저장되었습니다.`));
@@ -3175,7 +3246,7 @@ function _bindWatcherPluginCardEvents(listEl) {
           showToast('통신 오류: ' + err.message, true);
         } finally {
           checkBtn.disabled = false;
-          checkBtn.textContent = '⚡ 지금 즉시 확인';
+          checkBtn.textContent = '⚡ 확인';
         }
       });
     }
@@ -3761,8 +3832,77 @@ function initGdriveOauthEvents() {
 }
 
 // ==========================================
-// 12. 백그라운드 주기적 저장소 용량 동기화 (30초)
+// 12. 백그라운드 주기적 저장소 용량 동기화 (30초) & 메인 툴바 바인딩
 // ==========================================
+(function initMainToolbarEnhancements() {
+  const clearUrlBtn = document.getElementById('clearUrlBtn');
+  if (clearUrlBtn) {
+    clearUrlBtn.addEventListener('click', () => {
+      if (urlInput) {
+        urlInput.value = '';
+        urlInput.focus();
+      }
+      if (subfolderInput) subfolderInput.value = '';
+      if (teraboxPwdInput) teraboxPwdInput.value = '';
+    });
+  }
+
+  if (urlInput && downloadForm) {
+    urlInput.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (typeof downloadForm.requestSubmit === 'function') {
+          downloadForm.requestSubmit();
+        } else {
+          downloadForm.dispatchEvent(new Event('submit', { cancelable: true }));
+        }
+      }
+    });
+  }
+
+  const jobSearchInput = document.getElementById('jobSearchInput');
+  if (jobSearchInput) {
+    jobSearchInput.addEventListener('input', () => {
+      currentJobSearch = jobSearchInput.value || '';
+      currentPage = 1;
+      renderJobs();
+    });
+  }
+
+  const jobSourceFilter = document.getElementById('jobSourceFilter');
+  if (jobSourceFilter) {
+    jobSourceFilter.querySelectorAll('[data-source-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-source-filter') || 'all';
+        currentSourceFilter = mode;
+        jobSourceFilter.querySelectorAll('[data-source-filter]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        currentPage = 1;
+        renderJobs();
+      });
+    });
+  }
+
+  const retryAllFailedBtn = document.getElementById('retryAllFailedBtn');
+  if (retryAllFailedBtn) {
+    retryAllFailedBtn.addEventListener('click', async () => {
+      const failedJobs = Object.values(jobsMap).filter((j) => j && j.status === 'failed');
+      if (failedJobs.length === 0) return;
+      retryAllFailedBtn.disabled = true;
+      let okCount = 0;
+      for (const j of failedJobs) {
+        try {
+          const r = await fetch(`/api/jobs/${encodeURIComponent(j.id)}/retry`, { method: 'POST' });
+          if (r.ok) okCount++;
+        } catch (_) {}
+      }
+      showToast(`실패 작업 ${okCount}건을 다시 시도합니다.`);
+      await fetchJobs();
+    });
+  }
+})();
+
 setInterval(() => {
   if (!document.hidden) {
     refreshStorageInfo();

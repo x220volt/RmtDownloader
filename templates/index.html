@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.3.4') }}">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.3.5') }}">
 </head>
 
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div>
           <h1 class="logo-title">Remote Downloader</h1>
-          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.3.4') }}</p>
+          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.3.5') }}</p>
         </div>
       </div>
 
@@ -148,9 +148,12 @@
       <form id="downloadForm" class="download-form">
         <div class="input-wrapper">
           <textarea id="urlInput" class="url-textarea"
-            placeholder="다운로드할 URL, 마그넷 링크 (magnet:?xt=...) 또는 Base64 링크를 입력하거나 드래그해서 놓으세요 (.torrent 파일 지원)" rows="3"
+            placeholder="다운로드할 URL, 마그넷 링크 (magnet:?xt=...) 또는 Base64 링크를 입력하거나 드래그해서 놓으세요 (.torrent 지원 · Ctrl+Enter 즉시 시작)" rows="3"
             required></textarea>
           <div class="input-action-buttons">
+            <button type="button" class="paste-btn" id="clearUrlBtn" title="입력창 내용 지우기">
+              ✕ 지우기
+            </button>
             <button type="button" class="paste-btn" id="torrentFileBtn" title=".torrent 파일 추가">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                 stroke-linejoin="round">
@@ -258,6 +261,9 @@
           </button>
         </div>
         <div class="jobs-actions">
+          <button type="button" class="btn-clear-action retry" id="retryAllFailedBtn" title="실패한 다운로드 작업을 모두 다시 시도합니다">
+            <span>🔄 실패 재시도</span>
+          </button>
           <button type="button" class="btn-clear-action" id="clearCompletedBtn" title="완료된 다운로드 목록 한번에 지우기">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
               stroke-linejoin="round">
@@ -274,6 +280,19 @@
             </svg>
             <span>실패 비우기</span>
           </button>
+        </div>
+      </div>
+
+      <!-- 실시간 검색 & 출처(자동/수동) 퀵 필터 바 -->
+      <div class="jobs-filter-toolbar">
+        <div class="job-search-box">
+          <span class="job-search-icon">🔍</span>
+          <input type="search" id="jobSearchInput" class="job-search-input" placeholder="파일명, 게시글 제목, 폴더명 검색..." autocomplete="off">
+        </div>
+        <div class="source-filter-pills" id="jobSourceFilter" role="group" aria-label="다운로드 출처 필터">
+          <button type="button" class="source-pill-btn active" data-source-filter="all">전체</button>
+          <button type="button" class="source-pill-btn" data-source-filter="auto">🤖 자동</button>
+          <button type="button" class="source-pill-btn" data-source-filter="manual">👤 수동</button>
         </div>
       </div>
 
@@ -310,72 +329,85 @@
 
   <!-- 설정 모달 -->
   <div class="modal-backdrop" id="settingsModal">
-    <div class="modal" style="max-width: 720px;">
+    <div class="modal settings-modal-dialog">
       <div class="modal-header">
         <h3 class="modal-title">⚙️ 시스템 환경설정</h3>
         <button class="close-btn" id="closeSettingsModal">&times;</button>
       </div>
       <div class="modal-body">
-        <form id="settingsForm">
-          <!-- 설정 탭 네비게이션 -->
-          <div class="settings-tab-bar">
-            <button type="button" class="settings-tab-btn active" data-settings-tab="general">
-              📁 일반 & 저장
-            </button>
-            <button type="button" class="settings-tab-btn" data-settings-tab="cloud">
-              ☁️ 클라우드 & 공유 암호
-            </button>
-            <button type="button" class="settings-tab-btn" data-settings-tab="automation">
-              🤖 자동화 감시
-            </button>
-            <button type="button" class="settings-tab-btn" data-settings-tab="security">
-              🔒 보안 & 연동
-            </button>
-            <button type="button" class="settings-tab-btn" data-settings-tab="extension">
-              🧩 크롬 확장
-            </button>
-            <button type="button" class="settings-tab-btn" data-settings-tab="mobile">
-              📱 스마트폰 가이드
-            </button>
-            <button type="button" class="settings-tab-btn" data-settings-tab="platforms">
-              🌐 지원 플랫폼
-            </button>
-          </div>
-
-          <!-- 1. 일반 & 저장 탭 -->
-          <div class="settings-tab-pane active" id="settingsTabGeneral">
-            <div class="form-group">
-              <label class="form-label" for="settingDownloadDir">PC 다운로드 저장 경로</label>
-              <input type="text" id="settingDownloadDir" class="form-input" required>
-              <span class="form-help">다운로드된 파일이 저장될 서버 PC의 로컬 디렉토리 경로입니다.</span>
+        <form id="settingsForm" class="settings-form-shell">
+          <div class="settings-layout">
+            <!-- 좌측 설정 사이드바 네비게이션 -->
+            <div class="settings-tab-bar" role="tablist" aria-label="환경설정 메뉴">
+              <div class="settings-nav-group-label">핵심 설정</div>
+              <button type="button" class="settings-tab-btn active" data-settings-tab="general">
+                <span class="settings-nav-icon">📁</span><span>일반 &amp; 저장</span>
+              </button>
+              <button type="button" class="settings-tab-btn" data-settings-tab="cloud">
+                <span class="settings-nav-icon">☁️</span><span>클라우드 &amp; 암호</span>
+              </button>
+              <button type="button" class="settings-tab-btn" data-settings-tab="automation">
+                <span class="settings-nav-icon">🤖</span><span>자동화 감시</span>
+              </button>
+              <button type="button" class="settings-tab-btn" data-settings-tab="security">
+                <span class="settings-nav-icon">🔒</span><span>보안 &amp; 프록시</span>
+              </button>
+              <div class="settings-nav-group-label">연동 &amp; 가이드</div>
+              <button type="button" class="settings-tab-btn" data-settings-tab="extension">
+                <span class="settings-nav-icon">🧩</span><span>크롬 확장</span>
+              </button>
+              <button type="button" class="settings-tab-btn" data-settings-tab="mobile">
+                <span class="settings-nav-icon">📱</span><span>스마트폰 가이드</span>
+              </button>
+              <button type="button" class="settings-tab-btn" data-settings-tab="platforms">
+                <span class="settings-nav-icon">🌐</span><span>지원 플랫폼</span>
+              </button>
             </div>
 
-            <div class="settings-grid-2col">
-              <div>
-                <label class="form-label" for="settingPort">서버 포트 (Port)</label>
-                <input type="number" id="settingPort" class="form-input" min="1" max="65535" value="7971" required>
-                <span class="form-help">웹 서버 접속 포트 (기본: 7971, 변경 후 재시작 시 적용)</span>
-              </div>
-              <div>
-                <label class="form-label" for="settingMaxWorkers">동시 다운로드 개수</label>
-                <input type="number" id="settingMaxWorkers" class="form-input" min="1" max="10" value="3">
-                <span class="form-help">동시 실행 스레드 수 (1~10)</span>
-              </div>
-            </div>
+            <!-- 우측 스크롤 콘텐츠 영역 -->
+            <div class="settings-content-area">
+              <!-- 1. 일반 & 저장 탭 -->
+              <div class="settings-tab-pane active" id="settingsTabGeneral">
+                <div class="settings-card">
+                  <div class="settings-card-title">
+                    <span>📂 저장 경로 &amp; 서버 기본 설정</span>
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="settingDownloadDir">PC 다운로드 저장 경로</label>
+                    <input type="text" id="settingDownloadDir" class="form-input" required>
+                    <span class="form-help">다운로드된 파일이 저장될 서버 PC의 로컬 디렉토리 경로입니다.</span>
+                  </div>
 
-            <div class="form-group" style="margin-bottom: 16px;">
-              <label class="form-label" for="settingSubfolderRule">자동 폴더 분류 규칙</label>
-              <select id="settingSubfolderRule" class="form-input"
-                style="background: var(--bg-card); color: var(--text-main);">
-                <option value="package_or_title">게시글/패키지명 우선 (기본)</option>
-                <option value="date">날짜별 (YYYY-MM-DD)</option>
-                <option value="service">서비스별 (Tistory 등)</option>
-                <option value="none">단일 폴더에 모두 저장</option>
-              </select>
-              <span class="form-help">다운로드 파일 자동 분류 방식</span>
-            </div>
+                  <div class="settings-grid-2col">
+                    <div>
+                      <label class="form-label" for="settingPort">서버 포트 (Port)</label>
+                      <input type="number" id="settingPort" class="form-input" min="1" max="65535" value="7971" required>
+                      <span class="form-help">웹 서버 접속 포트 (기본: 7971, 변경 후 재시작 시 적용)</span>
+                    </div>
+                    <div>
+                      <label class="form-label" for="settingMaxWorkers">동시 다운로드 개수</label>
+                      <input type="number" id="settingMaxWorkers" class="form-input" min="1" max="10" value="3">
+                      <span class="form-help">동시 실행 스레드 수 (1~10)</span>
+                    </div>
+                  </div>
 
-            <div class="settings-card" style="margin-bottom: 0;">
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" for="settingSubfolderRule">자동 폴더 분류 규칙</label>
+                    <select id="settingSubfolderRule" class="form-input"
+                      style="background: var(--bg-card); color: var(--text-main);">
+                      <option value="package_or_title">게시글/패키지명 우선 (기본)</option>
+                      <option value="date">날짜별 (YYYY-MM-DD)</option>
+                      <option value="service">서비스별 (Tistory 등)</option>
+                      <option value="none">단일 폴더에 모두 저장</option>
+                    </select>
+                    <span class="form-help">다운로드 파일 자동 분류 방식</span>
+                  </div>
+                </div>
+
+                <div class="settings-card" style="margin-bottom: 0;">
+                  <div class="settings-card-title">
+                    <span>⚡ 다운로드 동작 &amp; 엔진 옵션</span>
+                  </div>
               <div class="form-group" style="margin-bottom: 12px;">
                 <label class="form-label"
                   style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0;">
@@ -481,7 +513,7 @@
               <div class="settings-update-row">
                 <div class="settings-update-vers">
                   <span style="color: var(--text-muted);">현재 버전: </span><strong style="color: #fff;"
-                    id="modalCurrentAppVer">{{ app_version | default('v0.3.4') }}</strong>
+                    id="modalCurrentAppVer">{{ app_version | default('v0.3.5') }}</strong>
                   <span style="margin: 0 8px; color: var(--border-color);">|</span>
                   <span style="color: var(--text-muted);">최신 버전: </span><strong style="color: #34d399;"
                     id="modalLatestAppVer">-</strong>
@@ -1294,9 +1326,10 @@
                 </div>
               </div>
             </div>
-          </div>
+            </div> <!-- /.settings-content-area -->
+          </div> <!-- /.settings-layout -->
 
-          <div class="modal-actions" style="margin-top: 20px;">
+          <div class="modal-actions settings-modal-footer">
             <button type="button" class="btn btn-secondary" id="cancelSettingsBtn">닫기</button>
             <button type="submit" class="btn btn-primary">💾 설정 저장</button>
           </div>
@@ -1308,7 +1341,7 @@
   <!-- 토스트 알림 컨테이너 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/js/app.js?v={{ app_version | default('v0.3.4') }}"></script>
+  <script src="/static/js/app.js?v={{ app_version | default('v0.3.5') }}"></script>
 </body>
 
 </html>

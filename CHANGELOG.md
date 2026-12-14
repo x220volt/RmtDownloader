@@ -4,6 +4,17 @@
 
 ---
 
+## [v0.3.5] - 2026-12-14
+- **🎨 웹 대시보드 설정 모달 2-Pane 사이드바 레이아웃 전면 개편 (`templates/index.html`, `static/css/style.css`, `static/js/app.js`)**:
+  - 설정 모달을 넓은 2단 구조(`980px`, 좌측 고정 사이드바 + 우측 독립 스크롤 본문 + 하단 고정 저장 바)로 개편하고, 모든 설정 영역을 명확한 카드 계층으로 통일 *(모바일은 기존 가로 스와이프 탭 자동 전환)*.
+  - 자동화 감시 플러그인 목록을 **기본 접힘 2줄 요약 카드 + 펼침 시 2열 설정 그리드**로 재구성하여 다수의 플러그인을 한눈에 관리 가능.
+- **🔎 메인 대시보드 실시간 검색 · 출처 필터 · 실패 일괄 재시도 추가 (`templates/index.html`, `static/css/style.css`, `static/js/app.js`)**:
+  - 작업 목록에 파일명·제목·폴더 실시간 검색창과 `전체 / 🤖 자동 / 👤 수동` 퀵 필터, `🔄 실패 재시도` 일괄 버튼, 입력창 `✕ 지우기` 버튼 및 `Ctrl+Enter` 즉시 시작 단축키 추가.
+- **🧩 크롬 확장 프로그램 팝업 UX 개선 (`extension/popup.html`, `extension/popup.css`, `extension/popup.js`)**:
+  - 상단 요약 바에 **`🧲 가로채기 ON/OFF`** 원클릭 토글 칩 추가, 직접 입력란 스마트 접힘(클립보드 링크 감지 시 자동 펼침), 설정 모달 섹션 구분선 정리.
+
+---
+
 ## [v0.3.4] - 2026-12-14
 - **🛡️ JSON 자동 감시 플러그인 아웃바운드 프록시 자동 폴백 및 쿠키 정제 (`downloader/watcher_plugins.py`, `watcher_plugins/`)**:
   - 워처 플러그인 HTTP 요청이 SNI 차단·연결 오류(`ConnectionError`/`Timeout` 등)로 실패할 때 설정된 아웃바운드 프록시(WARP/SOCKS5)로 자동 재시도하도록 보강 (`on_failure` 모드 포함).
