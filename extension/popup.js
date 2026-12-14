@@ -53,6 +53,9 @@ const usernameInput = document.getElementById("usernameInput");
 const passwordInput = document.getElementById("passwordInput");
 const clipboardAutoFillCheck = document.getElementById("clipboardAutoFillCheck");
 const clipboardCopyPromptCheck = document.getElementById("clipboardCopyPromptCheck");
+const interceptDownloadsCheck = document.getElementById("interceptDownloadsCheck");
+const interceptDownloadsScope = document.getElementById("interceptDownloadsScope");
+const interceptScopeGroup = document.getElementById("interceptScopeGroup");
 const testConnBtn = document.getElementById("testConnBtn");
 const saveSettingsBtn = document.getElementById("saveSettingsBtn");
 const testResult = document.getElementById("testResult");
@@ -446,6 +449,19 @@ function setupEventListeners() {
       setStorageConfig({ clipboardCopyPrompt: clipboardCopyPromptCheck.checked });
     });
   }
+  if (interceptDownloadsCheck) {
+    interceptDownloadsCheck.addEventListener("change", () => {
+      if (interceptScopeGroup) {
+        interceptScopeGroup.style.display = interceptDownloadsCheck.checked ? "" : "none";
+      }
+      setStorageConfig({ interceptDownloads: interceptDownloadsCheck.checked });
+    });
+  }
+  if (interceptDownloadsScope) {
+    interceptDownloadsScope.addEventListener("change", () => {
+      setStorageConfig({ interceptDownloadsScope: interceptDownloadsScope.value || "hosting" });
+    });
+  }
 
   // 팝업 페이징 버튼
   if (popupPrevBtn) {
@@ -537,7 +553,16 @@ function normalizeServerUrl(url) {
 }
 
 async function getStorageConfig() {
-  const keys = ["serverUrl", "username", "password", "capturePage", "clipboardAutoFill", "clipboardCopyPrompt"];
+  const keys = [
+    "serverUrl",
+    "username",
+    "password",
+    "capturePage",
+    "clipboardAutoFill",
+    "clipboardCopyPrompt",
+    "interceptDownloads",
+    "interceptDownloadsScope",
+  ];
   return new Promise((resolve) => {
     try {
       if (chrome.storage && chrome.storage.local) {
@@ -590,6 +615,15 @@ async function loadSettings() {
   if (clipboardCopyPromptCheck) {
     clipboardCopyPromptCheck.checked = config.clipboardCopyPrompt !== false;
   }
+  if (interceptDownloadsCheck) {
+    interceptDownloadsCheck.checked = config.interceptDownloads !== false;
+  }
+  if (interceptDownloadsScope) {
+    interceptDownloadsScope.value = config.interceptDownloadsScope === "all" ? "all" : "hosting";
+  }
+  if (interceptScopeGroup && interceptDownloadsCheck) {
+    interceptScopeGroup.style.display = interceptDownloadsCheck.checked ? "" : "none";
+  }
 }
 
 async function saveSettings() {
@@ -613,6 +647,8 @@ async function saveSettings() {
       password: password,
       clipboardAutoFill: clipboardAutoFillCheck ? clipboardAutoFillCheck.checked : true,
       clipboardCopyPrompt: clipboardCopyPromptCheck ? clipboardCopyPromptCheck.checked : true,
+      interceptDownloads: interceptDownloadsCheck ? interceptDownloadsCheck.checked : true,
+      interceptDownloadsScope: interceptDownloadsScope ? (interceptDownloadsScope.value || "hosting") : "hosting",
     });
 
     showTestResult(true, "설정이 저장되었습니다. 서버 연결을 확인하는 중...");

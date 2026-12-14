@@ -4,6 +4,19 @@
 
 ---
 
+## [v0.3.0] - 2026-12-14
+- **🧩 JSON 선언형 자동 다운로드 감시 플러그인 시스템 도입 (`downloader/watcher_plugins.py`, `app.py`, `templates/index.html`, `static/js/app.js`, `watcher_plugins/`, `docs/WATCHER_PLUGIN_GUIDE.md`)**:
+  - 특정 사이트에 고정되어 있던 자동 감시 기능을 **임의 코드 실행 없는 순수 JSON 플러그인** 아키텍처로 전면 개편.
+  - `html`(CSS 선택자/정규식), `json_api`(점 경로), `rss`(RSS 2.0/Atom), `regex` 목록 파서 및 `html`, `rsc_tlv`, `json_api`, `regex`, `none` 상세 링크 추출기를 코어에 내장하여, JSON 명세 작성만으로 원하는 사이트의 새 글·다운로드 링크(Base64·단축 URL 포함)를 자동 수집 가능.
+  - 웹 대시보드 **⚙️ 설정 → 자동화** 탭에서 **📂 JSON 파일 업로드**, **✏️ JSON 직접 작성/드라이런 테스트(미리보기)**, **포함/제외 키워드 필터**, **기준점 재설정·최신 글 재스캔**, **⬇ JSON 내보내기** 및 삭제를 모두 지원.
+  - 설치된 플러그인은 `CONFIG_DIR/watcher_plugins/`(Docker NAS `/config/watcher_plugins/`)에 영구 보관되어 앱·컨테이너 업데이트 후에도 유지됨.
+  - 레퍼런스 템플릿 3종(`example_html_board.json`, `example_rss_feed.json`, `example_json_api.json`) 및 제작 가이드(`docs/WATCHER_PLUGIN_GUIDE.md`) 제공.
+- **🧲 크롬 확장 프로그램 브라우저 다운로드 자동 가로채기 추가 (`extension/manifest.json`, `extension/background.js`, `extension/popup.html`, `extension/popup.css`, `extension/popup.js`)**:
+  - `storage.to`(`cdn.filehosting.io`) 등 브라우저 확인·Turnstile 통과 후 발급되는 직링크를 크롬이 다운로드 시작하는 즉시 확장이 가로채 로컬 다운로드를 자동 취소하고 원격 다운로더 서버(PC/NAS)로 전송 *(전송 실패 시 로컬 다운로드 자동 재개)*.
+  - 확장 설정 모달에 **브라우저 다운로드 자동 가로채기** ON/OFF 토글 및 적용 범위 선택(`파일 호스팅·클라우드 및 50MB+ 파일만` / `모든 HTTP/HTTPS 다운로드`) 추가.
+
+---
+
 ## [v0.2.14] - 2026-12-13
 - **🔎 게시글 자동링크 깨짐(`%C2%A0`·짝 없는 괄호/조사) 정제 및 참고용 인용 링크 필터링 (`downloader/url_helper.py`, `downloader/resolvers/webpage.py`, `downloader/engine.py`, `downloader/resolvers/github.py`)**:
   - 에디터 자동링크가 URL 뒤에 붙은 괄호·조사·`&nbsp;(%C2%A0)` 문장까지 `href`로 흡수해 `404` 오류 및 중복 작업을 만들던 문제를 `trim_url_trailing_prose()`로 정제 *(균형 괄호 파일명은 보존)*.

@@ -1,0 +1,192 @@
+"""JSON 선언형 자동 다운로드 감시 플러그인 시스템 단위 테스트."""
+
+import base64
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from downloader.watcher_plugins import (
+    WatcherPluginManager,
+    render_template_str,
+    validate_plugin_manifest,
+)
+
+
+class FakeResponse:
+    def __init__(self, text: str, status_code: int = 200):
+        self.text = text
+        self.content = text.encode("utf-8")
+        self.status_code = status_code
+        self.encoding = "utf-8"
+
+
+class WatcherPluginTests(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.td.cleanup)
+        base = Path(self.td.name)
+        self.plugins_dir = base / "plugins"
+        self.state_dir = base / "state"
+        self.config_file = base / "config.json"
+        self.templates_dir = Path(__file__).resolve().parent.parent / "watcher_plugins"
+        self.dm = MagicMock()
+        self.dm.add_urls.side_effect = lambda cands, **kw: [
+            {"id": f"job-{i}", "url": c["url"]} for i, c in enumerate(cands)
+        ]
+
+    def _make_manager(self):
+        return WatcherPluginManager(
+            settings_getter=lambda: {},
+            download_manager=self.dm,
+            plugins_dir=self.plugins_dir,
+            state_dir=self.state_dir,
+            config_file=self.config_file,
+            templates_dir=self.templates_dir,
+        )
+
+    def test_validate_manifest_rules(self):
+        ok, err = validate_plugin_manifest({"id": "Bad ID!", "name": "X", "list": {"parser": "html", "item_selector": "tr"}})
+        self.assertFalse(ok)
+        self.assertIn("id", err)
+
+        ok, err = validate_plugin_manifest({"id": "good_id", "name": "Good", "list": {"parser": "unknown"}})
+        self.assertFalse(ok)
+
+        ok, err = validate_plugin_manifest({
+            "id": "good_board",
+            "name": "Good Board",
+            "list": {"parser": "html", "item_selector": "tr.row"},
+            "detail": {"parser": "html"},
+        })
+        self.assertTrue(ok, err)
+
+    def test_render_template_str(self):
+        out = render_template_str("https://api.example.com/{{board}}?p={{page}}", {"board": "games", "page": 2})
+        self.assertEqual(out, "https://api.example.com/games?p=2")
+
+    def test_bundled_reference_templates_are_valid_and_exclude_private_kone(self):
+        mgr = self._make_manager()
+        templates = mgr.list_templates()
+        ids = {t["id"] for t in templates}
+        self.assertIn("example_html_board", ids)
+        self.assertIn("example_rss_feed", ids)
+        self.assertIn("example_json_api", ids)
+        self.assertNotIn("kone_watcher", ids)
+
+    def test_html_board_install_seed_check_and_keyword_filter(self):
+        mgr = self._make_manager()
+        manifest = {
+            "id": "test_html",
+            "name": "HTML 테스트 게시판",
+            "version": "1.0.0",
+            "fetch": {"url": "{{board_url}}"},
+            "list": {
+                "parser": "html",
+                "item_selector": "tr.post-row",
+                "link_selector": "a.title",
+                "id_regex": "/p/(\\d+)",
+                "title_selector": "a.title",
+                "category_selector": "td.cat",
+            },
+            "detail": {"parser": "html", "content_selector": ".body", "decode_base64": True},
+        }
+        res = mgr.install_plugin(
+            manifest,
+            initial_config={
+                "board_url": "https://board.example.com/list",
+                "include_keywords": "한글패치",
+                "exclude_keywords": "질문",
+            },
+        )
+        self.assertTrue(res["success"])
+
+        board_html_v1 = """
+        <table>
+          <tr class="post-row"><td class="cat">공지</td><td><a class="title" href="/p/1">[공지] 필독</a></td></tr>
+          <tr class="post-row"><td class="cat">정보</td><td><a class="title" href="/p/100">게임A 한글패치 v1.0</a></td></tr>
+          <tr class="post-row"><td class="cat">질문</td><td><a class="title" href="/p/101">게임B 한글패치 질문</a></td></tr>
+        </table>
+        """
+        b64_link = base64.b64encode(b"https://gofile.io/d/AbCdEf12").decode()
+        detail_html = f'<div class="body"><p>다운로드: {b64_link}</p></div>'
+
+        def fake_get(url, **kw):
+            if url.endswith("/list"):
+                return FakeResponse(board_html_v1)
+            return FakeResponse(detail_html)
+
+        with patch("downloader.watcher_plugins.requests.get", side_effect=fake_get):
+            # Manual check processes post 100 (matches include) and filters out post 101 (matches exclude)
+            check_res = mgr.check_now("test_html")
+            self.assertTrue(check_res["success"])
+            self.assertEqual(check_res["downloads_added"], 1)
+            self.dm.add_urls.assert_called_once()
+            added_cands = self.dm.add_urls.call_args[0][0]
+            self.assertEqual(added_cands[0]["url"], "https://gofile.io/d/AbCdEf12")
+
+            # Second check sees no new posts
+            check_res2 = mgr.check_now("test_html")
+            self.assertTrue(check_res2["success"])
+            self.assertEqual(check_res2["new_posts_count"], 0)
+
+    def test_json_api_and_rss_dry_run_preview(self):
+        mgr = self._make_manager()
+
+        api_manifest = {
+            "id": "api_test",
+            "name": "API Test",
+            "fetch": {"url": "{{board_url}}"},
+            "list": {
+                "parser": "json_api",
+                "items_path": "data.items",
+                "id_field": "id",
+                "title_field": "title",
+                "url_template": "https://api.example.com/item/{{id}}",
+            },
+        }
+        api_body = json.dumps({"data": {"items": [{"id": 42, "title": "Release v2"}]}})
+        with patch("downloader.watcher_plugins.requests.get", return_value=FakeResponse(api_body)):
+            res = mgr.test_plugin_manifest(api_manifest, {"board_url": "https://api.example.com/list"})
+            self.assertTrue(res["success"])
+            self.assertEqual(res["total_posts"], 1)
+            self.assertEqual(res["posts"][0]["url"], "https://api.example.com/item/42")
+
+        rss_manifest = {
+            "id": "rss_test",
+            "name": "RSS Test",
+            "fetch": {"url": "{{board_url}}"},
+            "list": {"parser": "rss"},
+            "detail": {"parser": "none"},
+        }
+        rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Feed</title>
+          <item><guid>g1</guid><title>Patch ZIP</title><link>https://example.com/patch.zip</link></item>
+        </channel></rss>"""
+        with patch("downloader.watcher_plugins.requests.get", return_value=FakeResponse(rss_xml)):
+            res = mgr.test_plugin_manifest(
+                rss_manifest,
+                {"board_url": "https://example.com/feed.xml"},
+                inspect_first_post=True,
+            )
+            self.assertTrue(res["success"])
+            self.assertEqual(res["posts"][0]["title"], "Patch ZIP")
+            self.assertEqual(res["sample_links"], ["https://example.com/patch.zip"])
+
+    def test_export_and_uninstall(self):
+        mgr = self._make_manager()
+        res = mgr.install_template("example_rss_feed")
+        self.assertTrue(res["success"])
+        exported = mgr.export_plugin("example_rss_feed")
+        self.assertIsNotNone(exported)
+        assert exported is not None
+        self.assertEqual(exported["id"], "example_rss_feed")
+
+        del_res = mgr.uninstall_plugin("example_rss_feed")
+        self.assertTrue(del_res["success"])
+        self.assertIsNone(mgr.get_instance("example_rss_feed"))
+
+
+if __name__ == "__main__":
+    unittest.main()

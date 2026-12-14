@@ -1,0 +1,67 @@
+{
+  "id": "example_html_board",
+  "name": "범용 HTML 게시판 감시 (템플릿)",
+  "version": "1.0.0",
+  "description": "일반 HTML 게시판 목록을 CSS 선택자로 파싱해 신규 글의 다운로드 링크(Base64 포함)를 자동 수집하는 레퍼런스 템플릿입니다.",
+  "fetch": {
+    "url": "{{board_url}}",
+    "timeout_sec": 15,
+    "headers": {
+      "Referer": "{{board_url}}"
+    }
+  },
+  "list": {
+    "parser": "html",
+    "item_selector": "tr.post-row",
+    "link_selector": "a.post-link",
+    "id_regex": "/posts/([a-zA-Z0-9_-]+)",
+    "title_selector": "a.post-link",
+    "category_selector": "td.category",
+    "time_selector": "td.date",
+    "notice_categories": ["공지", "Notice"],
+    "notice_title_prefixes": ["[공지]", "[Notice]"]
+  },
+  "detail": {
+    "parser": "html",
+    "content_selector": ".post-content",
+    "decode_base64": true,
+    "unshorten_urls": true
+  },
+  "settings_schema": [
+    {
+      "key": "board_url",
+      "label": "감시할 게시판 URL",
+      "type": "url",
+      "placeholder": "https://example.com/board",
+      "default": ""
+    },
+    {
+      "key": "interval_sec",
+      "label": "새 글 확인 주기 (초)",
+      "type": "number",
+      "min": 30,
+      "max": 86400,
+      "default": 180
+    },
+    {
+      "key": "subfolder",
+      "label": "글 제목으로 하위폴더 분리",
+      "type": "checkbox",
+      "default": true
+    },
+    {
+      "key": "include_keywords",
+      "label": "포함 키워드 (쉼표 구분, 비우면 전체)",
+      "type": "text",
+      "placeholder": "예: 한글패치, v1.",
+      "default": ""
+    },
+    {
+      "key": "exclude_keywords",
+      "label": "제외 키워드 (쉼표 구분)",
+      "type": "text",
+      "placeholder": "예: 질문, 잡담",
+      "default": ""
+    }
+  ]
+}

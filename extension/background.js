@@ -36,6 +36,7 @@ const CLIPBOARD_HOSTING_PATTERNS = [
   { service: "VikingFile", regex: /(?:vik[i1]ngf[i1]le\.[a-z]{2,})\/[fd]\//i },
   { service: "MegaUp", regex: /megaup\.net\//i },
   { service: "Pixeldrain", regex: /(?:pixeldrain\.(?:com|net)\/(?:u|l|d|api\/file)\/|pixeldra\.in\/)/i },
+  { service: "Storage.to", regex: /(?:storage\.to\/|cdn\.filehosting\.io\/)/i },
   { service: "TeeTeeTee", regex: /teeteetee-korean\.com\/(?:projects\/[a-zA-Z0-9_\-]+|api\/patch-releases|api\/[a-z0-9_\-]+-xdelta|downloads\/)/i },
   { service: "Hangulteo", regex: /hangulteo\.com\/[a-zA-Z0-9_\-]+/i },
 ];
@@ -678,6 +679,9 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
   if (targetSubfolder) {
     payload.subfolder = targetSubfolder;
   }
+  if (extraOptions.filename) {
+    payload.filename = extraOptions.filename;
+  }
   if (extraOptions.sourceTitle) {
     payload.source_title = extraOptions.sourceTitle;
   }
@@ -831,3 +835,158 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
 
   return false;
 });
+
+// 7. 브라우저 다운로드 자동 가로채기 (storage.to 등 Turnstile/브라우저 확인 후 발급된 직링크를 원격 서버로 즉시 전송)
+const INTERCEPT_HOST_REGEX =
+  /(?:cdn\.filehosting\.io|storage\.to|(?:1024terabox|terabox|teraboxapp|1024tera|freeterabox)\.(?:com|app)|gofile\.io|mega\.(?:nz|co\.nz)|mediafire\.com|pixeldrain\.(?:com|net)|pixeldra\.in|1fichier\.com|akirabox\.(?:to|com|net)|gigafile\.nu|xgf\.nu|transfer\.it|drive\.proton(?:mail)?\.(?:me|com)|drive\.usercontent\.google\.com|googleusercontent\.com|kio\.ac|buzzheavier\.com|bzzhr\.to|datanodes\.to|vikingfile\.|megaup\.net|filekeeper\.net|rootz\.so|x-share\.net|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com|codeload\.github\.com|downapi\.cafe\.naver\.com)/i;
+const INTERCEPT_MIN_BYTES_FALLBACK = 50 * 1024 * 1024; // 50 MB 이상 일반 파일도 자동 가로채기 대상
+const interceptedDownloadIds = new Set();
+
+function isUrlOnOwnServer(targetUrl, serverUrl) {
+  try {
+    const t = new URL(targetUrl);
+    if (
+      t.hostname === "localhost" ||
+      t.hostname === "127.0.0.1" ||
+      t.hostname === "::1"
+    ) {
+      return true;
+    }
+    if (serverUrl) {
+      const s = new URL(/^https?:\/\//i.test(serverUrl) ? serverUrl : `http://${serverUrl}`);
+      if (t.origin.toLowerCase() === s.origin.toLowerCase()) {
+        return true;
+      }
+    }
+  } catch (e) {}
+  return false;
+}
+
+function extractFilenameFromDownloadItem(item, targetUrl) {
+  if (item && item.filename) {
+    const base = String(item.filename).replace(/\\/g, "/").split("/").pop();
+    if (base) return base;
+  }
+  try {
+    const parsed = new URL(targetUrl);
+    const qFn = parsed.searchParams.get("filename") || parsed.searchParams.get("file") || "";
+    if (qFn) return decodeURIComponent(qFn).trim();
+    const leaf = parsed.pathname.split("/").pop() || "";
+    if (leaf && leaf.includes(".")) return decodeURIComponent(leaf).trim();
+  } catch (e) {}
+  return "";
+}
+
+async function getInterceptConfig() {
+  return new Promise((resolve) => {
+    const keys = ["serverUrl", "username", "password", "interceptDownloads", "interceptDownloadsScope"];
+    try {
+      if (chrome.storage && chrome.storage.local) {
+        chrome.storage.local.get(keys, (localItems) => {
+          void chrome.runtime.lastError;
+          const merged = Object.assign({}, localItems || {});
+          if (typeof merged.interceptDownloads !== "boolean" && chrome.storage && chrome.storage.sync) {
+            chrome.storage.sync.get(["interceptDownloads", "interceptDownloadsScope"], (syncItems) => {
+              void chrome.runtime.lastError;
+              resolve(Object.assign({}, syncItems || {}, merged));
+            });
+          } else {
+            resolve(merged);
+          }
+        });
+      } else {
+        resolve({});
+      }
+    } catch (e) {
+      resolve({});
+    }
+  });
+}
+
+if (chrome.downloads && chrome.downloads.onCreated) {
+  chrome.downloads.onCreated.addListener(async (downloadItem) => {
+    try {
+      if (!downloadItem || typeof downloadItem.id !== "number") return;
+      if (interceptedDownloadIds.has(downloadItem.id)) return;
+      if (downloadItem.byExtensionId === chrome.runtime.id) return;
+      if (downloadItem.state && downloadItem.state !== "in_progress") return;
+
+      const targetUrl = String(downloadItem.finalUrl || downloadItem.url || "").trim();
+      if (!/^https?:\/\//i.test(targetUrl)) return;
+
+      const cfg = await getInterceptConfig();
+      if (cfg.interceptDownloads === false) return;
+      if (!cfg.serverUrl) return;
+      if (isUrlOnOwnServer(targetUrl, cfg.serverUrl)) return;
+
+      // 자체 확장/앱 업데이트 zip 등은 가로채지 않음
+      if (/RemoteDownloader(?:-Extension)?\.(?:zip|exe)/i.test(targetUrl)) return;
+
+      const referrer = String(downloadItem.referrer || "").trim();
+      const scope = cfg.interceptDownloadsScope === "all" ? "all" : "hosting";
+      if (scope !== "all") {
+        const hostMatched =
+          INTERCEPT_HOST_REGEX.test(targetUrl) ||
+          (referrer && INTERCEPT_HOST_REGEX.test(referrer));
+        const knownSize = Math.max(
+          typeof downloadItem.fileSize === "number" ? downloadItem.fileSize : -1,
+          typeof downloadItem.totalBytes === "number" ? downloadItem.totalBytes : -1
+        );
+        const isLargeFile = knownSize >= INTERCEPT_MIN_BYTES_FALLBACK;
+        if (!hostMatched && !isLargeFile) {
+          return;
+        }
+      }
+
+      interceptedDownloadIds.add(downloadItem.id);
+      if (interceptedDownloadIds.size > 200) {
+        const first = interceptedDownloadIds.values().next().value;
+        interceptedDownloadIds.delete(first);
+      }
+
+      // 로컬 다운로드를 먼저 일시정지한 뒤 원격 서버로 전송 (실패 시 로컬 다운로드 자동 재개)
+      await new Promise((res) => {
+        chrome.downloads.pause(downloadItem.id, () => {
+          void chrome.runtime.lastError;
+          res();
+        });
+      });
+
+      const filename = extractFilenameFromDownloadItem(downloadItem, targetUrl);
+      let sourceTitle = "";
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tabs && tabs[0] && tabs[0].title) {
+          sourceTitle = tabs[0].title;
+        }
+      } catch (e) {}
+
+      const result = await sendToServer(targetUrl, referrer, {
+        filename: filename,
+        sourceUrl: referrer || targetUrl,
+        sourceTitle: sourceTitle,
+      });
+
+      if (result && result.ok) {
+        chrome.downloads.cancel(downloadItem.id, () => {
+          void chrome.runtime.lastError;
+          chrome.downloads.erase({ id: downloadItem.id }, () => {
+            void chrome.runtime.lastError;
+          });
+        });
+      } else {
+        chrome.downloads.resume(downloadItem.id, () => {
+          void chrome.runtime.lastError;
+        });
+      }
+    } catch (err) {
+      try {
+        if (downloadItem && typeof downloadItem.id === "number") {
+          chrome.downloads.resume(downloadItem.id, () => {
+            void chrome.runtime.lastError;
+          });
+        }
+      } catch (e) {}
+    }
+  });
+}

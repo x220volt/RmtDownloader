@@ -176,6 +176,8 @@ def build_pyinstaller_exe(version_tag: str) -> Path:
         "--add-data",
         f"{ROOT_DIR / 'extension'};extension",
         "--add-data",
+        f"{ROOT_DIR / 'watcher_plugins'};watcher_plugins",
+        "--add-data",
         f"{ROOT_DIR / 'bin'};bin",
         "--hidden-import",
         "auth",

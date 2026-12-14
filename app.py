@@ -84,6 +84,7 @@ from downloader.kone_watcher import KoneWatcher
 from downloader.manager import DownloadManager
 from downloader.storage import validate_proxy_url
 from downloader.url_helper import clean_url, parse_download_candidates
+from downloader.watcher_plugins import WatcherPluginManager
 
 # 로깅 설정
 logging.basicConfig(
@@ -107,6 +108,7 @@ class _IgnorePollingLogFilter(logging.Filter):
                         "/api/jobs",
                         "/api/status",
                         "/api/kone/status",
+                        "/api/watcher-plugins",
                         "/api/events",
                         "/api/health",
                     )
@@ -242,12 +244,21 @@ def invalid_input(error):
 # 다운로드 매니저 초기화
 download_manager = DownloadManager(settings_getter=load_settings)
 
-# Kone.gg 게시판 자동 감시 워처 초기화
+# Kone.gg 게시판 자동 감시 워처 초기화 (레거시 호환)
 kone_watcher = KoneWatcher(
     settings_getter=load_settings, download_manager=download_manager
 )
-if __name__ == "__main__" and load_settings().get("kone_auto_check", False):
-    kone_watcher.start()
+# JSON 선언형 자동 감시 플러그인 매니저 초기화
+watcher_plugin_manager = WatcherPluginManager(
+    settings_getter=load_settings, download_manager=download_manager
+)
+if __name__ == "__main__":
+    watcher_plugin_manager.start_all()
+    if (
+        load_settings().get("kone_auto_check", False)
+        and watcher_plugin_manager.get_instance("kone_watcher") is None
+    ):
+        kone_watcher.start()
 
 
 @app.route("/api/auth/test", methods=["GET", "POST"])
@@ -595,10 +606,14 @@ def add_jobs():
 
     if candidates:
         if source_url or single_referer:
-            ref_kone = source_url or single_referer
-            if "kone.gg/s/" in ref_kone:
+            ref_url = source_url or single_referer
+            try:
+                watcher_plugin_manager.mark_url_seen_across_plugins(ref_url)
+            except Exception:
+                pass
+            if "kone.gg/s/" in ref_url:
                 try:
-                    kone_watcher.mark_post_seen(ref_kone)
+                    kone_watcher.mark_post_seen(ref_url)
                 except Exception:
                     pass
 
@@ -2311,6 +2326,113 @@ def kone_download_post():
     )
 
 
+@app.route("/api/watcher-plugins", methods=["GET"])
+@login_required
+def list_watcher_plugins():
+    """설치된 JSON 자동 감시 플러그인 목록 및 공식 레퍼런스 템플릿 조회."""
+    return jsonify({"success": True, **watcher_plugin_manager.list_plugins()})
+
+
+@app.route("/api/watcher-plugins/install", methods=["POST"])
+@login_required
+def install_watcher_plugin():
+    """JSON 명세 또는 공식 템플릿 ID로 자동 감시 플러그인을 설치합니다."""
+    data = request.get_json(silent=True) or {}
+    template_id = str(data.get("template_id") or "").strip()
+    if template_id:
+        res = watcher_plugin_manager.install_template(template_id)
+        return jsonify(res), (200 if res.get("success") else 400)
+
+    manifest = data.get("manifest")
+    if isinstance(manifest, str):
+        try:
+            manifest = json.loads(manifest)
+        except json.JSONDecodeError as e:
+            return jsonify({"success": False, "error": f"JSON 문법 오류: {e}"}), 400
+    if not isinstance(manifest, dict):
+        return jsonify({"success": False, "error": "유효한 플러그인 JSON(manifest)이 필요합니다."}), 400
+
+    initial_config = data.get("config") if isinstance(data.get("config"), dict) else None
+    res = watcher_plugin_manager.install_plugin(manifest, initial_config=initial_config)
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
+@app.route("/api/watcher-plugins/<plugin_id>", methods=["DELETE"])
+@login_required
+def uninstall_watcher_plugin(plugin_id: str):
+    """설치된 자동 감시 플러그인을 삭제합니다."""
+    res = watcher_plugin_manager.uninstall_plugin(plugin_id)
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
+@app.route("/api/watcher-plugins/<plugin_id>/config", methods=["POST"])
+@login_required
+def update_watcher_plugin_config(plugin_id: str):
+    """특정 플러그인의 설정을 저장하고 감시 스레드를 재시작합니다."""
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "설정 객체가 필요합니다."}), 400
+    res = watcher_plugin_manager.update_plugin_config(plugin_id, data)
+    return jsonify(res), (200 if res.get("success") else 404)
+
+
+@app.route("/api/watcher-plugins/<plugin_id>/check-now", methods=["POST"])
+@login_required
+def check_watcher_plugin_now(plugin_id: str):
+    """특정 플러그인의 게시판을 지금 즉시 확인합니다."""
+    res = watcher_plugin_manager.check_now(plugin_id)
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
+@app.route("/api/watcher-plugins/<plugin_id>/reset", methods=["POST"])
+@login_required
+def reset_watcher_plugin(plugin_id: str):
+    """특정 플러그인의 감시 기준점을 재설정하거나 최신 글을 다시 스캔합니다."""
+    data = request.get_json(silent=True) or {}
+    rescan_latest = bool(data.get("rescan_latest", False))
+    res = watcher_plugin_manager.reset_plugin(plugin_id, rescan_latest=rescan_latest)
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
+@app.route("/api/watcher-plugins/test", methods=["POST"])
+@login_required
+def test_watcher_plugin():
+    """플러그인 JSON을 설치 전 드라이런 테스트하여 파싱된 게시글 미리보기를 반환합니다."""
+    data = request.get_json(silent=True) or {}
+    manifest = data.get("manifest")
+    if isinstance(manifest, str):
+        try:
+            manifest = json.loads(manifest)
+        except json.JSONDecodeError as e:
+            return jsonify({"success": False, "error": f"JSON 문법 오류: {e}"}), 400
+    if not isinstance(manifest, dict):
+        return jsonify({"success": False, "error": "테스트할 플러그인 JSON이 필요합니다."}), 400
+
+    config_override = data.get("config") if isinstance(data.get("config"), dict) else None
+    inspect_first = bool(data.get("inspect_first_post", False))
+    res = watcher_plugin_manager.test_plugin_manifest(
+        manifest, config_override=config_override, inspect_first_post=inspect_first
+    )
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
+@app.route("/api/watcher-plugins/<plugin_id>/export", methods=["GET"])
+@login_required
+def export_watcher_plugin(plugin_id: str):
+    """설치된 플러그인의 JSON 명세를 다운로드 파일로 내보냅니다."""
+    manifest = watcher_plugin_manager.export_plugin(plugin_id)
+    if manifest is None:
+        return jsonify({"success": False, "error": "플러그인을 찾을 수 없습니다."}), 404
+    raw = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    return Response(
+        raw,
+        mimetype="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{plugin_id}.json"',
+        },
+    )
+
+
 @app.route("/api/check-duplicate", methods=["POST"])
 @login_required
 def check_duplicate():
@@ -2558,6 +2680,10 @@ def shutdown_server():
             return
         _SHUTDOWN_DONE = True
     logger.info("원격 다운로더 서버를 정상 종료합니다...")
+    try:
+        watcher_plugin_manager.stop_all()
+    except Exception:
+        pass
     try:
         kone_watcher.stop()
     except Exception:

@@ -25,6 +25,9 @@ jobs.json
 download_history.json
 kone_seen_posts.json
 kone_watcher_state.json
+watcher_plugins_config.json
+watcher_plugins_state/
+local_plugins/
 data/
 warp-data/
 gluetun/

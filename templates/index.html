@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.2.14') }}">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.3.0') }}">
 </head>
 
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div>
           <h1 class="logo-title">Remote Downloader</h1>
-          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.2.14') }}</p>
+          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.3.0') }}</p>
         </div>
       </div>
 
@@ -481,7 +481,7 @@
               <div class="settings-update-row">
                 <div class="settings-update-vers">
                   <span style="color: var(--text-muted);">현재 버전: </span><strong style="color: #fff;"
-                    id="modalCurrentAppVer">{{ app_version | default('v0.2.14') }}</strong>
+                    id="modalCurrentAppVer">{{ app_version | default('v0.3.0') }}</strong>
                   <span style="margin: 0 8px; color: var(--border-color);">|</span>
                   <span style="color: var(--text-muted);">최신 버전: </span><strong style="color: #34d399;"
                     id="modalLatestAppVer">-</strong>
@@ -753,99 +753,74 @@
           <!-- 3. 자동화 감시 탭 -->
           <div class="settings-tab-pane" id="settingsTabAutomation">
             <div class="settings-card" style="margin-bottom: 0;">
-              <div class="settings-card-title">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                  style="width:18px;height:18px;color:#38bdf8;">
-                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-                  <line x1="8" y1="21" x2="16" y2="21"></line>
-                  <line x1="12" y1="17" x2="12" y2="21"></line>
-                </svg>
-                <span>🎮 Kone.gg 게시판 새 글 자동 다운로드</span>
-              </div>
-
-              <div class="form-group" style="margin-bottom: 14px;">
-                <label class="form-label"
-                  style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0;">
-                  <input type="checkbox" id="settingKoneAutoCheck"
-                    style="accent-color: var(--accent-primary); width: 16px; height: 16px;">
-                  <span style="font-weight: 600; color: #fff;">게시판 자동 감시 및 새 글 다운로드 자동 추가 활성화</span>
-                </label>
-
-                <span class="form-help" style="margin-left: 24px; margin-top: 4px;">지정한 게시판을 주기적으로 감시하여 새로운 글이 등록되면 본문의
-                  다운로드 링크(Base64 포함)를 자동으로 찾아 큐에 등록합니다.</span>
-              </div>
-
-              <div id="koneOptionsContainer"
-                style="background: rgba(0,0,0,0.25); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px;">
-                <div class="form-group" style="margin-bottom: 12px;">
-                  <label class="form-label" for="settingKoneBoardUrl">감시할 게시판 주소</label>
-                  <input type="url" id="settingKoneBoardUrl" class="form-input"
-                    placeholder="https://kone.gg/s/retrogame">
-                </div>
-
-                <div class="settings-grid-2col" style="margin-bottom: 12px;">
-                  <div>
-                    <label class="form-label" for="settingKoneInterval">새 글 확인 주기 (초)</label>
-                    <input type="number" id="settingKoneInterval" class="form-input" min="30" max="86400" value="180">
-                    <span class="form-help" style="margin-top: 4px;">권장: 180초 (3분)</span>
-                  </div>
-                  <div>
-                    <label class="form-label kone-subfolder-label"
-                      style="margin-top: 26px; display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                      <input type="checkbox" id="settingKoneSubfolder" checked
-                        style="accent-color: var(--accent-primary); width: 16px; height: 16px;">
-                      <span style="color: #e2e8f0; font-size: 0.86rem; font-weight: 500;">글 제목으로 하위폴더 분리</span>
-                    </label>
-
-                  </div>
-                </div>
-
-                <div class="kone-status-bar">
-                  <div style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.4;">
-                    <span id="koneStatusBadge"
-                      style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #64748b; margin-right: 6px;"></span>
-                    <span id="koneStatusText">대기 중</span>
-                  </div>
-                  <button type="button" class="btn btn-secondary" id="koneCheckNowBtn"
-                    style="font-size: 0.82rem; padding: 6px 12px; white-space: nowrap;">
-                    ⚡ 지금 즉시 새 글 확인
+              <div class="settings-card-title" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                <span style="display: inline-flex; align-items: center; gap: 8px;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    style="width:18px;height:18px;color:#38bdf8;">
+                    <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
+                    <path d="M2 17l10 5 10-5"></path>
+                    <path d="M2 12l10 5 10-5"></path>
+                  </svg>
+                  <span>🧩 자동 다운로드 감시 플러그인 (JSON)</span>
+                </span>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                  <input type="file" id="watcherPluginFileInput" accept=".json,application/json" style="display: none;">
+                  <button type="button" class="btn btn-secondary" id="btnUploadWatcherPlugin"
+                    style="font-size: 0.78rem; padding: 5px 10px;">
+                    📂 JSON 파일 업로드
+                  </button>
+                  <button type="button" class="btn btn-primary" id="btnToggleWatcherEditor"
+                    style="font-size: 0.78rem; padding: 5px 10px;">
+                    ✏️ JSON 직접 작성 / 테스트
                   </button>
                 </div>
+              </div>
 
-                <div id="koneWatermarkBox"
-                  style="margin-top: 10px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: var(--radius-sm); padding: 10px 12px;">
-                  <div class="kone-watermark-header">
-                    <span style="font-size: 0.78rem; font-weight: 700; color: #34d399;">
-                      📌 현재 감시 기준점 (마지막으로 확인한 최신 게시글)
-                    </span>
-                    <div class="kone-watermark-actions">
-                      <button type="button" class="btn btn-secondary" id="koneRescanLatestBtn"
-                        title="가장 최근에 올라온 일반 게시글 1개를 다시 스캔하여 다운로드 링크를 추출합니다."
-                        style="font-size: 0.72rem; padding: 3px 8px;">
-                        🔁 최신 글 다시 스캔
-                      </button>
-                      <button type="button" class="btn btn-secondary" id="koneResetWatermarkBtn"
-                        title="현재 게시판의 최신 글을 새로운 감시 시작 기준점으로 재설정합니다." style="font-size: 0.72rem; padding: 3px 8px;">
-                        📌 기준점 재설정
-                      </button>
-                    </div>
-                  </div>
-                  <div id="koneWatermarkContent" style="font-size: 0.84rem; color: #e2e8f0; line-height: 1.5;">
-                    아직 확인된 게시글 기준점이 없습니다. <strong>⚡ 지금 즉시 새 글 확인</strong> 또는 <strong>📌 기준점 재설정</strong>을 눌러주세요.
-                  </div>
-                  <div style="font-size: 0.73rem; color: #94a3b8; margin-top: 4px;">
-                    💡 위 기준점 게시글까지 확인이 완료되었습니다. 이 글 <strong>이후에 새로 올라오는 게시글</strong>부터 자동으로 다운로드합니다. (공지글 제외)
+              <p style="font-size: 0.8rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 12px;">
+                원하는 게시판·RSS·JSON API를 <strong>순수 JSON 플러그인</strong>으로 등록하여 새 글의 다운로드 링크(Base64 포함)를 자동 수집합니다.
+                설치된 플러그인은 설정 폴더(<code>watcher_plugins/</code>)에 보관되어 업데이트 후에도 유지됩니다.
+              </p>
+
+              <!-- JSON 직접 작성 & 드라이런 테스트 에디터 (접이식) -->
+              <div id="watcherPluginEditorBox" style="display: none; margin-bottom: 14px; background: rgba(0,0,0,0.3); border: 1px solid rgba(56,189,248,0.35); border-radius: var(--radius-sm); padding: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; flex-wrap: wrap;">
+                  <span style="font-size: 0.82rem; font-weight: 700; color: #38bdf8;">📝 JSON 플러그인 편집기 &amp; 테스트</span>
+                  <div style="display: flex; gap: 6px; align-items: center;">
+                    <select id="watcherTemplateSelect" class="form-input" style="font-size: 0.76rem; padding: 4px 8px; width: auto;">
+                      <option value="">-- 레퍼런스 템플릿 불러오기 --</option>
+                    </select>
+                    <button type="button" class="btn btn-secondary" id="btnCloseWatcherEditor" style="font-size: 0.74rem; padding: 4px 8px;">닫기</button>
                   </div>
                 </div>
-
-                <div id="koneRecentLogsContainer" style="margin-top: 10px; display: none;">
-                  <div style="font-size: 0.75rem; font-weight: 700; color: #94a3b8; margin-bottom: 4px;">
-                    📋 최근 감시 게시글 처리 내역
-                  </div>
-                  <div id="koneRecentLogs"
-                    style="max-height: 140px; overflow-y: auto; font-size: 0.75rem; background: rgba(0,0,0,0.3); border-radius: var(--radius-sm); border: 1px solid rgba(255,255,255,0.06); padding: 6px 10px;">
-                  </div>
+                <textarea id="watcherPluginJsonInput" class="form-input" rows="11"
+                  style="font-family: 'Consolas', 'Courier New', monospace; font-size: 0.78rem; line-height: 1.45; resize: vertical;"
+                  placeholder='{ "id": "my_board", "name": "내 게시판 감시", ... }'></textarea>
+                <div style="display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap;">
+                  <input type="url" id="watcherTestBoardUrl" class="form-input" style="flex: 1; min-width: 180px; font-size: 0.8rem;"
+                    placeholder="(선택) 테스트용 게시판/피드 URL 입력">
+                  <button type="button" class="btn btn-secondary" id="btnTestWatcherPlugin" style="font-size: 0.78rem; padding: 6px 12px; white-space: nowrap;">
+                    🧪 테스트 실행
+                  </button>
+                  <button type="button" class="btn btn-primary" id="btnInstallWatcherPlugin" style="font-size: 0.78rem; padding: 6px 14px; white-space: nowrap;">
+                    💾 플러그인 설치
+                  </button>
                 </div>
+                <div id="watcherTestResultBox" style="display: none; margin-top: 10px; font-size: 0.78rem; background: rgba(15,23,42,0.85); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 8px 10px; max-height: 180px; overflow-y: auto;"></div>
+              </div>
+
+              <!-- 설치된 플러그인 목록 컨테이너 -->
+              <div id="watcherPluginsList" style="display: flex; flex-direction: column; gap: 12px;">
+                <div style="text-align: center; padding: 20px 12px; color: var(--text-muted); font-size: 0.84rem; background: rgba(0,0,0,0.2); border: 1px dashed var(--border-color); border-radius: var(--radius-sm);">
+                  플러그인 목록을 불러오는 중...
+                </div>
+              </div>
+
+              <!-- 공식 레퍼런스 템플릿 빠른 설치 바 -->
+              <div id="watcherTemplatesBar" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08);">
+                <div style="font-size: 0.78rem; font-weight: 700; color: #94a3b8; margin-bottom: 8px;">
+                  📦 레퍼런스 템플릿 (원클릭 불러오기 · 커스터마이징용)
+                </div>
+                <div id="watcherTemplatesList" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
               </div>
             </div>
           </div>
@@ -1333,7 +1308,7 @@
   <!-- 토스트 알림 컨테이너 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/js/app.js?v={{ app_version | default('v0.2.14') }}"></script>
+  <script src="/static/js/app.js?v={{ app_version | default('v0.3.0') }}"></script>
 </body>
 
 </html>

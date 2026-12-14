@@ -13,7 +13,7 @@
         <img src="icons/icon48.png" alt="Logo" class="logo-img">
         <div class="brand-text">
           <h1 class="brand-title">원격 다운로더</h1>
-          <span class="brand-sub">Chrome Companion v0.2.14</span>
+          <span class="brand-sub">Chrome Companion v0.3.0</span>
         </div>
       </div>
       <div class="header-right">
@@ -227,6 +227,16 @@
               <input type="checkbox" id="clipboardCopyPromptCheck" checked>
               <span>웹페이지에서 링크 복사 시 다운로드 알림창 표시</span>
             </label>
+            <label class="settings-check-label" for="interceptDownloadsCheck">
+              <input type="checkbox" id="interceptDownloadsCheck" checked>
+              <span>브라우저 다운로드 자동 가로채기 (원격 서버로 즉시 전송)</span>
+            </label>
+            <div class="form-group intercept-scope-group" id="interceptScopeGroup">
+              <select id="interceptDownloadsScope" class="form-input form-select">
+                <option value="hosting">파일 호스팅·클라우드(storage.to 등) 및 50MB+ 파일만 (권장)</option>
+                <option value="all">모든 HTTP/HTTPS 브라우저 다운로드</option>
+              </select>
+            </div>
           </div>
 
           <div class="btn-row">

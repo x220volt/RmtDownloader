@@ -977,6 +977,11 @@ body {
   min-width: 0;
 }
 
+.intercept-scope-group {
+  margin-top: 2px;
+  margin-left: 20px;
+}
+
 .form-row {
   display: flex;
   gap: 6px;
