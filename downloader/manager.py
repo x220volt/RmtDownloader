@@ -973,6 +973,9 @@ class DownloadManager:
             ):
                 return False
             self._cancel_retry_timer(job_id)
+            if job.options.get("awaiting_size_approval"):
+                job.options["size_limit_approved"] = True
+                job.options["awaiting_size_approval"] = False
             job.status = "queued"
             job.error_message = ""
             self.queue.put(job.id)
@@ -2346,6 +2349,61 @@ class DownloadManager:
                         job.options["group_base_dir"] = base_group_dir
                         job.download_dir = target_dir
                         os.makedirs(job.download_dir, exist_ok=True)
+
+                # 자동 다운로드 대용량 승인 대기 검사 (설정된 GB 이상이면 자동 시작하지 않고 일시정지)
+                max_auto_gb = int(settings.get("auto_download_max_gb", 0) or 0)
+                if (
+                    job.is_auto
+                    and max_auto_gb > 0
+                    and not job.options.get("size_limit_approved")
+                ):
+                    if resolved.get("files"):
+                        estimated_total_bytes = sum(
+                            int(f.get("size") or f.get("file_size") or 0)
+                            for f in resolved["files"]
+                        )
+                    else:
+                        estimated_total_bytes = int(
+                            resolved.get("file_size") or resolved.get("size") or 0
+                        )
+                    limit_bytes = max_auto_gb * (1024**3)
+                    if estimated_total_bytes >= limit_bytes:
+                        size_str = format_bytes(estimated_total_bytes)
+                        file_cnt_suffix = (
+                            f", 총 {len(resolved['files'])}개 파일"
+                            if resolved.get("files") and len(resolved["files"]) > 1
+                            else ""
+                        )
+                        approval_msg = (
+                            f"🛡️ 대용량 자동 다운로드 승인 대기 ({size_str}{file_cnt_suffix} ≥ 제한 {max_auto_gb} GB) "
+                            "— ▶ 재개 버튼을 누르면 다운로드를 시작합니다."
+                        )
+                        logger.info(
+                            "작업 %s 대용량 자동 다운로드 승인 대기 전환: %s (%s >= %d GB)",
+                            job.id,
+                            resolved.get("filename") or job.filename,
+                            size_str,
+                            max_auto_gb,
+                        )
+                        with self._lock:
+                            job.service_name = resolved.get("source_service", job.service_name)
+                            if resolved.get("filename"):
+                                job.filename = resolved["filename"]
+                            job.total_bytes = estimated_total_bytes
+                            job.status = "paused"
+                            job.options["awaiting_size_approval"] = True
+                            job.error_message = approval_msg
+                            job.speed_bps = 0.0
+                            job.speed_str = "승인 대기"
+                            self._save_jobs()
+                            self._broadcast("job_updated", job.to_dict())
+                            self._broadcast("stats_updated", self.get_stats())
+                        self._cleanup_gdrive_temp_copy_async(
+                            resolved.get("gdrive_temp_copy_id")
+                        )
+                        job.thread = None
+                        self.queue.task_done()
+                        continue
 
                 aborted_after_resolve = False
                 with self._lock:

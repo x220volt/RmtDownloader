@@ -4,6 +4,16 @@
 
 ---
 
+## [v0.3.6] - 2026-12-14
+- **🛡️ 자동 다운로드 대용량 승인 대기(`auto_download_max_gb`) 추가 (`config.py`, `app.py`, `downloader/manager.py`, `templates/index.html`, `static/js/app.js`)**:
+  - 설정한 용량(GB, `0 = 제한 없음`) 이상인 자동 다운로드 작업(단일 파일 또는 다중 파일 폴더 합산 용량)이 감지되면 자동 시작하지 않고 `일시정지(승인 대기)` 상태로 멈추며, 사용자가 **▶ 재개**를 누를 때만 다운로드 시작.
+- **📋 자동 감시 최근 게시글 20건 이력 조회 · 필터 · 개별 수동 받기 추가 (`downloader/watcher_plugins.py`, `app.py`, `static/js/app.js`)**:
+  - 각 플러그인 카드에서 최신 글 1개뿐 아니라 **최근 게시글 최대 20건**의 다운로드 상태(`✅ 받음`, `🔁 중복`, `🚫 필터`, `❌ 실패`, `📄 미받음`)를 확인하고 `전체 / ✅ 받음 / 📄 미받음` 필터 및 개별 **`⬇️ 받기`** 버튼으로 원하는 글만 즉시 수동 다운로드 가능.
+- **🔧 설정 모달 하단 버튼 찌그러짐 수정 (`static/css/style.css`)**:
+  - `.settings-modal-footer`가 기존 `.modal-actions`의 `position: sticky; bottom: -22px; margin-bottom: -6px;`을 상속해 하단이 잘리던 문제를 수정.
+
+---
+
 ## [v0.3.5] - 2026-12-14
 - **🎨 웹 대시보드 설정 모달 2-Pane 사이드바 레이아웃 전면 개편 (`templates/index.html`, `static/css/style.css`, `static/js/app.js`)**:
   - 설정 모달을 넓은 2단 구조(`980px`, 좌측 고정 사이드바 + 우측 독립 스크롤 본문 + 하단 고정 저장 바)로 개편하고, 모든 설정 영역을 명확한 카드 계층으로 통일 *(모바일은 기존 가로 스와이프 탭 자동 전환)*.

@@ -343,6 +343,49 @@ class WatcherPluginTests(unittest.TestCase):
                 {"http": "socks5h://127.0.0.1:40000", "https": "socks5h://127.0.0.1:40000"},
             )
 
+    def test_auto_download_max_gb_pauses_large_auto_job_until_resumed(self):
+        import time
+        from downloader.manager import DownloadManager
+
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        dm = DownloadManager(
+            settings_getter=lambda: {
+                "download_dir": td.name,
+                "max_concurrent_downloads": 1,
+                "check_duplicate_url": False,
+                "use_aria2_http": False,
+                "auto_download_max_gb": 100,
+            }
+        )
+        self.addCleanup(dm.stop)
+
+        with patch("downloader.manager.default_dispatcher.resolve") as mock_resolve:
+            mock_resolve.return_value = {
+                "url": "https://cdn.example.com/huge_collection.zip",
+                "filename": "huge_collection.zip",
+                "file_size": 120 * (1024**3),
+                "source_service": "Direct Link",
+            }
+            job = dm.add_url(
+                "https://cdn.example.com/huge_collection.zip",
+                is_auto=True,
+            )
+            deadline = time.time() + 5
+            while time.time() < deadline and job.status in ("queued", "resolving"):
+                time.sleep(0.05)
+
+            self.assertEqual(job.status, "paused")
+            self.assertTrue(job.options.get("awaiting_size_approval"))
+            self.assertIn("승인 대기", job.error_message)
+            self.assertEqual(job.total_bytes, 120 * (1024**3))
+
+            # User approves via resume_job -> marks size_limit_approved=True
+            resumed = dm.resume_job(job.id)
+            self.assertTrue(resumed)
+            self.assertTrue(job.options.get("size_limit_approved"))
+            self.assertFalse(job.options.get("awaiting_size_approval"))
+
 
 if __name__ == "__main__":
     unittest.main()

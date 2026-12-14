@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.3.5') }}">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version | default('v0.3.6') }}">
 </head>
 
 <body>
@@ -35,7 +35,7 @@
         </div>
         <div>
           <h1 class="logo-title">Remote Downloader</h1>
-          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.3.5') }}</p>
+          <p class="logo-subtitle">원격 파일 다운로드 센터 · {{ app_version | default('v0.3.6') }}</p>
         </div>
       </div>
 
@@ -480,6 +480,18 @@
                   HTML 형식의 패처·문서 파일을 자주 받는 경우 켜두면 차단 없이 바로 저장됩니다.</span>
               </div>
 
+              <div class="form-group" style="margin-top: 14px; margin-bottom: 0; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.06);">
+                <label class="form-label" for="settingAutoDownloadMaxGb" style="font-weight: 600; color: #fff;">
+                  🛡️ 자동 다운로드 최대 용량 제한 (GB, 0 = 제한 없음)
+                </label>
+                <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
+                  <input type="number" id="settingAutoDownloadMaxGb" class="form-input" min="0" max="10000" value="0"
+                    style="width: 120px;">
+                  <span style="font-size: 0.82rem; color: var(--text-muted);">GB 이상이면 자동 시작하지 않고 승인 대기(일시정지)</span>
+                </div>
+                <span class="form-help" style="margin-top: 4px;">예: <code>100</code> 입력 시 자동 감시에서 100GB 이상 대용량 자료가 감지되면 자동으로 받지 않고 일시정지 상태로 대기하며, 사용자가 <strong>▶ 재개</strong>를 누를 때만 다운로드합니다.</span>
+              </div>
+
               <div class="form-group" style="margin-top: 12px; margin-bottom: 0;">
                 <label class="form-label"
                   style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0;">
@@ -513,7 +525,7 @@
               <div class="settings-update-row">
                 <div class="settings-update-vers">
                   <span style="color: var(--text-muted);">현재 버전: </span><strong style="color: #fff;"
-                    id="modalCurrentAppVer">{{ app_version | default('v0.3.5') }}</strong>
+                    id="modalCurrentAppVer">{{ app_version | default('v0.3.6') }}</strong>
                   <span style="margin: 0 8px; color: var(--border-color);">|</span>
                   <span style="color: var(--text-muted);">최신 버전: </span><strong style="color: #34d399;"
                     id="modalLatestAppVer">-</strong>
@@ -1341,7 +1353,7 @@
   <!-- 토스트 알림 컨테이너 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script src="/static/js/app.js?v={{ app_version | default('v0.3.5') }}"></script>
+  <script src="/static/js/app.js?v={{ app_version | default('v0.3.6') }}"></script>
 </body>
 
 </html>

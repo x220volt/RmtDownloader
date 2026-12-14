@@ -1943,6 +1943,14 @@ def update_settings():
         if bkey in data:
             data[bkey] = bool(data[bkey])
 
+    if "auto_download_max_gb" in data:
+        try:
+            data["auto_download_max_gb"] = max(
+                0, min(10000, int(data.get("auto_download_max_gb") or 0))
+            )
+        except (TypeError, ValueError):
+            data["auto_download_max_gb"] = 0
+
     prev_settings = load_settings()
     if (
         "gdrive_client_id" in data
@@ -2394,6 +2402,20 @@ def reset_watcher_plugin(plugin_id: str):
     data = request.get_json(silent=True) or {}
     rescan_latest = bool(data.get("rescan_latest", False))
     res = watcher_plugin_manager.reset_plugin(plugin_id, rescan_latest=rescan_latest)
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
+@app.route("/api/watcher-plugins/<plugin_id>/download-post", methods=["POST"])
+@login_required
+def download_watcher_plugin_post(plugin_id: str):
+    """특정 플러그인의 감시 이력에 표시된 개별 게시글을 즉시 수동 다운로드합니다."""
+    data = request.get_json(silent=True) or {}
+    post_url = str(data.get("url") or "").strip()
+    post_title = str(data.get("title") or "").strip()
+    post_id = str(data.get("id") or "").strip()
+    res = watcher_plugin_manager.download_post(
+        plugin_id, post_url=post_url, post_title=post_title, post_id=post_id
+    )
     return jsonify(res), (200 if res.get("success") else 400)
 
 

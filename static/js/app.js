@@ -2361,6 +2361,8 @@ async function openSettings() {
       if (settingIgnoreSslCerts) settingIgnoreSslCerts.checked = Boolean(data.ignore_ssl_certs);
       const settingAllowHtmlDownloads = document.getElementById('settingAllowHtmlDownloads');
       if (settingAllowHtmlDownloads) settingAllowHtmlDownloads.checked = Boolean(data.allow_html_downloads);
+      const settingAutoDownloadMaxGb = document.getElementById('settingAutoDownloadMaxGb');
+      if (settingAutoDownloadMaxGb) settingAutoDownloadMaxGb.value = Number(data.auto_download_max_gb || 0);
       const settingAria2HttpEnabled = document.getElementById('settingAria2HttpEnabled');
       if (settingAria2HttpEnabled) settingAria2HttpEnabled.checked = Boolean(data.aria2_http_enabled);
       const settingAria2HttpSplit = document.getElementById('settingAria2HttpSplit');
@@ -2510,6 +2512,10 @@ async function saveSettings(e) {
   if (settingIgnoreSslCerts) payload.ignore_ssl_certs = settingIgnoreSslCerts.checked;
   const settingAllowHtmlDownloads = document.getElementById('settingAllowHtmlDownloads');
   if (settingAllowHtmlDownloads) payload.allow_html_downloads = settingAllowHtmlDownloads.checked;
+  const settingAutoDownloadMaxGb = document.getElementById('settingAutoDownloadMaxGb');
+  if (settingAutoDownloadMaxGb) {
+    payload.auto_download_max_gb = Math.max(0, Math.min(10000, parseInt(settingAutoDownloadMaxGb.value, 10) || 0));
+  }
   if (payload.outbound_proxy_enabled && !payload.outbound_proxy) {
     showToast('전역 아웃바운드 프록시를 켜려면 프록시 주소를 입력해 주세요.', true);
     const outInput = document.getElementById('settingOutboundProxy');
@@ -3088,15 +3094,40 @@ function _renderWatcherPluginCard(item) {
 
   const logs = Array.isArray(st.recent_logs) ? st.recent_logs : [];
   const logsHtml = logs.length
-    ? `<div style="margin-top:8px;">
-         <div style="font-size:0.73rem; font-weight:700; color:#94a3b8; margin-bottom:4px;">📋 최근 처리 내역 (${logs.length}건)</div>
-         <div style="max-height:115px; overflow-y:auto; font-size:0.73rem; background:rgba(0,0,0,0.3); border-radius:var(--radius-sm); border:1px solid rgba(255,255,255,0.06); padding:5px 9px;">
+    ? `<div style="margin-top:10px;">
+         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:5px;">
+           <span style="font-size:0.75rem; font-weight:700; color:#cbd5e1;">📋 최근 감시 게시글 목록 (${logs.length}건)</span>
+           <div style="display:inline-flex; gap:4px;" data-wp-log-filter="${_escapeAttr(pid)}">
+             <button type="button" class="btn btn-secondary active" data-log-mode="all" style="font-size:0.68rem; padding:2px 6px;">전체</button>
+             <button type="button" class="btn btn-secondary" data-log-mode="downloaded" style="font-size:0.68rem; padding:2px 6px;">✅ 받음</button>
+             <button type="button" class="btn btn-secondary" data-log-mode="not_downloaded" style="font-size:0.68rem; padding:2px 6px;">📄 미받음</button>
+           </div>
+         </div>
+         <div class="wp-recent-logs-list" style="max-height:220px; overflow-y:auto; font-size:0.75rem; background:rgba(0,0,0,0.32); border-radius:var(--radius-sm); border:1px solid rgba(255,255,255,0.07); padding:4px 8px;">
            ${logs
              .map((lg) => {
-               const icon = lg.status === 'success' ? '✅' : lg.status === 'failed' ? '❌' : lg.status === 'filtered' ? '🚫' : '📄';
-               return `<div style="padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.04); display:flex; justify-content:space-between; gap:8px;">
-                 <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${icon} <a href="${_escapeAttr(lg.url)}" target="_blank" rel="noopener noreferrer" style="color:#e2e8f0; text-decoration:none;">${_escapeAttr(lg.title)}</a></span>
-                 <span style="color:#94a3b8; white-space:nowrap;">${_escapeAttr(lg.message || '')} (${_escapeAttr(lg.time || '')})</span>
+               const isDone = lg.status === 'success' || lg.status === 'duplicate';
+               const badge =
+                 lg.status === 'success'
+                   ? '<span style="color:#34d399; font-weight:600;">✅ 받음</span>'
+                   : lg.status === 'duplicate'
+                     ? '<span style="color:#38bdf8; font-weight:600;">🔁 중복</span>'
+                     : lg.status === 'failed'
+                       ? '<span style="color:#f87171; font-weight:600;">❌ 실패</span>'
+                       : lg.status === 'filtered'
+                         ? '<span style="color:#f59e0b; font-weight:600;">🚫 필터</span>'
+                         : '<span style="color:#94a3b8;">📄 미받음</span>';
+               const catTag = lg.category
+                 ? `<span style="font-size:0.68rem; padding:1px 4px; border-radius:3px; background:rgba(148,163,184,0.16); color:#cbd5e1; margin-right:4px;">${_escapeAttr(lg.category)}</span>`
+                 : '';
+               return `<div class="wp-log-row" data-log-downloaded="${isDone ? '1' : '0'}" style="padding:5px 0; border-bottom:1px solid rgba(255,255,255,0.05); display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                 <div style="min-width:0; flex:1;">
+                   <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                     ${badge} ${catTag}<a href="${_escapeAttr(lg.url)}" target="_blank" rel="noopener noreferrer" style="color:#f1f5f9; text-decoration:none;">${_escapeAttr(lg.title)}</a>
+                   </div>
+                   <div style="font-size:0.69rem; color:#94a3b8; margin-top:1px;">${_escapeAttr(lg.message || '')} · ${_escapeAttr(lg.post_time || lg.time || '')}</div>
+                 </div>
+                 <button type="button" class="btn btn-secondary" data-wp-dl-post="${_escapeAttr(pid)}" data-post-url="${_escapeAttr(lg.url)}" data-post-title="${_escapeAttr(lg.title)}" data-post-id="${_escapeAttr(lg.id || '')}" style="font-size:0.68rem; padding:2px 7px; white-space:nowrap; flex-shrink:0;" title="이 게시글에서 다운로드 링크 추출 후 즉시 받기">⬇️ 받기</button>
                </div>`;
              })
              .join('')}
@@ -3303,6 +3334,54 @@ function _bindWatcherPluginCardEvents(listEl) {
         }
       });
     }
+
+    // 최근 감시 게시글 목록 필터 (전체 / 받음 / 미받음)
+    const logFilterGroup = cardEl.querySelector('[data-wp-log-filter]');
+    if (logFilterGroup) {
+      logFilterGroup.querySelectorAll('[data-log-mode]').forEach((fBtn) => {
+        fBtn.addEventListener('click', () => {
+          const mode = fBtn.getAttribute('data-log-mode') || 'all';
+          logFilterGroup.querySelectorAll('[data-log-mode]').forEach((b) => {
+            b.classList.toggle('active', b === fBtn);
+          });
+          cardEl.querySelectorAll('.wp-log-row').forEach((row) => {
+            const isDone = row.getAttribute('data-log-downloaded') === '1';
+            const show = mode === 'all' || (mode === 'downloaded' ? isDone : !isDone);
+            row.style.display = show ? 'flex' : 'none';
+          });
+        });
+      });
+    }
+
+    // 개별 게시글 즉시 수동 다운로드 버튼
+    cardEl.querySelectorAll('[data-wp-dl-post]').forEach((dlBtn) => {
+      dlBtn.addEventListener('click', async () => {
+        const postUrl = dlBtn.getAttribute('data-post-url') || '';
+        const postTitle = dlBtn.getAttribute('data-post-title') || '';
+        const postId = dlBtn.getAttribute('data-post-id') || '';
+        dlBtn.disabled = true;
+        dlBtn.textContent = '추출 중...';
+        try {
+          const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/download-post`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: postUrl, title: postTitle, id: postId }),
+          });
+          const data = await res.json();
+          if (res.ok && data.success) {
+            showToast(data.message || '다운로드가 추가되었습니다.');
+            await loadWatcherPluginsUI();
+          } else {
+            showToast(data.error || '다운로드 링크를 찾지 못했습니다.', true);
+          }
+        } catch (err) {
+          showToast('통신 오류: ' + err.message, true);
+        } finally {
+          dlBtn.disabled = false;
+          dlBtn.textContent = '⬇️ 받기';
+        }
+      });
+    });
   });
 }
 

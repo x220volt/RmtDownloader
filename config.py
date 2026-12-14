@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
-APP_VERSION = "0.3.5"
+APP_VERSION = "0.3.6"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -84,6 +84,7 @@ DEFAULT_SETTINGS = {
     "save_source_url_link": False,
     "ignore_ssl_certs": False,
     "allow_html_downloads": False,
+    "auto_download_max_gb": 0,
     "aria2_http_enabled": False,
     "aria2_http_split": 8,
     "session_lifetime_days": 30,
@@ -169,6 +170,7 @@ def validate_settings(settings):
         ("kone_check_interval_sec", 30, 86400),
         ("aria2_http_split", 1, 16),
         ("session_lifetime_days", 1, 365),
+        ("auto_download_max_gb", 0, 10000),
     ):
         if key in settings:
             value = settings[key]
@@ -484,6 +486,7 @@ def serialize_public_settings(
         "save_source_url_link": bool(settings.get("save_source_url_link", False)),
         "ignore_ssl_certs": settings.get("ignore_ssl_certs", False),
         "allow_html_downloads": bool(settings.get("allow_html_downloads", False)),
+        "auto_download_max_gb": int(settings.get("auto_download_max_gb", 0) or 0),
         "aria2_http_enabled": settings.get("aria2_http_enabled", False),
         "aria2_http_split": settings.get("aria2_http_split", 8),
         "session_lifetime_days": settings.get("session_lifetime_days", 30),

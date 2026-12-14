@@ -996,6 +996,21 @@ class PluginWatcherInstance:
                 with self._lock:
                     for p in posts:
                         self._seen_posts[p["id"]] = None
+                    for p in reversed((non_notice or posts)[:20]):
+                        h_status, h_msg = self._lookup_dm_history_for_post(p["url"])
+                        self._add_log(
+                            {
+                                "id": p["id"],
+                                "title": p["title"],
+                                "url": p["url"],
+                                "category": p.get("category", ""),
+                                "post_time": p.get("post_time", ""),
+                                "status": h_status,
+                                "links_count": 0,
+                                "message": h_msg,
+                                "time": now_str,
+                            }
+                        )
                     self._last_checked_post = {
                         "id": newest_post["id"],
                         "title": newest_post["title"],
@@ -1151,8 +1166,25 @@ class PluginWatcherInstance:
                         }
                     )
 
-            # 기준점이 비어 있으면 최신 글로 동기화
+            # 기준점이 비어 있으면 최신 글로 동기화 + 최근 게시판 글 20건 이력 보충
             with self._lock:
+                existing_log_ids = {str(lg.get("id") or "") for lg in self._recent_logs}
+                for p in reversed((non_notice or posts)[:20]):
+                    if str(p["id"]) not in existing_log_ids:
+                        h_status, h_msg = self._lookup_dm_history_for_post(p["url"])
+                        self._add_log(
+                            {
+                                "id": p["id"],
+                                "title": p["title"],
+                                "url": p["url"],
+                                "category": p.get("category", ""),
+                                "post_time": p.get("post_time", ""),
+                                "status": h_status,
+                                "links_count": 0,
+                                "message": h_msg,
+                                "time": now_str,
+                            }
+                        )
                 if not self._last_checked_post and newest_post:
                     self._last_checked_post = {
                         "id": newest_post["id"],
@@ -1214,6 +1246,22 @@ class PluginWatcherInstance:
                 self._save_state()
             else:
                 now_str = time.strftime("%H:%M:%S")
+                self._recent_logs = []
+                for p in reversed(target_posts[:20]):
+                    h_status, h_msg = self._lookup_dm_history_for_post(p["url"])
+                    self._add_log(
+                        {
+                            "id": p["id"],
+                            "title": p["title"],
+                            "url": p["url"],
+                            "category": p.get("category", ""),
+                            "post_time": p.get("post_time", ""),
+                            "status": h_status,
+                            "links_count": 0,
+                            "message": h_msg,
+                            "time": now_str,
+                        }
+                    )
                 self._last_checked_post = {
                     "id": newest["id"],
                     "title": newest["title"],
@@ -1242,6 +1290,100 @@ class PluginWatcherInstance:
             "message": f"기준점이 최신 글({newest['title']})로 재설정되었습니다.",
             "last_checked_post": self._last_checked_post,
         }
+
+    def _lookup_dm_history_for_post(self, post_url: str) -> tuple[str, str]:
+        """DownloadManager의 현재 작업/완료 이력에서 해당 게시글의 다운로드 여부를 조회합니다."""
+        dm = self.download_manager
+        if not dm or not post_url:
+            return "unprocessed", "미다운로드 (기준점 이전/대기)"
+        try:
+            jobs = getattr(dm, "jobs", None)
+            if isinstance(jobs, dict):
+                completed = 0
+                active = 0
+                failed = 0
+                for j in list(jobs.values()):
+                    s_url = getattr(j, "source_url", "") or (
+                        j.options.get("source_url", "") if isinstance(getattr(j, "options", None), dict) else ""
+                    )
+                    o_url = getattr(j, "original_url", "")
+                    if post_url in (s_url, o_url):
+                        st = getattr(j, "status", "")
+                        if st == "completed":
+                            completed += 1
+                        elif st in ("queued", "resolving", "downloading", "paused"):
+                            active += 1
+                        elif st == "failed":
+                            failed += 1
+                if completed > 0:
+                    return "success", f"다운로드 완료 ({completed}건)"
+                if active > 0:
+                    return "success", f"진행/대기 중 ({active}건)"
+                if failed > 0:
+                    return "failed", f"다운로드 실패 이력 ({failed}건)"
+        except Exception:
+            pass
+        return "unprocessed", "미다운로드"
+
+    def download_post_by_url(
+        self, post_url: str, post_title: str = "", post_id: str = ""
+    ) -> dict[str, Any]:
+        """특정 게시글 URL에서 링크를 추출해 즉시 수동 다운로드 큐에 추가합니다."""
+        post_url = (post_url or "").strip()
+        if not post_url:
+            return {"success": False, "error": "게시글 주소가 비어 있습니다."}
+        cfg = self.config_getter()
+        post_obj = {"id": post_id or post_url, "url": post_url, "title": post_title or post_url}
+        try:
+            candidates = self.extract_links_from_post(post_obj, cfg)
+            if not candidates:
+                return {"success": False, "error": "해당 게시글에서 다운로드 가능한 링크를 찾지 못했습니다."}
+            clean_title = fix_mojibake(post_title.strip()) if post_title else ""
+            file_inc = str(cfg.get("file_include_keywords") or "").strip()
+            file_exc = str(cfg.get("file_exclude_keywords") or "").strip()
+            for c in candidates:
+                if isinstance(c, dict):
+                    c_opts = c.setdefault("options", {})
+                    if clean_title:
+                        c_opts["source_title"] = clean_title
+                    c_opts["source_url"] = post_url
+                    c_opts["is_auto"] = False
+                    if file_inc:
+                        c_opts["file_include_keywords"] = file_inc
+                    if file_exc:
+                        c_opts["file_exclude_keywords"] = file_exc
+            use_subfolder = bool(cfg.get("subfolder", True))
+            base_subfolder = sanitize_folder_name(str(cfg.get("base_subfolder") or "").strip())
+            post_folder = sanitize_folder_name(clean_title) if (clean_title and use_subfolder) else ""
+            subfolder_name = "/".join([p for p in (base_subfolder, post_folder) if p])
+            added_jobs = self.download_manager.add_urls(
+                candidates, subfolder=subfolder_name, force=True, is_auto=False
+            )
+            added_count = len(added_jobs)
+            now_str = time.strftime("%H:%M:%S")
+            target_id = post_id or post_url
+            with self._lock:
+                self._seen_posts[target_id] = None
+                self._add_log(
+                    {
+                        "id": target_id,
+                        "title": clean_title or post_url,
+                        "url": post_url,
+                        "status": "success",
+                        "links_count": len(candidates),
+                        "message": f"{added_count}개 다운로드 추가 (수동 실행)",
+                        "time": now_str,
+                    }
+                )
+                self._save_state()
+            return {
+                "success": True,
+                "links_count": len(candidates),
+                "downloads_added": added_count,
+                "message": f"{added_count}개 다운로드를 추가했습니다.",
+            }
+        except Exception as e:
+            return {"success": False, "error": f"게시글 다운로드 처리 오류: {e}"}
 
     def mark_post_seen(self, post_id_or_url: str) -> None:
         if not post_id_or_url:
@@ -1626,6 +1768,14 @@ class WatcherPluginManager:
         if not inst:
             return {"success": False, "error": f"설치되지 않은 플러그인입니다: {plugin_id}"}
         return inst.reset_watermark(rescan_latest=rescan_latest)
+
+    def download_post(
+        self, plugin_id: str, post_url: str, post_title: str = "", post_id: str = ""
+    ) -> dict[str, Any]:
+        inst = self.get_instance(plugin_id)
+        if not inst:
+            return {"success": False, "error": f"설치되지 않은 플러그인입니다: {plugin_id}"}
+        return inst.download_post_by_url(post_url=post_url, post_title=post_title, post_id=post_id)
 
     def test_plugin_manifest(
         self,
