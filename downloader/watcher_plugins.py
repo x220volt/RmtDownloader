@@ -178,10 +178,14 @@ def _split_keywords(raw: Any) -> list[str]:
 
 
 def _default_config_from_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    default_base = sanitize_folder_name(
+        str(manifest.get("name") or manifest.get("id") or "").strip()
+    )
     cfg: dict[str, Any] = {
         "enabled": False,
         "board_url": "",
         "interval_sec": 180,
+        "base_subfolder": default_base,
         "subfolder": True,
         "include_keywords": "",
         "exclude_keywords": "",
@@ -1004,6 +1008,9 @@ class PluginWatcherInstance:
             total_added = 0
             processed_info: list[dict[str, Any]] = []
             use_subfolder = bool(cfg.get("subfolder", True))
+            base_subfolder = sanitize_folder_name(
+                str(cfg.get("base_subfolder") or "").strip()
+            )
 
             # 오래된 새 글부터 순서대로 처리하여 기준점이 최신 글에 정확히 멈추도록 함
             for post in reversed(new_posts):
@@ -1054,7 +1061,9 @@ class PluginWatcherInstance:
                                     c_opts["file_include_keywords"] = file_inc
                                 if file_exc:
                                     c_opts["file_exclude_keywords"] = file_exc
-                        subfolder_name = sanitize_folder_name(post_title) if use_subfolder else ""
+                        post_folder = sanitize_folder_name(post_title) if use_subfolder else ""
+                        folder_parts = [p for p in (base_subfolder, post_folder) if p]
+                        subfolder_name = "/".join(folder_parts)
                         added_jobs = self.download_manager.add_urls(
                             candidates, subfolder=subfolder_name, is_auto=True
                         )

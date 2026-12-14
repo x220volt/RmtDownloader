@@ -2971,6 +2971,21 @@ function _renderWatcherPluginCard(item) {
         { key: 'exclude_keywords', label: '글 제목/말머리 제외 키워드 (블랙리스트)', type: 'text', default: '' },
       ];
   const existingKeys = new Set(baseSchema.map((f) => f && f.key));
+  if (!existingKeys.has('base_subfolder')) {
+    const insertIdx = baseSchema.findIndex((f) => f && f.key === 'subfolder');
+    const baseSubField = {
+      key: 'base_subfolder',
+      label: '플러그인 전용 저장 폴더 (비우면 다운로드 루트)',
+      type: 'text',
+      placeholder: '예: Kone, DC_레트로게임기',
+      default: m.name || pid,
+    };
+    if (insertIdx >= 0) {
+      baseSchema.splice(insertIdx, 0, baseSubField);
+    } else {
+      baseSchema.push(baseSubField);
+    }
+  }
   if (!existingKeys.has('file_include_keywords')) {
     baseSchema.push({
       key: 'file_include_keywords',

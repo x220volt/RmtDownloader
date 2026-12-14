@@ -1380,7 +1380,17 @@ class DownloadManager:
             rule = settings.get("subfolder_rule", "package_or_title")
 
             if user_subfolder:
-                target_subfolder = sanitize_folder_name(user_subfolder)
+                raw_parts = [
+                    p.strip()
+                    for p in user_subfolder.replace("\\", "/").split("/")
+                    if p.strip() and p.strip() not in (".", "..")
+                ]
+                safe_parts = [
+                    sanitize_folder_name(p)
+                    for p in raw_parts
+                    if sanitize_folder_name(p)
+                ]
+                target_subfolder = os.path.join(*safe_parts) if safe_parts else ""
             elif auto_subfolder and rule == "package_or_title":
                 raw_title = (
                     resolved.get("subfolder")

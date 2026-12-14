@@ -289,6 +289,25 @@ class WatcherPluginTests(unittest.TestCase):
             self.assertEqual(body["config"]["file_exclude_keywords"], "apk")
             self.assertTrue(body["config"]["subfolder"])
 
+    def test_nested_base_subfolder_per_plugin_and_manager_path_join(self):
+        import os
+        from downloader.manager import DownloadJob, DownloadManager
+
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        dm = DownloadManager(settings_getter=lambda: {"download_dir": td.name})
+        self.addCleanup(dm.stop)
+
+        job = DownloadJob(
+            url="https://gofile.io/d/AbCdEf12",
+            download_dir=td.name,
+            options={"subfolder": "DC_레트로게임기/../게임A 한글패치"},
+        )
+        dm._apply_subfolder_and_capture(job, {"filename": "patch.zip"}, {"auto_subfolder": True})
+        expected = os.path.join(td.name, "DC_레트로게임기", "게임A 한글패치")
+        self.assertEqual(os.path.normpath(job.download_dir), os.path.normpath(expected))
+        self.assertTrue(os.path.isdir(expected))
+
 
 if __name__ == "__main__":
     unittest.main()
