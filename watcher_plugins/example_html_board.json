@@ -58,9 +58,23 @@
     },
     {
       "key": "exclude_keywords",
-      "label": "제외 키워드 (쉼표 구분)",
+      "label": "글 제목/말머리 제외 키워드 (블랙리스트)",
       "type": "text",
       "placeholder": "예: 질문, 잡담",
+      "default": ""
+    },
+    {
+      "key": "file_include_keywords",
+      "label": "파일명 포함 키워드 (화이트리스트)",
+      "type": "text",
+      "placeholder": "예: zip, 7z (비우면 전체)",
+      "default": ""
+    },
+    {
+      "key": "file_exclude_keywords",
+      "label": "파일명 제외 키워드 (블랙리스트)",
+      "type": "text",
+      "placeholder": "예: apk, exe",
       "default": ""
     }
   ]

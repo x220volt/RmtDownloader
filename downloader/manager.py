@@ -2116,17 +2116,50 @@ class DownloadManager:
                     job.options.get("group_base_dir") or job.download_dir
                 )
 
-                # 동일 다운로드 그룹(group_id) 내 중복 파일/직링크 검사 및 필터링
+                # 동일 다운로드 그룹(group_id) 내 중복 파일/직링크 검사 및 파일명 화이트·블랙리스트 필터링
+                def _split_fn_kw(raw_kw):
+                    if isinstance(raw_kw, list):
+                        return [str(x).strip().lower() for x in raw_kw if str(x).strip()]
+                    if isinstance(raw_kw, str):
+                        return [x.strip().lower() for x in raw_kw.split(",") if x.strip()]
+                    return []
+
+                fn_inc_kws = _split_fn_kw(job.options.get("file_include_keywords"))
+                fn_exc_kws = _split_fn_kw(job.options.get("file_exclude_keywords"))
+
+                def _check_filename_filter(fname: str) -> tuple[bool, str]:
+                    if not (fn_inc_kws or fn_exc_kws):
+                        return True, ""
+                    low = (fname or "").strip().lower()
+                    if not low:
+                        return True, ""
+                    for kw in fn_exc_kws:
+                        if kw in low:
+                            return False, f"제외 키워드('{kw}') 일치"
+                    if fn_inc_kws and not any(kw in low for kw in fn_inc_kws):
+                        return False, "포함 키워드 불일치"
+                    return True, ""
+
                 if resolved.get("files"):
                     unique_files = []
                     seen_urls = set()
                     seen_names: set[tuple[str, str]] = set()
+                    filtered_out_count = 0
 
                     original_first_file = resolved["files"][0] if resolved["files"] else None
 
                     for f in resolved["files"]:
                         f_url = f.get("url", "")
-                        f_name = f.get("name", "")
+                        f_name = f.get("name", "") or f.get("filename", "")
+                        fn_ok, fn_reason = _check_filename_filter(f_name)
+                        if not fn_ok:
+                            filtered_out_count += 1
+                            logger.info(
+                                "파일명 필터 제외 (%s): %s",
+                                fn_reason,
+                                f_name,
+                            )
+                            continue
                         f_rel_dir = str(f.get("rel_dir") or "").strip()
                         f_target_dir = (
                             self._join_safe_rel_dir(base_group_dir, f_rel_dir)
@@ -2172,6 +2205,25 @@ class DownloadManager:
                         unique_files.append(f)
 
                     if not unique_files:
+                        if filtered_out_count > 0:
+                            logger.info(
+                                "작업 %s의 모든 파일(%d개)이 파일명 필터 조건에 의해 제외되었습니다.",
+                                job.id,
+                                filtered_out_count,
+                            )
+                            with self._lock:
+                                job.status = "cancelled"
+                                job.error_message = (
+                                    f"파일명 필터에 의해 모든 파일({filtered_out_count}개)이 제외되었습니다."
+                                )
+                                job.speed_bps = 0.0
+                                job.speed_str = "필터 제외"
+                                self._save_jobs()
+                                self._broadcast("job_updated", job.to_dict())
+                                self._broadcast("stats_updated", self.get_stats())
+                            job.thread = None
+                            self.queue.task_done()
+                            continue
                         logger.info(
                             "작업 %s의 모든 파일이 동일 다운로드 내에서 이미 처리되었습니다 -> 다운로드 스킵 및 완료 처리",
                             job.id,
@@ -2222,6 +2274,29 @@ class DownloadManager:
                 else:
                     r_url = resolved.get("url") or job.original_url
                     r_name = resolved.get("filename") or job.filename
+                    fn_ok, fn_reason = _check_filename_filter(r_name)
+                    if not fn_ok:
+                        logger.info(
+                            "작업 %s 파일명 필터 제외 (%s): %s",
+                            job.id,
+                            fn_reason,
+                            r_name,
+                        )
+                        with self._lock:
+                            job.filename = r_name or job.filename
+                            job.status = "cancelled"
+                            job.error_message = f"파일명 필터 제외: {fn_reason} ({r_name})"
+                            job.speed_bps = 0.0
+                            job.speed_str = "필터 제외"
+                            self._save_jobs()
+                            self._broadcast("job_updated", job.to_dict())
+                            self._broadcast("stats_updated", self.get_stats())
+                        self._cleanup_gdrive_temp_copy_async(
+                            resolved.get("gdrive_temp_copy_id")
+                        )
+                        job.thread = None
+                        self.queue.task_done()
+                        continue
                     primary_rel_dir = (
                         ""
                         if job.options.get("rel_dir_applied")

@@ -16,7 +16,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -185,6 +185,8 @@ def _default_config_from_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
         "subfolder": True,
         "include_keywords": "",
         "exclude_keywords": "",
+        "file_include_keywords": "",
+        "file_exclude_keywords": "",
     }
     for field in manifest.get("settings_schema") or []:
         if not isinstance(field, dict):
@@ -205,27 +207,75 @@ def _default_config_from_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+IGNORED_LINK_DOMAINS = (
+    "mittere.io",
+    "turnstile",
+    "sentry.io",
+    "cloudflare",
+    "youtu.be",
+    "youtube.com",
+    "twitch.tv",
+    "chzzk.naver.com",
+    "namu.wiki",
+    "x.com",
+    "twitter.com",
+    "discord.gg",
+    "discord.com",
+    "store.steampowered.com",
+    "steamcommunity.com",
+)
+
+
 def _extract_links_from_text_blob(
     text: str,
     *,
+    source_url: str = "",
     decode_base64: bool = True,
     unshorten_urls: bool = True,
+    only_downloadable: bool = True,
 ) -> list[dict[str, Any]]:
-    """텍스트에서 일반 링크 및 Base64 인코딩 링크를 추출해 다운로드 후보 목록으로 반환합니다."""
+    """텍스트에서 일반 링크 및 Base64 인코딩 링크를 추출해 실제 다운로드 가능한 후보만 반환합니다."""
     if not text:
         return []
-    combined_chunks: list[str] = [text]
+
+    candidates: list[dict[str, Any]] = []
+    seen_b64_tokens: set[str] = set()
     if decode_base64:
         for b64_m in B64_URL_REGEX.finditer(text):
-            decoded = decode_base64_string(b64_m.group(0))
-            if decoded and (
+            tok = b64_m.group(0)
+            if "=" in tok:
+                tok = tok[: tok.rfind("=") + 1]
+            if tok in seen_b64_tokens:
+                continue
+            seen_b64_tokens.add(tok)
+            decoded = decode_base64_string(tok)
+            if decoded and decoded != tok and (
                 "http://" in decoded or "https://" in decoded or "magnet:" in decoded
             ):
-                combined_chunks.append(decoded)
-    joined = "\n".join(combined_chunks)
-    candidates = parse_download_candidates(joined)
-    if not unshorten_urls:
-        return candidates
+                candidates.extend(parse_download_candidates(decoded))
+        plain_text = B64_URL_REGEX.sub(" ", text)
+    else:
+        plain_text = text
+
+    candidates.extend(parse_download_candidates(plain_text))
+
+    source_host = (urlparse(source_url).hostname or "").lower() if source_url else ""
+    if only_downloadable:
+        from downloader.resolvers.dispatcher import default_dispatcher
+        from downloader.resolvers.webpage import (
+            _has_downloadable_extension,
+            _is_image_url_or_name,
+        )
+
+        specialized_resolvers = [
+            r
+            for r in default_dispatcher.resolvers
+            if r.name not in ("WebPage Post", "Direct Link")
+        ]
+    else:
+        specialized_resolvers = []
+        _has_downloadable_extension = None
+        _is_image_url_or_name = None
 
     resolved: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
@@ -233,16 +283,42 @@ def _extract_links_from_text_blob(
         u = str(c.get("url") or "").strip() if isinstance(c, dict) else ""
         if not u:
             continue
-        if is_shortened_url(u):
+        if unshorten_urls and is_shortened_url(u):
             try:
                 u = unshorten_url(u) or u
             except Exception:
                 pass
-        if u not in seen_urls:
-            seen_urls.add(u)
-            item = dict(c)
-            item["url"] = u
-            resolved.append(item)
+        if u in seen_urls:
+            continue
+
+        if only_downloadable:
+            u_lower = u.lower()
+            host = (urlparse(u).hostname or "").lower()
+            # 게시글 자체 도메인(네비게이션/사이드바/카테고리/페이지네이션 링크)은 다운로드 대상에서 제외
+            if source_host and (host == source_host or host.endswith("." + source_host)):
+                if not (_has_downloadable_extension and _has_downloadable_extension(u)):
+                    continue
+            if any(
+                host == ig
+                or host.endswith("." + ig)
+                or (ig in ("turnstile", "cloudflare") and ig in u_lower)
+                for ig in IGNORED_LINK_DOMAINS
+            ):
+                continue
+            if _is_image_url_or_name and _is_image_url_or_name(u):
+                continue
+            is_supported_cloud = u_lower.startswith("magnet:") or any(
+                r.can_handle(u) for r in specialized_resolvers
+            )
+            if not is_supported_cloud and not (
+                _has_downloadable_extension and _has_downloadable_extension(u)
+            ):
+                continue
+
+        seen_urls.add(u)
+        item = dict(c)
+        item["url"] = u
+        resolved.append(item)
     return resolved
 
 
@@ -781,7 +857,11 @@ class PluginWatcherInstance:
                 if u and u not in urls:
                     urls.append(u.strip())
             return _extract_links_from_text_blob(
-                "\n".join(urls), decode_base64=decode_b64, unshorten_urls=unshorten
+                "\n".join(urls),
+                source_url=post_url,
+                decode_base64=decode_b64,
+                unshorten_urls=unshorten,
+                only_downloadable=bool(detail_cfg.get("only_downloadable", True)),
             )
 
         if detail_parser == "json_api":
@@ -793,7 +873,11 @@ class PluginWatcherInstance:
             val = _get_nested_path(data, content_path) if content_path else data
             blob = json.dumps(val, ensure_ascii=False) if not isinstance(val, str) else val
             return _extract_links_from_text_blob(
-                blob, decode_base64=decode_b64, unshorten_urls=unshorten
+                blob,
+                source_url=post_url,
+                decode_base64=decode_b64,
+                unshorten_urls=unshorten,
+                only_downloadable=bool(detail_cfg.get("only_downloadable", True)),
             )
 
         # html or rsc_tlv
@@ -819,17 +903,19 @@ class PluginWatcherInstance:
 
         return _extract_links_from_text_blob(
             "\n".join(collected_texts),
+            source_url=post_url,
             decode_base64=decode_b64,
             unshorten_urls=unshorten,
+            only_downloadable=bool(detail_cfg.get("only_downloadable", True)),
         )
 
-    def _matches_keywords(self, title: str, cfg: dict[str, Any]) -> bool:
-        t_low = (title or "").lower()
+    def _matches_keywords(self, title: str, cfg: dict[str, Any], category: str = "") -> bool:
+        haystack = f"{category} {title}".strip().lower()
         inc = _split_keywords(cfg.get("include_keywords"))
         exc = _split_keywords(cfg.get("exclude_keywords"))
-        if exc and any(k in t_low for k in exc):
+        if exc and any(k in haystack for k in exc):
             return False
-        if inc and not any(k in t_low for k in inc):
+        if inc and not any(k in haystack for k in inc):
             return False
         return True
 
@@ -926,7 +1012,7 @@ class PluginWatcherInstance:
                 post_url = post["url"]
                 check_time_str = time.strftime("%H:%M:%S")
 
-                if not self._matches_keywords(post_title, cfg):
+                if not self._matches_keywords(post_title, cfg, category=str(post.get("category") or "")):
                     self._add_log(
                         {
                             "id": post_id,
@@ -956,12 +1042,18 @@ class PluginWatcherInstance:
                 try:
                     candidates = self.extract_links_from_post(post, cfg)
                     if candidates:
+                        file_inc = str(cfg.get("file_include_keywords") or "").strip()
+                        file_exc = str(cfg.get("file_exclude_keywords") or "").strip()
                         for c in candidates:
                             if isinstance(c, dict):
                                 c_opts = c.setdefault("options", {})
                                 c_opts["source_title"] = post_title
                                 c_opts["source_url"] = post_url
                                 c_opts["is_auto"] = True
+                                if file_inc:
+                                    c_opts["file_include_keywords"] = file_inc
+                                if file_exc:
+                                    c_opts["file_exclude_keywords"] = file_exc
                         subfolder_name = sanitize_folder_name(post_title) if use_subfolder else ""
                         added_jobs = self.download_manager.add_urls(
                             candidates, subfolder=subfolder_name, is_auto=True

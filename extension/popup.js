@@ -54,6 +54,7 @@ const passwordInput = document.getElementById("passwordInput");
 const clipboardAutoFillCheck = document.getElementById("clipboardAutoFillCheck");
 const clipboardCopyPromptCheck = document.getElementById("clipboardCopyPromptCheck");
 const interceptDownloadsCheck = document.getElementById("interceptDownloadsCheck");
+const interceptDownloadsMode = document.getElementById("interceptDownloadsMode");
 const interceptDownloadsScope = document.getElementById("interceptDownloadsScope");
 const interceptScopeGroup = document.getElementById("interceptScopeGroup");
 const testConnBtn = document.getElementById("testConnBtn");
@@ -457,6 +458,11 @@ function setupEventListeners() {
       setStorageConfig({ interceptDownloads: interceptDownloadsCheck.checked });
     });
   }
+  if (interceptDownloadsMode) {
+    interceptDownloadsMode.addEventListener("change", () => {
+      setStorageConfig({ interceptDownloadsMode: interceptDownloadsMode.value || "confirm" });
+    });
+  }
   if (interceptDownloadsScope) {
     interceptDownloadsScope.addEventListener("change", () => {
       setStorageConfig({ interceptDownloadsScope: interceptDownloadsScope.value || "hosting" });
@@ -561,6 +567,7 @@ async function getStorageConfig() {
     "clipboardAutoFill",
     "clipboardCopyPrompt",
     "interceptDownloads",
+    "interceptDownloadsMode",
     "interceptDownloadsScope",
   ];
   return new Promise((resolve) => {
@@ -618,6 +625,9 @@ async function loadSettings() {
   if (interceptDownloadsCheck) {
     interceptDownloadsCheck.checked = config.interceptDownloads !== false;
   }
+  if (interceptDownloadsMode) {
+    interceptDownloadsMode.value = config.interceptDownloadsMode === "auto" ? "auto" : "confirm";
+  }
   if (interceptDownloadsScope) {
     interceptDownloadsScope.value = config.interceptDownloadsScope === "all" ? "all" : "hosting";
   }
@@ -648,6 +658,7 @@ async function saveSettings() {
       clipboardAutoFill: clipboardAutoFillCheck ? clipboardAutoFillCheck.checked : true,
       clipboardCopyPrompt: clipboardCopyPromptCheck ? clipboardCopyPromptCheck.checked : true,
       interceptDownloads: interceptDownloadsCheck ? interceptDownloadsCheck.checked : true,
+      interceptDownloadsMode: interceptDownloadsMode ? (interceptDownloadsMode.value || "confirm") : "confirm",
       interceptDownloadsScope: interceptDownloadsScope ? (interceptDownloadsScope.value || "hosting") : "hosting",
     });
 

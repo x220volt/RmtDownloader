@@ -187,6 +187,73 @@ class WatcherPluginTests(unittest.TestCase):
         self.assertTrue(del_res["success"])
         self.assertIsNone(mgr.get_instance("example_rss_feed"))
 
+    def test_filename_blacklist_filters_apk_in_download_manager(self):
+        from downloader.manager import DownloadManager
+
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        dm = DownloadManager(
+            settings_getter=lambda: {
+                "download_dir": td.name,
+                "max_concurrent_downloads": 1,
+                "check_duplicate_url": False,
+                "use_aria2_http": False,
+            }
+        )
+        self.addCleanup(dm.stop)
+
+        # Single-file .apk should be cancelled by file_exclude_keywords="apk"
+        with patch("downloader.manager.default_dispatcher.resolve") as mock_resolve:
+            mock_resolve.return_value = {
+                "url": "https://cdn.example.com/Game-Elite.apk",
+                "filename": "Game-Elite.apk",
+                "source_service": "Direct Link",
+            }
+            job = dm.add_url(
+                "https://cdn.example.com/Game-Elite.apk",
+                options={"file_exclude_keywords": "apk"},
+            )
+            import time
+
+            deadline = time.time() + 5
+            while time.time() < deadline and job.status in ("queued", "resolving"):
+                time.sleep(0.05)
+            self.assertEqual(job.status, "cancelled")
+            self.assertIn("파일명 필터 제외", job.error_message)
+            self.assertIn("apk", job.error_message)
+
+    def test_detail_link_filter_excludes_board_navigation_and_non_download_urls(self):
+        mgr = self._make_manager()
+        manifest = {
+            "id": "nav_filter_test",
+            "name": "Nav Filter Test",
+            "fetch": {"url": "{{board_url}}"},
+            "list": {"parser": "html", "item_selector": "a.post"},
+            "detail": {"parser": "html", "content_selector": ""},
+        }
+        mgr.install_plugin(manifest, initial_config={"board_url": "https://board.example.com/s/test"})
+        inst = mgr.get_instance("nav_filter_test")
+        assert inst is not None
+
+        noisy_html = """
+        <html><body>
+          <nav>
+            <a href="https://board.example.com/s/test">Home</a>
+            <a href="https://board.example.com/s/test?category=abc">Cat1</a>
+            <a href="https://board.example.com/s/test/post123?p=1">Page1</a>
+            <a href="https://board.example.com/s/test/otherPost999">Sidebar Post</a>
+            <a href="https://youtu.be/dQw4w9WgXcQ">Video</a>
+            <a href="https://cdn.example.com/banner.png">Banner</a>
+          </nav>
+          <main>
+            <a href="https://gofile.io/d/RealDownload1">Download</a>
+          </main>
+        </body></html>
+        """
+        with patch("downloader.watcher_plugins.requests.get", return_value=FakeResponse(noisy_html)):
+            cands = inst.extract_links_from_post({"id": "post123", "url": "https://board.example.com/s/test/post123"})
+            self.assertEqual([c["url"] for c in cands], ["https://gofile.io/d/RealDownload1"])
+
 
 if __name__ == "__main__":
     unittest.main()

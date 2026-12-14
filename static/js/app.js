@@ -2961,15 +2961,35 @@ function _renderWatcherPluginCard(item) {
   const st = item.status || {};
   const lastSt = st.last_status || {};
   const enabled = Boolean(cfg.enabled);
-  const schema = Array.isArray(m.settings_schema) && m.settings_schema.length > 0
-    ? m.settings_schema
+  const baseSchema = Array.isArray(m.settings_schema) && m.settings_schema.length > 0
+    ? [...m.settings_schema]
     : [
         { key: 'board_url', label: '감시할 URL', type: 'url', default: '' },
         { key: 'interval_sec', label: '확인 주기 (초)', type: 'number', min: 30, max: 86400, default: 180 },
         { key: 'subfolder', label: '글 제목으로 하위폴더 분리', type: 'checkbox', default: true },
-        { key: 'include_keywords', label: '포함 키워드 (쉼표 구분)', type: 'text', default: '' },
-        { key: 'exclude_keywords', label: '제외 키워드 (쉼표 구분)', type: 'text', default: '' },
+        { key: 'include_keywords', label: '글 제목/말머리 포함 키워드 (화이트리스트)', type: 'text', default: '' },
+        { key: 'exclude_keywords', label: '글 제목/말머리 제외 키워드 (블랙리스트)', type: 'text', default: '' },
       ];
+  const existingKeys = new Set(baseSchema.map((f) => f && f.key));
+  if (!existingKeys.has('file_include_keywords')) {
+    baseSchema.push({
+      key: 'file_include_keywords',
+      label: '파일명 포함 키워드 (화이트리스트, 쉼표 구분)',
+      type: 'text',
+      placeholder: '예: zip, 7z (비우면 전체)',
+      default: '',
+    });
+  }
+  if (!existingKeys.has('file_exclude_keywords')) {
+    baseSchema.push({
+      key: 'file_exclude_keywords',
+      label: '파일명 제외 키워드 (블랙리스트, 쉼표 구분)',
+      type: 'text',
+      placeholder: '예: apk, exe',
+      default: '',
+    });
+  }
+  const schema = baseSchema;
 
   const listParser = (m.list && m.list.parser) || 'html';
   const detailParser = (m.detail && m.detail.parser) || 'html';

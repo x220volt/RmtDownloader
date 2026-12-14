@@ -4,6 +4,17 @@
 
 ---
 
+## [v0.3.1] - 2026-12-14
+- **🛡️ JSON 자동 감시 플러그인 비-다운로드 링크 오탐 수정 (`downloader/watcher_plugins.py`)**:
+  - 게시글 상세 페이지에서 게시판 자체 도메인(카테고리·페이지네이션·사이드바 다른 글), SNS·영상·이미지 링크가 다운로드 후보로 잘못 등록되던 문제를 수정하고, 지원 클라우드 호스터 · `magnet:` · 다운로드 가능한 파일 확장자만 추출하도록 보강.
+- **🎯 자동 감시 파일명 화이트리스트·블랙리스트 및 말머리 필터 추가 (`downloader/watcher_plugins.py`, `downloader/manager.py`, `static/js/app.js`, `watcher_plugins/`)**:
+  - 글 제목 필터(`include_keywords`, `exclude_keywords`)가 게시판 말머리(`category`)까지 함께 검사하도록 개선.
+  - 파일명 기준 화이트리스트(`file_include_keywords`) 및 블랙리스트(`file_exclude_keywords`, 예: `apk, exe`)를 추가하여, 단일 파일 및 다중 파일 폴더(테라박스·고파일·MEGA 등) 해석 시 원치 않는 파일만 자동 제외하고 나머지만 다운로드.
+- **🔔 크롬 확장 다운로드 가로채기 확인 알림창(기본값) 추가 (`extension/background.js`, `extension/popup.html`, `extension/popup.js`)**:
+  - 다운로드 감지 시 로컬 다운로드를 잠시 일시정지한 뒤 시스템 알림창(**🚀 원격 서버로 전송** / **💻 브라우저로 계속 받기**)으로 사용자 확인을 받도록 기본 동작을 개선 *(알림창을 닫으면 로컬 다운로드 자동 재개, 확장 설정에서 기존 즉시 전송 모드도 선택 가능)*.
+
+---
+
 ## [v0.3.0] - 2026-12-14
 - **🧩 JSON 선언형 자동 다운로드 감시 플러그인 시스템 도입 (`downloader/watcher_plugins.py`, `app.py`, `templates/index.html`, `static/js/app.js`, `watcher_plugins/`, `docs/WATCHER_PLUGIN_GUIDE.md`)**:
   - 특정 사이트에 고정되어 있던 자동 감시 기능을 **임의 코드 실행 없는 순수 JSON 플러그인** 아키텍처로 전면 개편.
