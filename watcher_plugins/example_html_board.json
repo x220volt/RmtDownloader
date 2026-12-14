@@ -44,6 +44,13 @@
       "default": 180
     },
     {
+      "key": "base_subfolder",
+      "label": "플러그인 전용 저장 폴더 (비우면 다운로드 루트)",
+      "type": "text",
+      "placeholder": "예: MyBoard",
+      "default": "MyBoard"
+    },
+    {
       "key": "subfolder",
       "label": "글 제목으로 하위폴더 분리",
       "type": "checkbox",

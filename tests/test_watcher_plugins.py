@@ -308,6 +308,41 @@ class WatcherPluginTests(unittest.TestCase):
         self.assertEqual(os.path.normpath(job.download_dir), os.path.normpath(expected))
         self.assertTrue(os.path.isdir(expected))
 
+    def test_cookie_prefix_strip_and_outbound_proxy_fallback(self):
+        import requests as req_mod
+
+        mgr = self._make_manager()
+        mgr.install_template("example_html_board")
+        inst = mgr.get_instance("example_html_board")
+        assert inst is not None
+
+        headers = inst._build_headers({"cookie": "Cookie: PHPSESSID=abc123; foo=bar"})
+        self.assertEqual(headers["Cookie"], "PHPSESSID=abc123; foo=bar")
+
+        call_proxies = []
+
+        def fake_get(url, **kw):
+            call_proxies.append(kw.get("proxies"))
+            if not kw.get("proxies"):
+                raise req_mod.ConnectionError("SNI reset")
+            return FakeResponse("<html><body>ok</body></html>", 200)
+
+        with (
+            patch("downloader.watcher_plugins.requests.get", side_effect=fake_get),
+            patch(
+                "downloader.watcher_plugins.load_settings",
+                return_value={"outbound_proxy_enabled": True, "outbound_proxy": "socks5h://127.0.0.1:40000"},
+            ),
+        ):
+            code, text, _ = inst._http_get_text("https://blocked.example.com/", headers)
+            self.assertEqual(code, 200)
+            self.assertIn("ok", text)
+            self.assertEqual(call_proxies[0], None)
+            self.assertEqual(
+                call_proxies[1],
+                {"http": "socks5h://127.0.0.1:40000", "https": "socks5h://127.0.0.1:40000"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

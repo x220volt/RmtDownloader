@@ -21,7 +21,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
-from config import CONFIG_DIR
+from config import CONFIG_DIR, get_outbound_proxy, load_settings
 from downloader.engine import fix_mojibake, sanitize_folder_name
 from downloader.kone_watcher import (
     B64_URL_REGEX,
@@ -488,12 +488,35 @@ class PluginWatcherInstance:
                 if rendered:
                     headers[str(k)] = rendered
         cookie_val = str(cfg.get("cookie") or "").strip()
+        if cookie_val:
+            cookie_val = re.sub(r"^\s*cookie\s*:\s*", "", cookie_val, flags=re.IGNORECASE).strip()
         if cookie_val and "Cookie" not in headers:
             headers["Cookie"] = cookie_val
         return headers
 
     def _http_get_text(self, url: str, headers: dict[str, str], timeout: int = 15) -> tuple[int, str, bytes]:
-        res = requests.get(url, headers=headers, timeout=timeout)
+        try:
+            res = requests.get(url, headers=headers, timeout=timeout)
+        except requests.RequestException as direct_err:
+            proxy_url = ""
+            try:
+                proxy_url = get_outbound_proxy(load_settings())
+            except Exception:
+                proxy_url = ""
+            if not proxy_url:
+                raise
+            logger.info(
+                "[%s] 직접 접속 실패(%s) -> 아웃바운드 프록시로 재시도: %s",
+                self.plugin_id,
+                type(direct_err).__name__,
+                url,
+            )
+            res = requests.get(
+                url,
+                headers=headers,
+                timeout=max(timeout, 20),
+                proxies={"http": proxy_url, "https": proxy_url},
+            )
         raw = getattr(res, "content", b"") or b""
         if isinstance(raw, (bytes, bytearray)) and raw:
             text = bytes(raw).decode("utf-8", errors="replace")

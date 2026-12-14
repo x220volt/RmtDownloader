@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.3.4] - 2026-12-14
+- **🛡️ JSON 자동 감시 플러그인 아웃바운드 프록시 자동 폴백 및 쿠키 정제 (`downloader/watcher_plugins.py`, `watcher_plugins/`)**:
+  - 워처 플러그인 HTTP 요청이 SNI 차단·연결 오류(`ConnectionError`/`Timeout` 등)로 실패할 때 설정된 아웃바운드 프록시(WARP/SOCKS5)로 자동 재시도하도록 보강 (`on_failure` 모드 포함).
+  - 플러그인 `cookie` 설정에 개발자 도구에서 복사한 `Cookie:` 헤더 접두어가 포함되어도 자동 제거 후 적용.
+  - 공개 레퍼런스 템플릿 3종(`example_html_board.json`, `example_json_api.json`, `example_rss_feed.json`)에 `base_subfolder` 및 파일명 화이트·블랙리스트 스키마 반영.
+
+---
+
 ## [v0.3.3] - 2026-12-14
 - **📂 자동 감시 플러그인별 전용 상위 저장 폴더(`base_subfolder`) 및 중첩 서브폴더 지원 (`downloader/watcher_plugins.py`, `downloader/manager.py`, `static/js/app.js`)**:
   - 각 워처 플러그인마다 **플러그인 전용 저장 폴더**를 지정할 수 있도록 추가하여, 어느 감시 플러그인에서 수집된 파일인지 `<다운로드 폴더>/<플러그인 폴더>/<글 제목>/` 형태로 깔끔하게 구분 저장 가능 *(비워두면 다운로드 루트 저장)*.
