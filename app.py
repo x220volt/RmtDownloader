@@ -212,6 +212,9 @@ def validate_json_body():
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return jsonify({"success": False, "error": "JSON 객체가 필요합니다."}), 400
+        # 워처 플러그인 API는 자체 스키마 검증을 사용하며 subfolder가 bool(하위폴더 분리 여부)일 수 있음
+        if request.path.startswith("/api/watcher-plugins/"):
+            return None
         string_fields = (
             "url",
             "filename",

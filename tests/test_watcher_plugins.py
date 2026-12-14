@@ -254,6 +254,41 @@ class WatcherPluginTests(unittest.TestCase):
             cands = inst.extract_links_from_post({"id": "post123", "url": "https://board.example.com/s/test/post123"})
             self.assertEqual([c["url"] for c in cands], ["https://gofile.io/d/RealDownload1"])
 
+    def test_flask_api_watcher_plugin_config_accepts_boolean_subfolder_and_keywords(self):
+        import app as app_module
+
+        mgr = self._make_manager()
+        mgr.install_template("example_html_board")
+        with (
+            patch.object(app_module, "watcher_plugin_manager", mgr),
+            patch.object(
+                app_module,
+                "load_settings",
+                return_value={"auth_username": "admin", "auth_password": "pw"},
+            ),
+        ):
+            client = app_module.app.test_client()
+            resp = client.post(
+                "/api/watcher-plugins/example_html_board/config",
+                headers={"X-Auth-User": "admin", "X-Auth-Password": "pw"},
+                json={
+                    "enabled": False,
+                    "board_url": "https://example.com/board",
+                    "interval_sec": 300,
+                    "subfolder": True,
+                    "include_keywords": "한글, 패치",
+                    "exclude_keywords": "질문",
+                    "file_include_keywords": "zip",
+                    "file_exclude_keywords": "apk",
+                },
+            )
+            self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
+            body = resp.get_json()
+            self.assertTrue(body["success"])
+            self.assertEqual(body["config"]["include_keywords"], "한글, 패치")
+            self.assertEqual(body["config"]["file_exclude_keywords"], "apk")
+            self.assertTrue(body["config"]["subfolder"])
+
 
 if __name__ == "__main__":
     unittest.main()
