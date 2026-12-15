@@ -41,7 +41,6 @@ const emptyMsg = document.getElementById("emptyMsg");
 
 const toggleDirectAdd = document.getElementById("toggleDirectAdd");
 const directAddContent = document.getElementById("directAddContent");
-const directAddArrow = document.getElementById("directAddArrow");
 const manualUrlInput = document.getElementById("manualUrlInput");
 const manualSubfolderInput = document.getElementById("manualSubfolderInput");
 const manualPasswordInput = document.getElementById("manualPasswordInput");
@@ -332,12 +331,9 @@ function setupEventListeners() {
     sendScannedBtn.addEventListener("click", sendSelectedScannedLinks);
   }
 
-  // 직접 추가 아코디언 토글
-  if (toggleDirectAdd) {
-    toggleDirectAdd.addEventListener("click", () => {
-      const isShowing = directAddContent.classList.toggle("show");
-      directAddArrow.textContent = isShowing ? "▲" : "▼";
-    });
+  // 직접 추가 영역은 항상 펼침 유지 (폴딩 비활성화)
+  if (directAddContent && !directAddContent.classList.contains("show")) {
+    directAddContent.classList.add("show");
   }
 
   // 직접 입력 붙여넣기 / 전송 버튼 및 Ctrl+Enter 단축키
@@ -396,7 +392,6 @@ function setupEventListeners() {
       if (targetText) {
         if (!directAddContent.classList.contains("show")) {
           directAddContent.classList.add("show");
-          directAddArrow.textContent = "▲";
         }
         manualUrlInput.value = (manualUrlInput.value ? manualUrlInput.value + "\n" : "") + targetText;
       }
@@ -2216,7 +2211,6 @@ async function tryAutoFillFromClipboard() {
 
     if (directAddContent && !directAddContent.classList.contains("show")) {
       directAddContent.classList.add("show");
-      if (directAddArrow) directAddArrow.textContent = "▲";
     }
 
     manualUrlInput.value = parsed.urls.join("\n");
@@ -2461,7 +2455,6 @@ async function pasteClipboardToManualInput() {
 
   if (directAddContent && !directAddContent.classList.contains("show")) {
     directAddContent.classList.add("show");
-    if (directAddArrow) directAddArrow.textContent = "▲";
   }
 
   const currentVal = manualUrlInput.value.trim();

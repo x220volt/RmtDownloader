@@ -13,7 +13,7 @@
         <img src="icons/icon48.png" alt="Logo" class="logo-img">
         <div class="brand-text">
           <h1 class="brand-title">원격 다운로더</h1>
-          <span class="brand-sub">Chrome Companion v0.3.6</span>
+          <span class="brand-sub">Chrome Companion v0.3.7</span>
         </div>
       </div>
       <div class="header-right">
@@ -115,13 +115,12 @@
       </div>
     </div>
 
-    <!-- 2. 링크 직접 추가 섹션 (탭 URL 보내기 바로 아래 위치) -->
+    <!-- 2. 링크 직접 추가 섹션 (항상 펼침) -->
     <div class="section direct-add-section">
-      <div class="section-toggle" id="toggleDirectAdd">
+      <div class="section-header-static" id="toggleDirectAdd">
         <span class="section-label">➕ 링크 직접 추가 / 드래그</span>
-        <span class="arrow" id="directAddArrow">▼</span>
       </div>
-      <div class="toggle-content" id="directAddContent">
+      <div class="toggle-content show" id="directAddContent">
         <textarea id="manualUrlInput" class="input-textarea" rows="3" placeholder="전송할 링크, 마그넷 또는 Base64 주소를 붙여넣으세요 (여러 줄 가능)&#10;웹페이지의 링크나 텍스트를 여기로 드래그해도 됩니다..."></textarea>
         <div class="form-row">
           <input type="text" id="manualSubfolderInput" class="form-input flex-1" placeholder="하위 폴더 (선택)">

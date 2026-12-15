@@ -1680,9 +1680,6 @@ function initEvents() {
         showToast('완료된 다운로드 작업이 없습니다.');
         return;
       }
-      if (!confirm(`완료된 다운로드 목록 ${completedJobs.length}개를 모두 지우시겠습니까? (PC에 저장된 실제 파일은 유지됩니다)`)) {
-        return;
-      }
       try {
         const res = await fetch('/api/jobs/clear', {
           method: 'POST',
@@ -1708,9 +1705,6 @@ function initEvents() {
       const failedJobs = Array.from(jobsMap.values()).filter((j) => ['failed', 'cancelled'].includes(j.status));
       if (failedJobs.length === 0) {
         showToast('실패 또는 취소된 작업이 없습니다.');
-        return;
-      }
-      if (!confirm(`실패/취소된 다운로드 목록 ${failedJobs.length}개를 모두 지우시겠습니까?`)) {
         return;
       }
       try {
@@ -2207,9 +2201,7 @@ window.forceDownloadJob = async function (id) {
 };
 
 window.deleteJob = async function (id) {
-  if (confirm('이 작업을 목록에서 삭제하시겠습니까?')) {
-    await runJobApiAction(`/api/jobs/${id}`, 'DELETE', null, '작업 삭제 실패');
-  }
+  await runJobApiAction(`/api/jobs/${id}`, 'DELETE', null, '작업 삭제 실패');
 };
 
 function getGroupJobs(groupId) {
@@ -2284,10 +2276,8 @@ window.cancelGroup = async function (groupId) {
 window.deleteGroup = async function (groupId) {
   const targets = getGroupJobs(groupId);
   if (targets.length === 0) return;
-  if (confirm(`이 다운로드 그룹(${targets.length}개 파일)을 목록에서 모두 삭제하시겠습니까?`)) {
-    expandedGroups.delete(groupId);
-    await Promise.all(targets.map((j) => runJobApiAction(`/api/jobs/${j.id}`, 'DELETE', null, '그룹 삭제 실패')));
-  }
+  expandedGroups.delete(groupId);
+  await Promise.all(targets.map((j) => runJobApiAction(`/api/jobs/${j.id}`, 'DELETE', null, '그룹 삭제 실패')));
 };
 
 // ==========================================
