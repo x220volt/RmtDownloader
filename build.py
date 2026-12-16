@@ -161,6 +161,22 @@ def build_pyinstaller_exe(version_tag: str) -> Path:
     )
 
     exe_base_name = "RemoteDownloader"
+
+    # 아이콘(.ico) 생성 (extension/icons/icon128.png -> build/app_icon.ico)
+    icon_args: list[str] = []
+    try:
+        src_png = EXT_DIR / "icons" / "icon128.png"
+        if src_png.exists():
+            from PIL import Image  # type: ignore[import-not-found]
+
+            BUILD_DIR.mkdir(parents=True, exist_ok=True)
+            ico_path = BUILD_DIR / "app_icon.ico"
+            img = Image.open(src_png).convert("RGBA")
+            img.save(ico_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128)])
+            icon_args = ["--icon", str(ico_path)]
+    except Exception:
+        icon_args = []
+
     cmd = [
         pyinstaller_cmd,
         "--noconfirm",
@@ -168,7 +184,8 @@ def build_pyinstaller_exe(version_tag: str) -> Path:
         "--name",
         exe_base_name,
         "--onefile",
-        "--console",
+        "--windowed",
+        *icon_args,
         "--add-data",
         f"{ROOT_DIR / 'templates'};templates",
         "--add-data",
@@ -183,6 +200,12 @@ def build_pyinstaller_exe(version_tag: str) -> Path:
         "auth",
         "--hidden-import",
         "config",
+        "--hidden-import",
+        "tray_app",
+        "--hidden-import",
+        "PyQt6.QtWidgets",
+        "--hidden-import",
+        "PyQt6.QtGui",
         "--hidden-import",
         "cbor2",
         "--hidden-import",

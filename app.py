@@ -2,12 +2,14 @@
 
 import atexit
 import base64
+import hmac
 import io
 import json
 import logging
 import os
 import queue
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -22,6 +24,11 @@ from typing import Optional
 
 from markupsafe import escape
 
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
 for stream in (sys.stdout, sys.stderr):
     reconf = getattr(stream, "reconfigure", None)
     if callable(reconf):
@@ -35,13 +42,28 @@ os.environ.setdefault(
     "QT_LOGGING_RULES", "qt.qml.usedbeforedeclared=false;qt.qml.compiler=false"
 )
 
-# QJSEngine 사용을 위해 메인 스레드에서 QCoreApplication 인스턴스를 미리 생성합니다.
-try:
-    from PyQt6.QtCore import QCoreApplication
+# QJSEngine 및 Windows 시스템 트레이 사용을 위해 메인 스레드에서 Qt 앱 인스턴스를 미리 생성합니다.
+_want_tray_gui = (
+    sys.platform == "win32"
+    and os.environ.get("IS_DOCKER") != "1"
+    and os.environ.get("REMOTE_DOWNLOADER_NO_TRAY") != "1"
+    and "--console" not in sys.argv
+)
+_qcore_app = None
+if _want_tray_gui:
+    try:
+        from PyQt6.QtWidgets import QApplication
 
-    _qcore_app = QCoreApplication.instance() or QCoreApplication(sys.argv)
-except Exception:
-    _qcore_app = None
+        _qcore_app = QApplication.instance() or QApplication(sys.argv)
+    except Exception:
+        _qcore_app = None
+if _qcore_app is None:
+    try:
+        from PyQt6.QtCore import QCoreApplication
+
+        _qcore_app = QCoreApplication.instance() or QCoreApplication(sys.argv)
+    except Exception:
+        _qcore_app = None
 
 from flask import (
     Flask,
@@ -279,6 +301,27 @@ def test_auth():
             "download_dir": settings.get("download_dir"),
         }
     )
+
+
+# Windows 로컬 데스크톱 GUI 전용 1회성(프로세스 수명) 부트스트랩 토큰 (127.0.0.1 전용)
+_DESKTOP_LOCAL_TOKEN = secrets.token_urlsafe(32)
+
+
+@app.route("/desktop/login", methods=["GET"])
+def desktop_local_login():
+    """로컬 Windows 데스크톱 GUI 창 전용 자동 로그인 엔드포인트 (루프백 전용)."""
+    remote_ip = (request.remote_addr or "").strip()
+    if remote_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return jsonify({"success": False, "error": "Local desktop access only"}), 403
+    token = str(request.args.get("token") or "").strip()
+    if not token or not hmac.compare_digest(token, _DESKTOP_LOCAL_TOKEN):
+        return jsonify({"success": False, "error": "Invalid desktop token"}), 403
+    settings = load_settings()
+    session.permanent = True
+    session["authenticated"] = True
+    session["credential_signature"] = credential_signature(settings)
+    session["username"] = str(settings.get("auth_username", "admin"))
+    return redirect(url_for("index"))
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -2742,6 +2785,26 @@ except Exception:
 if __name__ == "__main__":
     ensure_single_instance()
     settings = load_settings()
+
+    # 트레이(--windowed) 모드에서도 서버 로그를 확인할 수 있도록 회전 로그 파일 연결
+    log_file_path = CONFIG_DIR / "remote_downloader.log"
+    try:
+        from logging.handlers import RotatingFileHandler
+
+        log_file_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = RotatingFileHandler(
+            str(log_file_path), maxBytes=5 * 1024 * 1024, backupCount=2, encoding="utf-8"
+        )
+        fh.setFormatter(
+            logging.Formatter(
+                "%(asctime)s [%(levelname)s] (%(threadName)s) %(message)s",
+                datefmt="%Y-%m-%d %H:%M:%S",
+            )
+        )
+        logging.getLogger().addHandler(fh)
+    except Exception:
+        pass
+
     env_host = (os.environ.get("HOST") or "").strip()
     env_port = (os.environ.get("PORT") or "").strip()
     host = env_host or ("0.0.0.0" if is_docker_env() else str(settings.get("host", "0.0.0.0")))
@@ -2759,30 +2822,66 @@ if __name__ == "__main__":
     wsgi_pref = (
         os.environ.get("WSGI_SERVER", "waitress" if is_docker_env() else "flask")
     ).strip().lower()
-    if wsgi_pref == "waitress":
+
+    def _serve_http() -> None:
+        if wsgi_pref == "waitress":
+            try:
+                from waitress import serve as waitress_serve  # type: ignore[import-not-found]
+
+                raw_threads = os.environ.get("WEB_THREADS", "16").strip()
+                web_threads = (
+                    max(4, min(64, int(raw_threads))) if raw_threads.isdigit() else 16
+                )
+                logger.info(
+                    "Waitress 프로덕션 WSGI 서버 시작 (host=%s, port=%s, threads=%s, proxy_fix=%s)",
+                    host,
+                    port,
+                    web_threads,
+                    _PROXY_FIX_COUNT,
+                )
+                waitress_serve(
+                    app,
+                    host=host,
+                    port=port,
+                    threads=web_threads,
+                    channel_timeout=3600,
+                    ident="RemoteDownloader",
+                )
+                return
+            except ImportError:
+                logger.warning(
+                    "waitress 패키지가 설치되어 있지 않아 내장 Flask 서버로 전환합니다."
+                )
+        # threaded=True 로 멀티스레드 요청 및 SSE 완벽 지원
+        app.run(host=host, port=port, threaded=True, debug=False, use_reloader=False)
+
+    use_tray = (
+        sys.platform == "win32"
+        and not is_docker_env()
+        and os.environ.get("REMOTE_DOWNLOADER_NO_TRAY") != "1"
+        and "--console" not in sys.argv
+    )
+    if use_tray:
         try:
-            from waitress import serve as waitress_serve  # type: ignore[import-not-found]
+            from tray_app import run_tray_server
 
-            raw_threads = os.environ.get("WEB_THREADS", "16").strip()
-            web_threads = max(4, min(64, int(raw_threads))) if raw_threads.isdigit() else 16
-            logger.info(
-                "Waitress 프로덕션 WSGI 서버 시작 (host=%s, port=%s, threads=%s, proxy_fix=%s)",
-                host,
-                port,
-                web_threads,
-                _PROXY_FIX_COUNT,
-            )
-            waitress_serve(
-                app,
-                host=host,
+            started = run_tray_server(
+                server_target=_serve_http,
+                app_version=APP_VERSION,
                 port=port,
-                threads=web_threads,
-                channel_timeout=3600,
-                ident="RemoteDownloader",
+                local_ips=local_ips,
+                download_dir_getter=lambda: str(
+                    load_settings().get("download_dir") or ""
+                ),
+                shutdown_callback=shutdown_server,
+                log_file=log_file_path,
+                desktop_token=_DESKTOP_LOCAL_TOKEN,
+                profile_dir=CONFIG_DIR / "desktop_ui_profile",
+                start_minimized="--minimized" in sys.argv,
             )
-            sys.exit(0)
-        except ImportError:
-            logger.warning("waitress 패키지가 설치되어 있지 않아 내장 Flask 서버로 전환합니다.")
+            if started:
+                sys.exit(0)
+        except Exception as tray_err:
+            logger.warning("트레이 모드 실행 실패, 일반 서버 모드로 전환합니다: %s", tray_err)
 
-    # threaded=True 로 멀티스레드 요청 및 SSE 완벽 지원
-    app.run(host=host, port=port, threaded=True, debug=False)
+    _serve_http()
