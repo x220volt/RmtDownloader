@@ -1969,7 +1969,10 @@ def update_settings():
         days=int(updated.get("session_lifetime_days", 30))
     )
     download_manager.configure_workers(int(updated.get("max_concurrent_downloads", 3)))
-    kone_watcher.restart()
+    if watcher_plugin_manager.get_instance("kone_watcher") is not None:
+        kone_watcher.stop()
+    else:
+        kone_watcher.restart()
 
     # 현재 로그인된 브라우저 세션의 아이디 및 자격증명 서명을 즉시 동기화 (로그아웃 튕김 방지)
     session["username"] = updated.get("auth_username", "admin")
@@ -2365,6 +2368,8 @@ def install_watcher_plugin():
 
     initial_config = data.get("config") if isinstance(data.get("config"), dict) else None
     res = watcher_plugin_manager.install_plugin(manifest, initial_config=initial_config)
+    if res.get("success") and res.get("plugin_id") == "kone_watcher":
+        kone_watcher.stop()
     return jsonify(res), (200 if res.get("success") else 400)
 
 
@@ -2384,6 +2389,8 @@ def update_watcher_plugin_config(plugin_id: str):
     if not isinstance(data, dict):
         return jsonify({"success": False, "error": "설정 객체가 필요합니다."}), 400
     res = watcher_plugin_manager.update_plugin_config(plugin_id, data)
+    if res.get("success") and plugin_id == "kone_watcher":
+        kone_watcher.stop()
     return jsonify(res), (200 if res.get("success") else 404)
 
 
