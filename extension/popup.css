@@ -1340,6 +1340,10 @@ body {
   gap: 8px;
 }
 
+.quick-action-grid.single {
+  grid-template-columns: 1fr;
+}
+
 .btn-scanner {
   background: linear-gradient(135deg, #0284c7, #38bdf8);
   border: none;

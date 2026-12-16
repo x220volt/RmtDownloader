@@ -14,7 +14,6 @@ const settingsModal = document.getElementById("settingsModal");
 const closeSettingsModal = document.getElementById("closeSettingsModal");
 
 const sendCurrentTabBtn = document.getElementById("sendCurrentTabBtn");
-const scanPageBtn = document.getElementById("scanPageBtn");
 const scanSection = document.getElementById("scanSection");
 const scanCountBadge = document.getElementById("scanCountBadge");
 const scanSelectAll = document.getElementById("scanSelectAll");
@@ -295,14 +294,9 @@ function setupEventListeners() {
     });
   }
 
-  // 현재 탭 전송 버튼
+  // 스마트 현재 페이지 다운로드 버튼 (직링크 즉시 전송 / 게시글 자동 스캔 통합)
   if (sendCurrentTabBtn) {
-    sendCurrentTabBtn.addEventListener("click", sendCurrentTab);
-  }
-
-  // 현재 페이지 링크 스캔 버튼
-  if (scanPageBtn) {
-    scanPageBtn.addEventListener("click", scanCurrentPage);
+    sendCurrentTabBtn.addEventListener("click", smartDownloadCurrentPage);
   }
 
   // 스캔 창 닫기 버튼
@@ -2668,16 +2662,31 @@ async function sendBatchJobs(items, subfolder = "", referer = "", sourceTitle = 
 // 현재 페이지 다운로드 링크 스캔 기능
 // ==========================================
 
-async function scanCurrentPage() {
+const DIRECT_HOST_TAB_REGEX =
+  /(?:mega\.(?:nz|co\.nz|io)\/|gofile\.io\/d\/|(?:1024terabox|terabox|teraboxapp|1024tera|freeterabox)\.(?:com|app)\/|drive\.google\.com\/|1fichier\.com\/\?|transfer\.it\/t\/|drive\.proton(?:mail)?\.(?:me|com)\/urls\/|(?:gigafile\.nu|xgf\.nu)\/|kio\.ac\/[cf]\/|mybox\.naver\.com\/share\/|pixeldrain\.(?:com|net)\/|pixeldra\.in\/|mediafire\.com\/|akirabox\.(?:to|com|net)\/|buzzheavier\.com\/|bzzhr\.to\/|datanodes\.to\/|vik[i1]ngf[i1]le\.|megaup\.net\/|filekeeper\.net\/|rootz\.so\/d\/|storage\.to\/|cdn\.filehosting\.io\/|vimm\.net\/vault\/|wowroms\.com\/|github\.com\/[^/]+\/[^/]+\/(?:releases|archive|blob|raw)\/|\.(?:zip|7z|rar|tar|gz|xz|iso|chd|nsp|xci|cia|apk|exe|msi|dmg|torrent)(?:$|\?|#))/i;
+
+async function smartDownloadCurrentPage() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab || !tab.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
-    showPopupToast("일반 웹페이지에서만 링크 스캔이 가능합니다.", true);
+  if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+    showPopupToast("일반 웹페이지에서만 다운로드 전송이 가능합니다.", true);
     return;
   }
 
-  scanPageBtn.disabled = true;
-  const originalHtml = scanPageBtn.innerHTML;
-  scanPageBtn.innerHTML = `<span>스캔 중...</span>`;
+  // 1) 이미 클라우드/파일 호스팅 직링크 탭이면 즉시 서버로 전송
+  if (DIRECT_HOST_TAB_REGEX.test(tab.url)) {
+    await sendCurrentTab();
+    return;
+  }
+
+  // 2) 게시글/커뮤니티 페이지면 먼저 브라우저 DOM에서 링크·Base64·암호 자동 스캔
+  if (!tab.id || !chrome.scripting || !chrome.scripting.executeScript) {
+    await sendCurrentTab();
+    return;
+  }
+
+  sendCurrentTabBtn.disabled = true;
+  const originalHtml = sendCurrentTabBtn.innerHTML;
+  sendCurrentTabBtn.innerHTML = `<span>페이지 분석 중...</span>`;
 
   try {
     const results = await chrome.scripting.executeScript({
@@ -2685,31 +2694,33 @@ async function scanCurrentPage() {
       func: extractPageDownloadLinksInPage,
     });
 
-    scanPageBtn.disabled = false;
-    scanPageBtn.innerHTML = originalHtml;
+    sendCurrentTabBtn.disabled = false;
+    sendCurrentTabBtn.innerHTML = originalHtml;
 
-    if (!results || !results[0] || !Array.isArray(results[0].result)) {
-      showPopupToast("페이지 분석 결과를 가져오지 못했습니다.", true);
+    const found =
+      results && results[0] && Array.isArray(results[0].result)
+        ? results[0].result
+        : [];
+
+    if (found.length > 0) {
+      scannedLinks = found;
+      renderScannedLinks();
+      if (scanSection) {
+        scanSection.classList.remove("hidden");
+        scanSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      showPopupToast(`🔍 ${scannedLinks.length}개의 다운로드 링크를 발견했습니다!`);
       return;
     }
 
-    scannedLinks = results[0].result;
-    if (scannedLinks.length === 0) {
-      showPopupToast("현재 페이지에서 다운로드 가능한 링크를 찾지 못했습니다.");
-      if (scanSection) scanSection.classList.add("hidden");
-      return;
-    }
-
-    renderScannedLinks();
-    if (scanSection) {
-      scanSection.classList.remove("hidden");
-      scanSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-    showPopupToast(`🔍 ${scannedLinks.length}개의 다운로드 링크를 발견했습니다!`);
+    // DOM 스캔에서 링크를 못 찾으면 서버(WebPageResolver)로 자동 폴백 전송
+    if (scanSection) scanSection.classList.add("hidden");
+    await sendCurrentTab();
   } catch (err) {
-    scanPageBtn.disabled = false;
-    scanPageBtn.innerHTML = originalHtml;
-    showPopupToast("스캔 실패: " + err.message, true);
+    sendCurrentTabBtn.disabled = false;
+    sendCurrentTabBtn.innerHTML = originalHtml;
+    // 스크립트 주입 불가 페이지도 서버 전송으로 안전 폴백
+    await sendCurrentTab();
   }
 }
 

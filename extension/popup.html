@@ -13,7 +13,7 @@
         <img src="icons/icon48.png" alt="Logo" class="logo-img">
         <div class="brand-text">
           <h1 class="brand-title">원격 다운로더</h1>
-          <span class="brand-sub">Chrome Companion v0.3.8</span>
+          <span class="brand-sub">Chrome Companion v0.3.9</span>
         </div>
       </div>
       <div class="header-right">
@@ -69,23 +69,14 @@
       </div>
     </div>
 
-    <!-- 1. 빠른 현재 탭 전송 & 현재 페이지 스캔 버튼 -->
-    <div class="quick-action-grid">
-      <button type="button" class="btn-primary" id="sendCurrentTabBtn" title="현재 열려있는 웹페이지의 URL을 서버로 보냅니다">
+    <!-- 1. 스마트 현재 페이지 다운로드 (직링크 즉시 전송 / 게시글 자동 스캔 통합) -->
+    <div class="quick-action-grid single">
+      <button type="button" class="btn-primary" id="sendCurrentTabBtn" title="클라우드 직링크면 즉시 서버로 전송하고, 게시글이면 페이지 내 링크·Base64·암호를 자동 스캔합니다">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
           <line x1="22" y1="2" x2="11" y2="13"></line>
           <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
         </svg>
-        <span>현재 탭 전송</span>
-      </button>
-      <button type="button" class="btn-secondary btn-scanner" id="scanPageBtn" title="현재 페이지의 모든 다운로드 링크와 Base64, 추출코드를 자동 검색합니다">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          <line x1="11" y1="8" x2="11" y2="14"></line>
-          <line x1="8" y1="11" x2="14" y2="11"></line>
-        </svg>
-        <span>페이지 링크 스캔</span>
+        <span>현재 페이지 다운로드</span>
       </button>
     </div>
 
