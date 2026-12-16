@@ -4,6 +4,17 @@
 
 ---
 
+## [v0.4.1] - 2026-12-16
+- **🖥️ 순수 PyQt6 네이티브 Windows 데스크톱 앱 구현 & 웹 대시보드 100% 기능 동등성 확보 (`desktop_gui.py`, `tray_app.py`, `build.py`)**:
+  - 기존 웹앱 래퍼 대신 **순수 PyQt6 네이티브 데스크톱 앱(`RemoteDownloaderWindow`, `SettingsDialog`, `PluginEditorDialog`)**으로 전환: 다크 테마, URL/`.torrent` 드래그 앤 드롭, `Ctrl+Enter` 전송, 실시간 속도/여유 공간 표시, 탭·출처·검색 필터, 단일/다중 파일 트리, 우클릭 메뉴, 창 `X` 닫기 시 트레이 최소화 지원.
+  - 웹 대시보드 기능 전면 동기화: **자동 감시 플러그인 JSON 에디터·참고 템플릿 3종 불러오기·비동기 Dry-run 테스트·내보내기·최근 20건 로그 필터(`전체/받음/미받음`)·개별 받기**, **Google Drive OAuth 연결/해제**, **API 토큰 확인·복사·재생성**, **아웃바운드 프록시 출구 IP 비교**, **GitHub 최신 버전 확인** 지원.
+  - 플러그인 즉시 확인·기준점 재설정·개별 받기·프록시 IP 확인·버전 확인을 모두 백그라운드 비동기 스레드로 처리하여 UI 멈춤 제거.
+- **🔧 레거시 워처 제거 & 번들 참고 템플릿 분리 리팩토링 (`app.py`, `downloader/watcher_plugins.py`, `watcher_plugin_templates/`)**:
+  - `app.py`에서 구형 `kone_watcher` 자동 시작 호출을 완전히 제거하여, 사용자가 설치한 JSON 자동 감시 플러그인만 실행되도록 정리.
+  - 번들 참고 템플릿 3종을 `watcher_plugin_templates/` 디렉터리로 분리하여 소스 실행 환경(`CONFIG_DIR == 프로젝트 루트`)에서 템플릿이 설치된 플러그인으로 잘못 등록되던 문제 해결.
+
+---
+
 ## [v0.4.0] - 2026-12-16
 - **🖥️ Windows 시스템 트레이 상주 서버 & 독립 데스크톱 GUI 앱 지원 (`tray_app.py`, `app.py`, `build.py`)**:
   - Windows 실행 파일(`RemoteDownloader.exe`)을 커맨드창 없는 `--windowed` 트레이 상주 앱으로 전환하고 실행 파일 아이콘 적용.

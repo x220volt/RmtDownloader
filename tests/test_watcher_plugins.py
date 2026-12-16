@@ -30,7 +30,7 @@ class WatcherPluginTests(unittest.TestCase):
         self.plugins_dir = base / "plugins"
         self.state_dir = base / "state"
         self.config_file = base / "config.json"
-        self.templates_dir = Path(__file__).resolve().parent.parent / "watcher_plugins"
+        self.templates_dir = Path(__file__).resolve().parent.parent / "watcher_plugin_templates"
         self.dm = MagicMock()
         self.dm.add_urls.side_effect = lambda cands, **kw: [
             {"id": f"job-{i}", "url": c["url"]} for i, c in enumerate(cands)

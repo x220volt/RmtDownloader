@@ -279,11 +279,6 @@ watcher_plugin_manager = WatcherPluginManager(
 )
 if __name__ == "__main__":
     watcher_plugin_manager.start_all()
-    if (
-        load_settings().get("kone_auto_check", False)
-        and watcher_plugin_manager.get_instance("kone_watcher") is None
-    ):
-        kone_watcher.start()
 
 
 @app.route("/api/auth/test", methods=["GET", "POST"])
@@ -2012,10 +2007,7 @@ def update_settings():
         days=int(updated.get("session_lifetime_days", 30))
     )
     download_manager.configure_workers(int(updated.get("max_concurrent_downloads", 3)))
-    if watcher_plugin_manager.get_instance("kone_watcher") is not None:
-        kone_watcher.stop()
-    else:
-        kone_watcher.restart()
+    kone_watcher.stop()
 
     # 현재 로그인된 브라우저 세션의 아이디 및 자격증명 서명을 즉시 동기화 (로그아웃 튕김 방지)
     session["username"] = updated.get("auth_username", "admin")
@@ -2875,6 +2867,9 @@ if __name__ == "__main__":
                 ),
                 shutdown_callback=shutdown_server,
                 log_file=log_file_path,
+                download_manager=download_manager,
+                watcher_plugin_manager=watcher_plugin_manager,
+                on_settings_saved=lambda _updated: kone_watcher.stop(),
                 desktop_token=_DESKTOP_LOCAL_TOKEN,
                 profile_dir=CONFIG_DIR / "desktop_ui_profile",
                 start_minimized="--minimized" in sys.argv,

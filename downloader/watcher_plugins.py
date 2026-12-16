@@ -54,10 +54,10 @@ def get_bundled_templates_dir() -> Path:
     """앱에 포함된 공식 레퍼런스 플러그인 템플릿 폴더 경로를 반환합니다."""
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        candidate = Path(meipass) / "watcher_plugins"
+        candidate = Path(meipass) / "watcher_plugin_templates"
         if candidate.exists():
             return candidate
-    return Path(__file__).resolve().parent.parent / "watcher_plugins"
+    return Path(__file__).resolve().parent.parent / "watcher_plugin_templates"
 
 
 def validate_plugin_manifest(manifest: Any) -> tuple[bool, str]:

@@ -112,4 +112,4 @@ CSS 선택자 또는 링크 정규식으로 게시글 목록을 추출합니다.
 1. 웹 대시보드 → **설정(⚙)** → **자동화** 탭을 엽니다.
 2. **📋 JSON 직접 작성 / 테스트** 버튼을 눌러 작성한 JSON을 붙여넣은 뒤 **🧪 테스트 실행**을 클릭하면, 실제 다운로드 큐에 넣지 않고 파싱된 게시글 목록(최대 10건)을 즉시 미리볼 수 있습니다.
 3. 정상 확인 후 **💾 설치**를 누르거나, `.json` 파일을 **📂 JSON 파일 업로드**로 바로 설치할 수 있습니다.
-4. 레퍼런스 템플릿은 저장소의 `watcher_plugins/` 폴더(`example_html_board.json`, `example_rss_feed.json`, `example_json_api.json`)를 참고하세요.
+4. 레퍼런스 템플릿은 저장소의 `watcher_plugin_templates/` 폴더(`example_html_board.json`, `example_rss_feed.json`, `example_json_api.json`)를 참고하세요.

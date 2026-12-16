@@ -182,6 +182,9 @@ def run_tray_server(
     download_dir_getter: Callable[[], str],
     shutdown_callback: Callable[[], None],
     log_file: Path,
+    download_manager: object = None,
+    watcher_plugin_manager: object = None,
+    on_settings_saved: Callable[[dict], None] | None = None,
     desktop_token: str = "",
     profile_dir: Path | None = None,
     start_minimized: bool = False,
@@ -236,6 +239,38 @@ def run_tray_server(
     tray = QSystemTrayIcon(tray_icon, qt_app)
     tray.setToolTip(f"Remote Downloader v{app_version}\n{lan_url}")
 
+    # 순수 PyQt6 네이티브 메인 데스크톱 윈도우 생성
+    main_window = None
+    try:
+        from desktop_gui import RemoteDownloaderWindow
+
+        main_window = RemoteDownloaderWindow(
+            app_version=app_version,
+            port=port,
+            local_ips=local_ips,
+            download_manager=download_manager,
+            watcher_plugin_manager=watcher_plugin_manager,
+            icon=tray_icon,
+            on_hide_to_tray=lambda: tray.showMessage(
+                f"Remote Downloader v{app_version}",
+                "창을 닫아도 트레이에서 서버가 계속 실행됩니다. 아이콘을 클릭하면 다시 열립니다.",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            ),
+            on_settings_saved=on_settings_saved,
+            log_file=log_file,
+        )
+    except Exception as gui_err:
+        logger.warning("네이티브 PyQt6 메인 창 초기화 실패: %s", gui_err)
+
+    def _open_native_or_fallback() -> None:
+        if main_window is not None:
+            main_window.show_and_focus()
+        else:
+            open_desktop_gui_window(
+                port, desktop_token=desktop_token, profile_dir=profile_dir
+            )
+
     menu = QMenu()
 
     title_action = QAction(f"Remote Downloader v{app_version} (:{port})", menu)
@@ -243,18 +278,14 @@ def run_tray_server(
     menu.addAction(title_action)
     menu.addSeparator()
 
-    open_gui_action = QAction("🖥️ 데스크톱 GUI 열기", menu)
+    open_gui_action = QAction("🖥️ 데스크톱 앱 열기", menu)
     font = open_gui_action.font()
     font.setBold(True)
     open_gui_action.setFont(font)
-    open_gui_action.triggered.connect(
-        lambda: open_desktop_gui_window(
-            port, desktop_token=desktop_token, profile_dir=profile_dir
-        )
-    )
+    open_gui_action.triggered.connect(_open_native_or_fallback)
     menu.addAction(open_gui_action)
 
-    open_web_action = QAction(f"🌐 기본 브라우저로 열기 (localhost:{port})", menu)
+    open_web_action = QAction(f"🌐 웹 대시보드 열기 (localhost:{port})", menu)
     open_web_action.triggered.connect(lambda: webbrowser.open(local_url))
     menu.addAction(open_web_action)
 
@@ -309,6 +340,12 @@ def run_tray_server(
     quit_action = QAction("❌ 서버 종료", menu)
 
     def _quit_app() -> None:
+        if main_window is not None:
+            try:
+                main_window.prepare_force_quit()
+                main_window.close()
+            except Exception:
+                pass
         try:
             tray.hide()
         except Exception:
@@ -329,26 +366,27 @@ def run_tray_server(
             QSystemTrayIcon.ActivationReason.DoubleClick,
             QSystemTrayIcon.ActivationReason.Trigger,
         ):
-            open_desktop_gui_window(
-                port, desktop_token=desktop_token, profile_dir=profile_dir
-            )
+            _open_native_or_fallback()
 
     tray.activated.connect(_on_activated)
     tray.show()
 
     if not start_minimized:
-        threading.Thread(
-            target=_wait_and_open_desktop_gui,
-            args=(port, desktop_token, profile_dir),
-            name="DesktopGuiLauncher",
-            daemon=True,
-        ).start()
+        if main_window is not None:
+            main_window.show_and_focus()
+        else:
+            threading.Thread(
+                target=_wait_and_open_desktop_gui,
+                args=(port, desktop_token, profile_dir),
+                name="DesktopGuiLauncher",
+                daemon=True,
+            ).start()
 
     tray.showMessage(
         f"Remote Downloader v{app_version} 실행 중",
-        f"트레이에서 상주 실행 중입니다. 클릭하면 데스크톱 GUI가 열립니다.\n원격 접속: {lan_url}",
+        f"트레이에서 상주 실행 중입니다. 클릭하면 데스크톱 앱이 열립니다.\n원격 접속: {lan_url}",
         QSystemTrayIcon.MessageIcon.Information,
-        3500,
+        3000,
     )
 
     qt_app.exec()
