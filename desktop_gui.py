@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QStatusBar,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -179,6 +180,42 @@ QStatusBar {
 QScrollArea {
     border: none;
     background: transparent;
+}
+QFrame#pluginHeaderCard {
+    background-color: #111827;
+    border: 1px solid #26354d;
+    border-radius: 8px;
+}
+QTabWidget::pane {
+    border: 1px solid #1f2937;
+    border-radius: 6px;
+    background-color: #0d1424;
+    top: -1px;
+}
+QTabBar::tab {
+    background-color: #111827;
+    color: #94a3b8;
+    border: 1px solid #1f2937;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 7px 16px;
+    margin-right: 4px;
+    font-weight: 600;
+}
+QTabBar::tab:selected {
+    background-color: #1e293b;
+    color: #f8fafc;
+    border-color: #38bdf8;
+}
+QTabBar::tab:hover:!selected {
+    background-color: #172033;
+    color: #e2e8f0;
+}
+QLabel#fieldLabel {
+    color: #cbd5e1;
+    font-weight: 600;
+    font-size: 9pt;
 }
 """
 
@@ -336,7 +373,8 @@ class SettingsDialog(QDialog):
         self._plugin_field_widgets: dict[str, QWidget] = {}
 
         self.setWindowTitle("⚙️ Remote Downloader 환경설정")
-        self.resize(940, 680)
+        self.resize(1100, 740)
+        self.setMinimumSize(940, 640)
         self.setStyleSheet(DARK_STYLESHEET)
 
         root = QVBoxLayout(self)
@@ -535,86 +573,219 @@ class SettingsDialog(QDialog):
     def _build_plugins_page(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
-        top_bar = QHBoxLayout()
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(6)
+
+        # --- 좌측: 전체 플러그인 목록 & 설치 전용 패널 ---
+        left_panel = QWidget()
+        llay = QVBoxLayout(left_panel)
+        llay.setContentsMargins(0, 0, 4, 0)
+        llay.setSpacing(8)
+
+        left_hdr = QHBoxLayout()
+        self.plugin_list_title_lbl = QLabel("🤖 설치된 플러그인 (0)")
+        self.plugin_list_title_lbl.setStyleSheet("font-weight: 700; color: #93c5fd;")
+        btn_refresh_plugins = QPushButton("🔄")
+        btn_refresh_plugins.setToolTip("플러그인 목록 새로고침")
+        btn_refresh_plugins.setFixedWidth(34)
+        btn_refresh_plugins.clicked.connect(self._refresh_plugins_list)
+        left_hdr.addWidget(self.plugin_list_title_lbl, 1)
+        left_hdr.addWidget(btn_refresh_plugins)
+        llay.addLayout(left_hdr)
+
+        install_row = QHBoxLayout()
+        install_row.setSpacing(6)
         btn_install = QPushButton("📂 JSON 설치")
         btn_install.setObjectName("primaryBtn")
         btn_install.clicked.connect(self._install_plugin_from_file)
         btn_editor = QPushButton("✏️ 작성/테스트")
         btn_editor.clicked.connect(self._open_plugin_editor)
-        btn_export = QPushButton("⬇ 내보내기")
-        btn_export.clicked.connect(self._export_selected_plugin)
-        btn_check = QPushButton("⚡ 확인")
-        btn_check.clicked.connect(self._check_selected_plugin)
-        btn_reset = QPushButton("📌 기준점")
-        btn_reset.clicked.connect(lambda: self._reset_selected_plugin(False))
-        btn_rescan = QPushButton("🔁 재스캔")
-        btn_rescan.clicked.connect(lambda: self._reset_selected_plugin(True))
-        btn_del = QPushButton("🗑 삭제")
-        btn_del.setObjectName("dangerBtn")
-        btn_del.clicked.connect(self._delete_selected_plugin)
-        for b in (btn_install, btn_editor, btn_export, btn_check, btn_reset, btn_rescan, btn_del):
-            top_bar.addWidget(b)
-        top_bar.addStretch(1)
-        lay.addLayout(top_bar)
-
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        install_row.addWidget(btn_install, 1)
+        install_row.addWidget(btn_editor, 1)
+        llay.addLayout(install_row)
 
         self.plugin_list = QListWidget()
-        self.plugin_list.setMinimumWidth(210)
+        self.plugin_list.setMinimumWidth(235)
         self.plugin_list.currentRowChanged.connect(self._on_plugin_selected)
-        splitter.addWidget(self.plugin_list)
+        llay.addWidget(self.plugin_list, 1)
 
-        right = QWidget()
-        rlay = QVBoxLayout(right)
+        splitter.addWidget(left_panel)
+
+        # --- 우측: 선택한 개별 플러그인 전용 워크스페이스 ---
+        self.plugin_detail_stack = QStackedWidget()
+
+        # Page 0: 선택된 플러그인 없음 (안내 화면)
+        empty_page = QFrame()
+        empty_page.setObjectName("card")
+        elay = QVBoxLayout(empty_page)
+        elay.addStretch(1)
+        empty_lbl = QLabel(
+            "🤖 좌측 목록에서 플러그인을 선택하세요.\n\n"
+            "설치된 플러그인이 없다면 좌측의 [📂 JSON 설치] 또는\n"
+            "[✏️ 작성/테스트] 버튼으로 새 감시 플러그인을 추가할 수 있습니다."
+        )
+        empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_lbl.setStyleSheet("color: #94a3b8; font-size: 10pt; line-height: 1.6;")
+        empty_lbl.setWordWrap(True)
+        elay.addWidget(empty_lbl)
+        elay.addStretch(1)
+        self.plugin_detail_stack.addWidget(empty_page)
+
+        # Page 1: 선택된 개별 플러그인 상세 (헤더 카드 + 개별 액션 + 설정/이력 탭)
+        detail_page = QWidget()
+        rlay = QVBoxLayout(detail_page)
         rlay.setContentsMargins(6, 0, 0, 0)
-        rlay.setSpacing(8)
+        rlay.setSpacing(10)
 
-        self.plugin_header_lbl = QLabel("좌측에서 플러그인을 선택하거나 JSON 파일을 설치하세요.")
-        self.plugin_header_lbl.setStyleSheet("font-weight: 700; color: #38bdf8;")
-        rlay.addWidget(self.plugin_header_lbl)
+        # 개별 플러그인 헤더 카드
+        hdr_card = QFrame()
+        hdr_card.setObjectName("pluginHeaderCard")
+        hlay = QVBoxLayout(hdr_card)
+        hlay.setContentsMargins(12, 10, 12, 10)
+        hlay.setSpacing(8)
+
+        title_row = QHBoxLayout()
+        self.plugin_header_lbl = QLabel("플러그인 이름")
+        self.plugin_header_lbl.setStyleSheet("font-size: 11pt; font-weight: 700; color: #38bdf8;")
+        self.chk_plugin_enabled = QCheckBox("자동 감시 활성화")
+        self.chk_plugin_enabled.setStyleSheet("font-weight: 700; color: #86efac;")
+        title_row.addWidget(self.plugin_header_lbl, 1)
+        title_row.addWidget(self.chk_plugin_enabled)
+        hlay.addLayout(title_row)
+
+        self.plugin_status_lbl = QLabel("")
+        self.plugin_status_lbl.setWordWrap(True)
+        self.plugin_status_lbl.setStyleSheet("color: #94a3b8; font-size: 8.8pt;")
+        hlay.addWidget(self.plugin_status_lbl)
+
+        # 이 플러그인 전용 개별 제어 버튼 바
+        action_bar = QHBoxLayout()
+        action_bar.setSpacing(6)
+        self.btn_plugin_check = QPushButton("⚡ 지금 확인")
+        self.btn_plugin_check.setToolTip("이 플러그인의 새 글을 지금 즉시 확인합니다.")
+        self.btn_plugin_check.clicked.connect(self._check_selected_plugin)
+
+        self.chk_plugin_dry_run = QCheckBox("🧪 드라이런")
+        self.chk_plugin_dry_run.setToolTip(
+            "체크하면 실제 다운로드를 시작하지 않고 새 글·링크 후보만 미리 확인합니다.\n"
+            "(자동 감시가 비활성화된 플러그인은 안전을 위해 기본 체크됩니다.)"
+        )
+        self.chk_plugin_dry_run.setStyleSheet("color: #fcd34d; font-weight: 600;")
+
+        self.btn_plugin_rescan = QPushButton("🔁 최신 글 재스캔")
+        self.btn_plugin_rescan.setToolTip("이 플러그인의 최신 글을 처음부터 다시 스캔합니다.")
+        self.btn_plugin_rescan.clicked.connect(lambda: self._reset_selected_plugin(True))
+
+        self.btn_plugin_reset = QPushButton("📌 기준점 재설정")
+        self.btn_plugin_reset.setToolTip("현재 최신 글을 기준점으로 재설정합니다 (이후 새 글부터 수집).")
+        self.btn_plugin_reset.clicked.connect(lambda: self._reset_selected_plugin(False))
+
+        self.btn_plugin_export = QPushButton("⬇ 내보내기")
+        self.btn_plugin_export.setToolTip("이 플러그인의 JSON 파일을 내보냅니다.")
+        self.btn_plugin_export.clicked.connect(self._export_selected_plugin)
+
+        self.btn_plugin_del = QPushButton("🗑 삭제")
+        self.btn_plugin_del.setObjectName("dangerBtn")
+        self.btn_plugin_del.setToolTip("이 플러그인을 삭제합니다.")
+        self.btn_plugin_del.clicked.connect(self._delete_selected_plugin)
+
+        for b in (
+            self.btn_plugin_check,
+            self.chk_plugin_dry_run,
+            self.btn_plugin_rescan,
+            self.btn_plugin_reset,
+            self.btn_plugin_export,
+        ):
+            action_bar.addWidget(b)
+        action_bar.addStretch(1)
+        action_bar.addWidget(self.btn_plugin_del)
+        hlay.addLayout(action_bar)
+        rlay.addWidget(hdr_card)
+
+        # 개별 플러그인 서브 탭 (설정 / 최근 확인 글)
+        self.plugin_tabs = QTabWidget()
+
+        # 탭 1: 플러그인 설정 (충분한 전체 높이 스크롤 + 세로 스택 필드)
+        cfg_tab = QWidget()
+        cfg_tab_lay = QVBoxLayout(cfg_tab)
+        cfg_tab_lay.setContentsMargins(10, 10, 10, 10)
+        cfg_tab_lay.setSpacing(8)
 
         self.plugin_form_container = QWidget()
-        self.plugin_form_layout = QFormLayout(self.plugin_form_container)
-        self.plugin_form_layout.setContentsMargins(0, 0, 0, 0)
+        self.plugin_form_layout = QVBoxLayout(self.plugin_form_container)
+        self.plugin_form_layout.setContentsMargins(2, 2, 8, 8)
+        self.plugin_form_layout.setSpacing(10)
+
         form_scroll = QScrollArea()
         form_scroll.setWidgetResizable(True)
         form_scroll.setWidget(self.plugin_form_container)
-        form_scroll.setMaximumHeight(240)
-        rlay.addWidget(form_scroll)
+        cfg_tab_lay.addWidget(form_scroll, 1)
 
         save_row = QHBoxLayout()
-        self.btn_save_plugin_cfg = QPushButton("💾 플러그인 설정 저장")
+        save_hint = QLabel("💡 설정 변경 후 아래 버튼을 눌러 이 플러그인에 즉시 반영하세요.")
+        save_hint.setStyleSheet("color: #64748b; font-size: 8.5pt;")
+        self.btn_save_plugin_cfg = QPushButton("💾 이 플러그인 설정 저장")
         self.btn_save_plugin_cfg.setObjectName("primaryBtn")
         self.btn_save_plugin_cfg.clicked.connect(self._save_selected_plugin_config)
         self.btn_save_plugin_cfg.setEnabled(False)
-        save_row.addStretch(1)
+        save_row.addWidget(save_hint, 1)
         save_row.addWidget(self.btn_save_plugin_cfg)
-        rlay.addLayout(save_row)
+        cfg_tab_lay.addLayout(save_row)
+
+        self.plugin_tabs.addTab(cfg_tab, "⚙️ 플러그인 설정")
+
+        # 탭 2: 최근 확인 글 (최대 20건)
+        posts_tab = QWidget()
+        posts_tab_lay = QVBoxLayout(posts_tab)
+        posts_tab_lay.setContentsMargins(10, 10, 10, 10)
+        posts_tab_lay.setSpacing(8)
 
         posts_hdr = QHBoxLayout()
-        posts_hdr.addWidget(QLabel("📋 최근 감시 게시글 (최대 20건)"))
+        posts_hdr.addWidget(QLabel("필터:"))
         self.cb_log_filter = QComboBox()
         self.cb_log_filter.addItem("전체", "all")
         self.cb_log_filter.addItem("✅ 받음", "downloaded")
         self.cb_log_filter.addItem("📄 미받음", "not_downloaded")
         self.cb_log_filter.currentIndexChanged.connect(self._apply_plugin_log_filter)
         posts_hdr.addWidget(self.cb_log_filter)
+        self.plugin_log_count_lbl = QLabel("0건")
+        self.plugin_log_count_lbl.setStyleSheet("color: #94a3b8; font-size: 8.8pt;")
+        posts_hdr.addWidget(self.plugin_log_count_lbl)
         posts_hdr.addStretch(1)
+
+        self.btn_open_post = QPushButton("🌐 원문 열기")
+        self.btn_open_post.clicked.connect(self._open_selected_plugin_post_url)
+        posts_hdr.addWidget(self.btn_open_post)
+
         self.btn_dl_post = QPushButton("⬇️ 선택한 글 즉시 받기")
+        self.btn_dl_post.setObjectName("primaryBtn")
         self.btn_dl_post.clicked.connect(self._download_selected_plugin_post)
         posts_hdr.addWidget(self.btn_dl_post)
-        rlay.addLayout(posts_hdr)
+        posts_tab_lay.addLayout(posts_hdr)
 
         self.plugin_posts_tree = QTreeWidget()
         self.plugin_posts_tree.setHeaderLabels(["상태", "제목", "결과"])
         self.plugin_posts_tree.setRootIsDecorated(False)
+        self.plugin_posts_tree.setAlternatingRowColors(True)
+        self.plugin_posts_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.plugin_posts_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        rlay.addWidget(self.plugin_posts_tree, 1)
+        self.plugin_posts_tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self.plugin_posts_tree.setColumnWidth(2, 180)
+        self.plugin_posts_tree.itemDoubleClicked.connect(lambda *_: self._open_selected_plugin_post_url())
+        posts_tab_lay.addWidget(self.plugin_posts_tree, 1)
 
-        splitter.addWidget(right)
-        splitter.setSizes([220, 480])
+        self.plugin_tabs.addTab(posts_tab, "📋 최근 확인 글 (0)")
+
+        rlay.addWidget(self.plugin_tabs, 1)
+        self.plugin_detail_stack.addWidget(detail_page)
+
+        splitter.addWidget(self.plugin_detail_stack)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([255, 620])
         lay.addWidget(splitter, 1)
         return w
 
@@ -818,12 +989,25 @@ class SettingsDialog(QDialog):
             QMessageBox.critical(self, "저장 실패", str(e))
 
     # --- 자동화 감시 플러그인 관리 ---
+    def _clear_layout(self, layout: Any) -> None:
+        while layout.count():
+            child = layout.takeAt(0)
+            if child is None:
+                continue
+            if child.widget() is not None:
+                child.widget().deleteLater()
+            elif child.layout() is not None:
+                self._clear_layout(child.layout())
+
     def _refresh_plugins_list(self) -> None:
         self.plugin_list.clear()
         if self.watcher_plugin_manager is None:
+            self.plugin_list_title_lbl.setText("🤖 설치된 플러그인 (0)")
+            self.plugin_detail_stack.setCurrentIndex(0)
             return
         data = self.watcher_plugin_manager.list_plugins()
         self._plugins_cache: list[dict[str, Any]] = data.get("installed") or []
+        self.plugin_list_title_lbl.setText(f"🤖 설치된 플러그인 ({len(self._plugins_cache)})")
         select_idx = -1
         for i, p in enumerate(self._plugins_cache):
             pid = p["id"]
@@ -832,6 +1016,8 @@ class SettingsDialog(QDialog):
             dot = "🟢" if cfg.get("enabled") else "⚪"
             item = QListWidgetItem(f"{dot} {m.get('name', pid)} (v{m.get('version', '1.0.0')})")
             item.setData(Qt.ItemDataRole.UserRole, pid)
+            if m.get("description"):
+                item.setToolTip(str(m["description"]))
             self.plugin_list.addItem(item)
             if pid == self._selected_plugin_id:
                 select_idx = i
@@ -843,20 +1029,20 @@ class SettingsDialog(QDialog):
             self._selected_plugin_id = None
             self.btn_save_plugin_cfg.setEnabled(False)
             self.plugin_posts_tree.clear()
+            self.plugin_detail_stack.setCurrentIndex(0)
 
     def _on_plugin_selected(self, row: int) -> None:
-        while self.plugin_form_layout.count():
-            child = self.plugin_form_layout.takeAt(0)
-            if child and child.widget():
-                child.widget().deleteLater()
+        self._clear_layout(self.plugin_form_layout)
         self._plugin_field_widgets.clear()
         self.plugin_posts_tree.clear()
 
         if row < 0 or row >= len(getattr(self, "_plugins_cache", [])):
             self._selected_plugin_id = None
             self.btn_save_plugin_cfg.setEnabled(False)
+            self.plugin_detail_stack.setCurrentIndex(0)
             return
 
+        self.plugin_detail_stack.setCurrentIndex(1)
         item = self._plugins_cache[row]
         pid = item["id"]
         self._selected_plugin_id = pid
@@ -867,65 +1053,116 @@ class SettingsDialog(QDialog):
         last_st = st.get("last_status") or {}
 
         self.plugin_header_lbl.setText(
-            f"{m.get('name', pid)} (v{m.get('version', '1.0.0')}) · {last_st.get('message', '대기 중')}"
+            f"{m.get('name', pid)}  v{m.get('version', '1.0.0')}"
         )
+        is_enabled = bool(cfg.get("enabled", False))
+        self.chk_plugin_enabled.setChecked(is_enabled)
+        self._plugin_field_widgets["enabled"] = self.chk_plugin_enabled
+        # 비활성화 상태의 플러그인은 실수 다운로드 방지를 위해 드라이런을 기본 체크
+        self.chk_plugin_dry_run.setChecked(not is_enabled)
 
-        # 활성화 토글
-        chk_en = QCheckBox("자동 감시 활성화")
-        chk_en.setChecked(bool(cfg.get("enabled", False)))
-        self._plugin_field_widgets["enabled"] = chk_en
-        self.plugin_form_layout.addRow("동작 상태:", chk_en)
+        status_parts: list[str] = []
+        if m.get("description"):
+            status_parts.append(str(m["description"]))
+        st_msg = str(last_st.get("message") or "대기 중")
+        checked_at = str(last_st.get("checked_at") or "").strip()
+        status_line = f"📌 상태: {st_msg}" + (f" ({checked_at})" if checked_at else "")
+        status_parts.append(status_line)
+        self.plugin_status_lbl.setText("\n".join(status_parts))
 
         schema = list(m.get("settings_schema") or [])
         existing_keys = {f.get("key") for f in schema if isinstance(f, dict)}
         for default_f in (
-            {"key": "board_url", "label": "감시 URL", "type": "url", "default": ""},
-            {"key": "interval_sec", "label": "확인 주기 (초)", "type": "number", "default": 180},
-            {"key": "base_subfolder", "label": "전용 저장 폴더", "type": "text", "default": m.get("name", pid)},
+            {"key": "board_url", "label": "감시할 게시판/피드 주소 (URL)", "type": "url", "default": ""},
+            {"key": "interval_sec", "label": "새 글 확인 주기 (초)", "type": "number", "min": 60, "max": 86400, "default": 180},
+            {"key": "base_subfolder", "label": "전용 저장 폴더 (비우면 다운로드 루트)", "type": "text", "default": m.get("name", pid)},
             {"key": "subfolder", "label": "글 제목으로 하위폴더 분리", "type": "checkbox", "default": True},
-            {"key": "include_keywords", "label": "글 포함 키워드", "type": "text", "default": ""},
-            {"key": "exclude_keywords", "label": "글 제외 키워드", "type": "text", "default": ""},
-            {"key": "file_include_keywords", "label": "파일명 포함 키워드", "type": "text", "default": ""},
-            {"key": "file_exclude_keywords", "label": "파일명 제외 키워드", "type": "text", "default": ""},
+            {"key": "include_keywords", "label": "글 제목/말머리 포함 키워드 (화이트리스트, 쉼표 구분)", "type": "text", "default": ""},
+            {"key": "exclude_keywords", "label": "글 제목/말머리 제외 키워드 (블랙리스트, 쉼표 구분)", "type": "text", "default": ""},
+            {"key": "file_include_keywords", "label": "파일명 포함 키워드 (화이트리스트, 쉼표 구분)", "type": "text", "default": ""},
+            {"key": "file_exclude_keywords", "label": "파일명 제외 키워드 (블랙리스트, 쉼표 구분)", "type": "text", "default": ""},
         ):
             if default_f["key"] not in existing_keys:
                 schema.append(default_f)
 
-        for f in schema:
-            key = str(f.get("key") or "").strip()
-            if not key or key == "enabled":
-                continue
-            label = str(f.get("label") or key)
-            ftype = str(f.get("type") or "text")
-            val = cfg.get(key, f.get("default", ""))
-            if ftype == "checkbox":
-                cb = QCheckBox(label)
-                cb.setChecked(bool(val))
-                self._plugin_field_widgets[key] = cb
-                self.plugin_form_layout.addRow("", cb)
-            elif ftype == "number":
-                sp = QSpinBox()
-                sp.setRange(int(f.get("min", 0)), int(f.get("max", 86400)))
-                sp.setValue(int(val or 0))
-                self._plugin_field_widgets[key] = sp
-                self.plugin_form_layout.addRow(label + ":", sp)
-            else:
-                ed = QLineEdit(str(val or ""))
-                if ftype == "password":
-                    ed.setEchoMode(QLineEdit.EchoMode.Password)
-                if f.get("placeholder"):
-                    ed.setPlaceholderText(str(f["placeholder"]))
-                self._plugin_field_widgets[key] = ed
-                self.plugin_form_layout.addRow(label + ":", ed)
+        basic_keys = {"board_url", "interval_sec", "base_subfolder", "subfolder"}
+        filter_keys = {
+            "include_keywords",
+            "exclude_keywords",
+            "file_include_keywords",
+            "file_exclude_keywords",
+        }
+        basic_fields = [f for f in schema if f.get("key") in basic_keys]
+        filter_fields = [f for f in schema if f.get("key") in filter_keys]
+        extra_fields = [
+            f
+            for f in schema
+            if f.get("key") and f.get("key") != "enabled" and f.get("key") not in basic_keys and f.get("key") not in filter_keys
+        ]
+
+        def _add_field_group(group_title: str, fields: list[dict[str, Any]]) -> None:
+            if not fields:
+                return
+            grp = QGroupBox(group_title)
+            glay = QVBoxLayout(grp)
+            glay.setSpacing(8)
+            for f in fields:
+                key = str(f.get("key") or "").strip()
+                if not key or key == "enabled":
+                    continue
+                label = str(f.get("label") or key)
+                ftype = str(f.get("type") or "text")
+                val = cfg.get(key, f.get("default", ""))
+                if ftype == "checkbox":
+                    cb = QCheckBox(label)
+                    cb.setChecked(bool(val))
+                    self._plugin_field_widgets[key] = cb
+                    glay.addWidget(cb)
+                elif ftype == "number":
+                    row_w = QWidget()
+                    row_l = QHBoxLayout(row_w)
+                    row_l.setContentsMargins(0, 0, 0, 0)
+                    row_l.setSpacing(8)
+                    lbl = QLabel(label)
+                    lbl.setObjectName("fieldLabel")
+                    sp = QSpinBox()
+                    sp.setRange(int(f.get("min", 0)), int(f.get("max", 86400)))
+                    sp.setValue(int(val or 0))
+                    sp.setMinimumWidth(110)
+                    self._plugin_field_widgets[key] = sp
+                    row_l.addWidget(lbl, 1)
+                    row_l.addWidget(sp)
+                    glay.addWidget(row_w)
+                else:
+                    lbl = QLabel(label)
+                    lbl.setObjectName("fieldLabel")
+                    lbl.setWordWrap(True)
+                    ed = QLineEdit(str(val or ""))
+                    if ftype == "password":
+                        ed.setEchoMode(QLineEdit.EchoMode.Password)
+                    if f.get("placeholder"):
+                        ed.setPlaceholderText(str(f["placeholder"]))
+                    self._plugin_field_widgets[key] = ed
+                    glay.addWidget(lbl)
+                    glay.addWidget(ed)
+            self.plugin_form_layout.addWidget(grp)
+
+        _add_field_group("📡 기본 감시 & 저장 설정", basic_fields)
+        _add_field_group("🎯 키워드 & 파일명 필터", filter_fields)
+        _add_field_group("🔐 인증 & 플러그인 전용 옵션", extra_fields)
+        self.plugin_form_layout.addStretch(1)
 
         # 최근 게시글 목록 20건
-        for lg in st.get("recent_logs") or []:
+        recent_logs = st.get("recent_logs") or []
+        for lg in recent_logs:
             st_code = lg.get("status", "")
             badge = (
                 "✅ 받음"
                 if st_code == "success"
                 else "🔁 중복"
                 if st_code == "duplicate"
+                else "🧪 미리보기"
+                if st_code == "dry_run"
                 else "🚫 필터"
                 if st_code == "filtered"
                 else "❌ 실패"
@@ -934,7 +1171,11 @@ class SettingsDialog(QDialog):
             )
             ti = QTreeWidgetItem([badge, str(lg.get("title") or ""), str(lg.get("message") or "")])
             ti.setData(0, Qt.ItemDataRole.UserRole, lg)
+            if lg.get("url"):
+                ti.setToolTip(1, str(lg["url"]))
             self.plugin_posts_tree.addTopLevelItem(ti)
+        self.plugin_tabs.setTabText(1, f"📋 최근 확인 글 ({len(recent_logs)})")
+        self._apply_plugin_log_filter()
 
     def _save_selected_plugin_config(self) -> None:
         if not self._selected_plugin_id or self.watcher_plugin_manager is None:
@@ -995,7 +1236,9 @@ class SettingsDialog(QDialog):
 
     def _apply_plugin_log_filter(self) -> None:
         mode = str(self.cb_log_filter.currentData() or "all")
-        for i in range(self.plugin_posts_tree.topLevelItemCount()):
+        visible = 0
+        total = self.plugin_posts_tree.topLevelItemCount()
+        for i in range(total):
             ti = self.plugin_posts_tree.topLevelItem(i)
             if ti is None:
                 continue
@@ -1003,6 +1246,19 @@ class SettingsDialog(QDialog):
             is_done = lg.get("status") in ("success", "duplicate")
             hide = (mode == "downloaded" and not is_done) or (mode == "not_downloaded" and is_done)
             ti.setHidden(hide)
+            if not hide:
+                visible += 1
+        if hasattr(self, "plugin_log_count_lbl"):
+            self.plugin_log_count_lbl.setText(f"{visible} / {total}건")
+
+    def _open_selected_plugin_post_url(self) -> None:
+        cur = self.plugin_posts_tree.currentItem()
+        if cur is None:
+            return
+        lg = cur.data(0, Qt.ItemDataRole.UserRole) or {}
+        url = str(lg.get("url") or "").strip()
+        if url:
+            webbrowser.open(url)
 
     def _copy_api_token(self) -> None:
         cb = QApplication.clipboard()
@@ -1110,11 +1366,12 @@ class SettingsDialog(QDialog):
         if not self._selected_plugin_id or self.watcher_plugin_manager is None:
             return
         pid = self._selected_plugin_id
+        dry_run = bool(self.chk_plugin_dry_run.isChecked())
 
         def _worker() -> None:
-            res = self.watcher_plugin_manager.check_now(pid)
+            res = self.watcher_plugin_manager.check_now(pid, dry_run=dry_run)
             self._bg_result_signal.emit(
-                "즉시 확인",
+                "드라이런 확인" if dry_run else "즉시 확인",
                 bool(res.get("success")),
                 str(res.get("message") or res.get("error") or "완료"),
                 True,
@@ -1227,6 +1484,12 @@ class RemoteDownloaderWindow(QMainWindow):
         self._refresh_timer.timeout.connect(self._tick_refresh)
         self._refresh_timer.start()
 
+    def _make_vsep(self) -> QFrame:
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.VLine)
+        sep.setStyleSheet("color: #334155; margin: 2px 2px;")
+        return sep
+
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
@@ -1234,8 +1497,9 @@ class RemoteDownloaderWindow(QMainWindow):
         main_lay.setContentsMargins(14, 12, 14, 10)
         main_lay.setSpacing(10)
 
-        # 1. 상단 헤더 바
+        # 1. 상단 헤더 바 (좌: 앱/상태 배지 · 우: 빠른 이동 메뉴)
         hdr = QHBoxLayout()
+        hdr.setSpacing(8)
         title_lbl = QLabel(f"🚀 Remote Downloader  v{self.app_version}")
         title_lbl.setStyleSheet("font-size: 13pt; font-weight: 700; color: #f8fafc;")
         hdr.addWidget(title_lbl)
@@ -1254,31 +1518,52 @@ class RemoteDownloaderWindow(QMainWindow):
         hdr.addWidget(self.lbl_total_speed)
 
         self.lbl_disk_free = QLabel("💾 여유 -")
-        self.lbl_disk_free.setStyleSheet("color: #94a3b8; font-size: 8.5pt; padding-left: 4px;")
+        self.lbl_disk_free.setStyleSheet("color: #94a3b8; font-size: 8.5pt; padding-left: 2px;")
         hdr.addWidget(self.lbl_disk_free)
 
         hdr.addStretch(1)
 
         btn_open_dir = QPushButton("📂 저장 폴더")
+        btn_open_dir.setToolTip("다운로드 저장 폴더를 탐색기로 엽니다.")
         btn_open_dir.clicked.connect(lambda: _open_folder(str(load_settings().get("download_dir") or "")))
+        btn_watchers = QPushButton("🤖 자동 감시")
+        btn_watchers.setToolTip("자동화 감시 플러그인 관리 창을 바로 엽니다.")
+        btn_watchers.clicked.connect(lambda: self._open_settings(initial_tab=2))
         btn_open_web = QPushButton("🌐 웹 UI")
+        btn_open_web.setToolTip("기본 브라우저로 웹 대시보드를 엽니다.")
         btn_open_web.clicked.connect(lambda: webbrowser.open(f"http://127.0.0.1:{self.port}"))
         btn_settings = QPushButton("⚙️ 환경설정")
         btn_settings.setObjectName("primaryBtn")
-        btn_settings.clicked.connect(self._open_settings)
-        for b in (btn_open_dir, btn_open_web, btn_settings):
+        btn_settings.clicked.connect(lambda: self._open_settings(initial_tab=0))
+        for b in (btn_open_dir, btn_watchers, btn_open_web, btn_settings):
             hdr.addWidget(b)
         main_lay.addLayout(hdr)
 
-        # 2. 새 다운로드 추가 카드
+        # 2. 새 다운로드 추가 카드 (상단: 입력 도우미 · 중단: URL 창 · 하단: 옵션 + 시작 버튼)
         add_card = QFrame()
         add_card.setObjectName("card")
         add_lay = QVBoxLayout(add_card)
         add_lay.setContentsMargins(12, 10, 12, 10)
         add_lay.setSpacing(8)
 
+        in_hdr = QHBoxLayout()
+        in_hdr.setSpacing(6)
+        in_lbl = QLabel("📥 새 다운로드 추가")
+        in_lbl.setStyleSheet("font-weight: 700; color: #93c5fd;")
+        in_hdr.addWidget(in_lbl)
+        in_hdr.addStretch(1)
+        btn_paste = QPushButton("📋 클립보드 붙여넣기")
+        btn_paste.clicked.connect(self._paste_clipboard)
+        btn_torrent = QPushButton("🧲 .torrent 파일")
+        btn_torrent.clicked.connect(self._pick_torrent_file)
+        btn_clear_in = QPushButton("✕ 지우기")
+        btn_clear_in.clicked.connect(self._clear_inputs)
+        for b in (btn_paste, btn_torrent, btn_clear_in):
+            in_hdr.addWidget(b)
+        add_lay.addLayout(in_hdr)
+
         self.ed_urls = QPlainTextEdit()
-        self.ed_urls.setMaximumHeight(68)
+        self.ed_urls.setMaximumHeight(64)
         self.ed_urls.setPlaceholderText(
             "다운로드할 URL, 마그넷(magnet:?xt=...) 또는 Base64 텍스트를 붙여넣거나 .torrent 파일을 드래그하세요 (Ctrl+Enter 즉시 시작)"
         )
@@ -1293,30 +1578,22 @@ class RemoteDownloaderWindow(QMainWindow):
         self.ed_subfolder.setPlaceholderText("📁 서브폴더 지정 (선택)")
         self.ed_password = QLineEdit()
         self.ed_password.setPlaceholderText("🔑 공유 암호 (선택)")
-        self.ed_password.setMaximumWidth(210)
+        self.ed_password.setMaximumWidth(230)
 
-        btn_paste = QPushButton("📋 붙여넣기")
-        btn_paste.clicked.connect(self._paste_clipboard)
-        btn_torrent = QPushButton("🧲 .torrent")
-        btn_torrent.clicked.connect(self._pick_torrent_file)
-        btn_clear_in = QPushButton("✕ 지우기")
-        btn_clear_in.clicked.connect(self._clear_inputs)
         btn_start = QPushButton("➕ 다운로드 시작")
         btn_start.setObjectName("primaryBtn")
+        btn_start.setMinimumWidth(145)
         btn_start.clicked.connect(self._submit_urls)
 
         opt_row.addWidget(self.ed_subfolder, 1)
         opt_row.addWidget(self.ed_password)
-        opt_row.addWidget(btn_paste)
-        opt_row.addWidget(btn_torrent)
-        opt_row.addWidget(btn_clear_in)
         opt_row.addWidget(btn_start)
         add_lay.addLayout(opt_row)
         main_lay.addWidget(add_card)
 
-        # 3. 탭 · 검색 · 일괄 제어 툴바
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(6)
+        # 3. 필터 바 (좌: 상태 탭 · 우: 출처 필터 + 검색창 — 깔끔하게 탐색 전용으로 분리)
+        filter_bar = QHBoxLayout()
+        filter_bar.setSpacing(6)
 
         self.tab_btns: dict[str, QPushButton] = {}
         for key, text in (
@@ -1328,31 +1605,26 @@ class RemoteDownloaderWindow(QMainWindow):
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, k=key: self._set_tab(k))
             self.tab_btns[key] = b
-            toolbar.addWidget(b)
+            filter_bar.addWidget(b)
         self._update_tab_styles()
+
+        filter_bar.addStretch(1)
 
         self.cb_source = QComboBox()
         self.cb_source.addItem("전체 출처", "all")
         self.cb_source.addItem("🤖 자동", "auto")
         self.cb_source.addItem("👤 수동", "manual")
+        self.cb_source.setMinimumWidth(105)
         self.cb_source.currentIndexChanged.connect(self._on_filter_changed)
-        toolbar.addWidget(self.cb_source)
+        filter_bar.addWidget(self.cb_source)
 
         self.ed_search = QLineEdit()
         self.ed_search.setPlaceholderText("🔍 파일명, 제목, 폴더 검색...")
+        self.ed_search.setMinimumWidth(260)
+        self.ed_search.setMaximumWidth(360)
         self.ed_search.textChanged.connect(self._on_filter_changed)
-        toolbar.addWidget(self.ed_search, 1)
-
-        btn_retry_all = QPushButton("🔄 실패 재시도")
-        btn_retry_all.clicked.connect(self._retry_all_failed)
-        btn_clr_done = QPushButton("✓ 완료 비우기")
-        btn_clr_done.clicked.connect(lambda: self._clear_jobs("completed"))
-        btn_clr_fail = QPushButton("✕ 실패 비우기")
-        btn_clr_fail.setObjectName("dangerBtn")
-        btn_clr_fail.clicked.connect(lambda: self._clear_jobs("failed"))
-        for b in (btn_retry_all, btn_clr_done, btn_clr_fail):
-            toolbar.addWidget(b)
-        main_lay.addLayout(toolbar)
+        filter_bar.addWidget(self.ed_search)
+        main_lay.addLayout(filter_bar)
 
         # 4. 작업 목록 트리 (단일 + 다중 파일 그룹 지원)
         self.jobs_tree = QTreeWidget()
@@ -1366,6 +1638,7 @@ class RemoteDownloaderWindow(QMainWindow):
         self.jobs_tree.itemExpanded.connect(self._on_group_expanded)
         self.jobs_tree.itemCollapsed.connect(self._on_group_collapsed)
         self.jobs_tree.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.jobs_tree.itemSelectionChanged.connect(self._update_selection_buttons)
 
         header = self.jobs_tree.header()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -1376,30 +1649,59 @@ class RemoteDownloaderWindow(QMainWindow):
         self.jobs_tree.setColumnWidth(5, 110)
         main_lay.addWidget(self.jobs_tree, 1)
 
-        # 5. 선택 작업 빠른 제어 바
+        # 5. 하단 작업 제어 바 (좌: 선택한 항목 제어 · 우: 목록 일괄 정리)
         act_bar = QHBoxLayout()
         act_bar.setSpacing(6)
-        for label, fn in (
-            ("⏸ 일시정지", lambda: self._act_on_selected("pause")),
-            ("▶ 재개 / 승인", lambda: self._act_on_selected("resume")),
-            ("🔄 재시도", lambda: self._act_on_selected("retry")),
-            ("⚡ 강제 받기", lambda: self._act_on_selected("force_retry")),
-            ("⏹ 취소", lambda: self._act_on_selected("cancel")),
-            ("📂 폴더 열기", lambda: self._act_on_selected("open_dir")),
-            ("🗑 삭제", lambda: self._act_on_selected("delete")),
-        ):
+
+        self._selection_action_btns: list[QPushButton] = []
+
+        def _add_sel_btn(label: str, action: str, danger: bool = False, tip: str = "") -> None:
             b = QPushButton(label)
-            if "삭제" in label:
+            if danger:
                 b.setObjectName("dangerBtn")
-            b.clicked.connect(fn)
+            if tip:
+                b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, a=action: self._act_on_selected(a))
+            b.setEnabled(False)
+            self._selection_action_btns.append(b)
             act_bar.addWidget(b)
+
+        # 그룹 A: 재생/일시정지/취소
+        _add_sel_btn("▶ 재개/승인", "resume", tip="선택한 작업을 재개하거나 대용량 승인을 진행합니다.")
+        _add_sel_btn("⏸ 일시정지", "pause", tip="선택한 작업을 일시정지합니다.")
+        _add_sel_btn("⏹ 취소", "cancel", tip="선택한 작업을 취소합니다.")
+        act_bar.addWidget(self._make_vsep())
+        # 그룹 B: 재시도/강제받기
+        _add_sel_btn("🔄 재시도", "retry", tip="선택한 실패/취소 작업을 다시 시도합니다.")
+        _add_sel_btn("⚡ 강제 받기", "force_retry", tip="HTML/콘텐츠 차단을 무시하고 강제로 다시 받습니다.")
+        act_bar.addWidget(self._make_vsep())
+        # 그룹 C: 폴더/삭제
+        _add_sel_btn("📂 폴더 열기", "open_dir", tip="선택한 작업의 저장 폴더를 엽니다.")
+        _add_sel_btn("🗑 삭제", "delete", danger=True, tip="선택한 작업을 목록에서 제거합니다.")
+
         act_bar.addStretch(1)
+
+        # 우측: 목록 일괄 제어
+        btn_retry_all = QPushButton("🔄 실패 전체 재시도")
+        btn_retry_all.clicked.connect(self._retry_all_failed)
+        btn_clr_done = QPushButton("✓ 완료 비우기")
+        btn_clr_done.clicked.connect(lambda: self._clear_jobs("completed"))
+        btn_clr_fail = QPushButton("✕ 실패 비우기")
+        btn_clr_fail.setObjectName("dangerBtn")
+        btn_clr_fail.clicked.connect(lambda: self._clear_jobs("failed"))
+        for b in (btn_retry_all, btn_clr_done, btn_clr_fail):
+            act_bar.addWidget(b)
         main_lay.addLayout(act_bar)
 
         # 6. 상태바
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("준비 완료 · 창을 닫아도 트레이에서 서버가 계속 실행됩니다.")
+
+    def _update_selection_buttons(self) -> None:
+        has_sel = bool(self.jobs_tree.selectedItems())
+        for b in getattr(self, "_selection_action_btns", []):
+            b.setEnabled(has_sel)
 
     # --- 드래그 앤 드롭 ---
     def dragEnterEvent(self, event) -> None:  # type: ignore[override]
@@ -1782,7 +2084,7 @@ class RemoteDownloaderWindow(QMainWindow):
         self._show_status_msg(f"목록 {removed}건을 비웠습니다.")
         self._render_jobs(force=True)
 
-    def _open_settings(self) -> None:
+    def _open_settings(self, initial_tab: int = 0) -> None:
         dlg = SettingsDialog(
             self,
             download_manager=self.download_manager,
@@ -1790,6 +2092,8 @@ class RemoteDownloaderWindow(QMainWindow):
             on_settings_saved=self.on_settings_saved,
             log_file=self.log_file,
         )
+        if 0 <= initial_tab < dlg.nav_list.count():
+            dlg.nav_list.setCurrentRow(initial_tab)
         dlg.exec()
 
     def _show_status_msg(self, msg: str) -> None:

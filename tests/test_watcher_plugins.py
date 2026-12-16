@@ -386,6 +386,65 @@ class WatcherPluginTests(unittest.TestCase):
             self.assertTrue(job.options.get("size_limit_approved"))
             self.assertFalse(job.options.get("awaiting_size_approval"))
 
+    def test_check_now_dry_run_skips_downloads_and_preserves_seen_posts(self):
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        dm = MagicMock()
+        dm.add_urls.return_value = [{"id": "job1"}]
+        dm.get_all_jobs.return_value = []
+        dm.get_history.return_value = []
+
+        mgr = WatcherPluginManager(
+            settings_getter=lambda: {},
+            download_manager=dm,
+            plugins_dir=root / "plugins",
+            state_dir=root / "state",
+            config_file=root / "cfg.json",
+        )
+        manifest = {
+            "id": "dryrun_board",
+            "name": "DryRun Board",
+            "version": "1.0.0",
+            "fetch": {"url": "https://board.example.com/list"},
+            "list": {
+                "parser": "html",
+                "item_selector": "li.post",
+                "link_selector": "a",
+                "title_selector": "a",
+                "id_regex": r"/(\d+)$",
+            },
+            "detail": {"parser": "html", "content_selector": ".body"},
+        }
+        install_res = mgr.install_plugin(manifest)
+        self.assertTrue(install_res["success"])
+
+        list_html = '<ul><li class="post"><a href="/p/101">새 게임 패치</a></li></ul>'
+        detail_html = '<div class="body"><a href="https://gofile.io/d/AbCdEf12">다운</a></div>'
+
+        def fake_get(url, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = lambda: None
+            resp.text = list_html if "/list" in url else detail_html
+            return resp
+
+        with patch("downloader.watcher_plugins.requests.get", side_effect=fake_get):
+            res = mgr.check_now("dryrun_board", dry_run=True)
+
+        self.assertTrue(res["success"])
+        self.assertTrue(res["dry_run"])
+        self.assertEqual(res["downloads_added"], 0)
+        self.assertEqual(res["dry_run_candidates"], 1)
+        dm.add_urls.assert_not_called()
+
+        inst = mgr.get_instance("dryrun_board")
+        self.assertIsNotNone(inst)
+        assert inst is not None
+        self.assertEqual(len(inst._seen_posts), 0)
+        logs = inst.get_status()["recent_logs"]
+        self.assertTrue(any(lg.get("status") == "dry_run" for lg in logs))
+
 
 if __name__ == "__main__":
     unittest.main()

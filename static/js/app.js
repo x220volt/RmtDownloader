@@ -3102,11 +3102,13 @@ function _renderWatcherPluginCard(item) {
                    ? '<span style="color:#34d399; font-weight:600;">✅ 받음</span>'
                    : lg.status === 'duplicate'
                      ? '<span style="color:#38bdf8; font-weight:600;">🔁 중복</span>'
-                     : lg.status === 'failed'
-                       ? '<span style="color:#f87171; font-weight:600;">❌ 실패</span>'
-                       : lg.status === 'filtered'
-                         ? '<span style="color:#f59e0b; font-weight:600;">🚫 필터</span>'
-                         : '<span style="color:#94a3b8;">📄 미받음</span>';
+                     : lg.status === 'dry_run'
+                       ? '<span style="color:#fcd34d; font-weight:600;">🧪 미리보기</span>'
+                       : lg.status === 'failed'
+                         ? '<span style="color:#f87171; font-weight:600;">❌ 실패</span>'
+                         : lg.status === 'filtered'
+                           ? '<span style="color:#f59e0b; font-weight:600;">🚫 필터</span>'
+                           : '<span style="color:#94a3b8;">📄 미받음</span>';
                const catTag = lg.category
                  ? `<span style="font-size:0.68rem; padding:1px 4px; border-radius:3px; background:rgba(148,163,184,0.16); color:#cbd5e1; margin-right:4px;">${_escapeAttr(lg.category)}</span>`
                  : '';
@@ -3143,6 +3145,10 @@ function _renderWatcherPluginCard(item) {
             </span>
           </div>
           <div style="display:flex; gap:5px; align-items:center; flex-shrink:0;">
+            <label style="display:inline-flex; align-items:center; gap:3px; font-size:0.71rem; color:#fcd34d; cursor:pointer; margin:0; padding:2px 6px; border-radius:4px; background:rgba(252,211,77,0.08); border:1px solid rgba(252,211,77,0.25);" title="체크하면 실제 다운로드 없이 새 글·링크 후보만 미리 확인합니다 (비활성 플러그인은 기본 체크)">
+              <input type="checkbox" data-wp-dryrun="${_escapeAttr(pid)}" ${enabled ? '' : 'checked'} style="accent-color:#f59e0b; width:13px; height:13px; margin:0;">
+              <span>🧪 드라이런</span>
+            </label>
             <button type="button" class="btn btn-secondary" data-wp-check="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 8px;" title="지금 즉시 새 글 확인">⚡ 확인</button>
             <button type="button" class="btn btn-secondary" data-wp-expand="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 9px;">${isExpanded ? '접기 ▲' : '⚙ 설정 ▼'}</button>
             <a href="/api/watcher-plugins/${encodeURIComponent(pid)}/export" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 7px; text-decoration:none;" title="JSON 내보내기">⬇</a>
@@ -3252,10 +3258,16 @@ function _bindWatcherPluginCardEvents(listEl) {
     const checkBtn = cardEl.querySelector('[data-wp-check]');
     if (checkBtn) {
       checkBtn.addEventListener('click', async () => {
+        const dryRunEl = cardEl.querySelector('[data-wp-dryrun]');
+        const dryRun = Boolean(dryRunEl && dryRunEl.checked);
         checkBtn.disabled = true;
-        checkBtn.textContent = '확인 중...';
+        checkBtn.textContent = dryRun ? '드라이런 중...' : '확인 중...';
         try {
-          const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/check-now`, { method: 'POST' });
+          const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/check-now`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dry_run: dryRun }),
+          });
           const data = await res.json();
           if (res.ok && data.success) {
             showToast(data.message || '확인이 완료되었습니다.');

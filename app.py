@@ -2432,8 +2432,10 @@ def update_watcher_plugin_config(plugin_id: str):
 @app.route("/api/watcher-plugins/<plugin_id>/check-now", methods=["POST"])
 @login_required
 def check_watcher_plugin_now(plugin_id: str):
-    """특정 플러그인의 게시판을 지금 즉시 확인합니다."""
-    res = watcher_plugin_manager.check_now(plugin_id)
+    """특정 플러그인의 게시판을 지금 즉시 확인합니다 (dry_run=true 시 다운로드 없이 미리보기)."""
+    data = request.get_json(silent=True) or {}
+    dry_run = bool(data.get("dry_run", False))
+    res = watcher_plugin_manager.check_now(plugin_id, dry_run=dry_run)
     return jsonify(res), (200 if res.get("success") else 400)
 
 

@@ -946,8 +946,12 @@ class PluginWatcherInstance:
             return False
         return True
 
-    def check_board(self, is_manual: bool = False) -> dict[str, Any]:
-        """게시판을 확인하여 새 글의 다운로드 링크를 자동으로 큐에 등록합니다."""
+    def check_board(self, is_manual: bool = False, dry_run: bool = False) -> dict[str, Any]:
+        """게시판을 확인하여 새 글의 다운로드 링크를 자동으로 큐에 등록합니다.
+
+        dry_run=True일 경우 다운로드 큐에 추가하거나 기준점(seen_posts)을 변경하지 않고
+        감지 결과와 다운로드 후보 개수만 미리보기 로그로 기록하여 반환합니다.
+        """
         with self._lock:
             if self._is_checking:
                 return {"success": False, "message": "이미 확인 작업이 진행 중입니다."}
@@ -992,7 +996,7 @@ class PluginWatcherInstance:
             now_str = time.strftime("%H:%M:%S")
 
             # 최초 백그라운드 실행 시 과거 글 폭주 방지를 위해 기존 글을 기준점으로 시딩
-            if not self._seen_posts and not is_manual:
+            if not self._seen_posts and not is_manual and not dry_run:
                 with self._lock:
                     for p in posts:
                         self._seen_posts[p["id"]] = None
@@ -1043,7 +1047,12 @@ class PluginWatcherInstance:
                     p for p in posts if p["id"] not in self._seen_posts and not p.get("is_notice")
                 ]
 
+            # 드라이런 모드에서 기준점이 아직 비어 있다면 최신 글 최대 5건만 빠르게 미리보기
+            if dry_run and not self._seen_posts and len(new_posts) > 5:
+                new_posts = new_posts[:5]
+
             total_added = 0
+            dry_run_candidates_total = 0
             processed_info: list[dict[str, Any]] = []
             use_subfolder = bool(cfg.get("subfolder", True))
             base_subfolder = sanitize_folder_name(
@@ -1065,68 +1074,82 @@ class PluginWatcherInstance:
                             "url": post_url,
                             "status": "filtered",
                             "links_count": 0,
-                            "message": "키워드 필터 조건에 의해 건너뜀",
+                            "message": (
+                                "🧪 [드라이런] 키워드 필터 제외"
+                                if dry_run
+                                else "키워드 필터 조건에 의해 건너뜀"
+                            ),
                             "time": check_time_str,
                         }
                     )
-                    with self._lock:
-                        self._seen_posts[post_id] = None
-                        self._last_checked_post = {
-                            "id": post_id,
-                            "title": post_title,
-                            "url": post_url,
-                            "category": post.get("category", ""),
-                            "post_time": post.get("post_time", ""),
-                            "checked_at": check_time_str,
-                            "status": "filtered",
-                            "message": "키워드 필터 제외",
-                        }
-                        self._save_state()
+                    if not dry_run:
+                        with self._lock:
+                            self._seen_posts[post_id] = None
+                            self._last_checked_post = {
+                                "id": post_id,
+                                "title": post_title,
+                                "url": post_url,
+                                "category": post.get("category", ""),
+                                "post_time": post.get("post_time", ""),
+                                "checked_at": check_time_str,
+                                "status": "filtered",
+                                "message": "키워드 필터 제외",
+                            }
+                            self._save_state()
                     continue
 
                 try:
                     candidates = self.extract_links_from_post(post, cfg)
                     if candidates:
-                        file_inc = str(cfg.get("file_include_keywords") or "").strip()
-                        file_exc = str(cfg.get("file_exclude_keywords") or "").strip()
-                        for c in candidates:
-                            if isinstance(c, dict):
-                                c_opts = c.setdefault("options", {})
-                                c_opts["source_title"] = post_title
-                                c_opts["source_url"] = post_url
-                                c_opts["is_auto"] = True
-                                if file_inc:
-                                    c_opts["file_include_keywords"] = file_inc
-                                if file_exc:
-                                    c_opts["file_exclude_keywords"] = file_exc
-                        post_folder = sanitize_folder_name(post_title) if use_subfolder else ""
-                        folder_parts = [p for p in (base_subfolder, post_folder) if p]
-                        subfolder_name = "/".join(folder_parts)
-                        added_jobs = self.download_manager.add_urls(
-                            candidates, subfolder=subfolder_name, is_auto=True
-                        )
-                        added_count = len(added_jobs)
-                        skipped_dups = len(candidates) - added_count
-                        total_added += added_count
-                        if added_count > 0:
-                            status_code = "success"
-                            status_msg = f"{added_count}개 다운로드 추가" + (
-                                f" (중복 {skipped_dups}개 제외)" if skipped_dups else ""
-                            )
-                            processed_info.append(
-                                {
-                                    "title": post_title,
-                                    "url": post_url,
-                                    "links_count": added_count,
-                                    "skipped_dups": skipped_dups,
-                                }
-                            )
+                        if dry_run:
+                            dry_run_candidates_total += len(candidates)
+                            status_code = "dry_run"
+                            status_msg = f"🧪 [드라이런] 다운로드 후보 {len(candidates)}개 발견 (미다운로드)"
                         else:
-                            status_code = "duplicate"
-                            status_msg = f"{len(candidates)}개 링크 모두 중복 제외됨"
+                            file_inc = str(cfg.get("file_include_keywords") or "").strip()
+                            file_exc = str(cfg.get("file_exclude_keywords") or "").strip()
+                            for c in candidates:
+                                if isinstance(c, dict):
+                                    c_opts = c.setdefault("options", {})
+                                    c_opts["source_title"] = post_title
+                                    c_opts["source_url"] = post_url
+                                    c_opts["is_auto"] = True
+                                    if file_inc:
+                                        c_opts["file_include_keywords"] = file_inc
+                                    if file_exc:
+                                        c_opts["file_exclude_keywords"] = file_exc
+                            post_folder = sanitize_folder_name(post_title) if use_subfolder else ""
+                            folder_parts = [p for p in (base_subfolder, post_folder) if p]
+                            subfolder_name = "/".join(folder_parts)
+                            added_jobs = self.download_manager.add_urls(
+                                candidates, subfolder=subfolder_name, is_auto=True
+                            )
+                            added_count = len(added_jobs)
+                            skipped_dups = len(candidates) - added_count
+                            total_added += added_count
+                            if added_count > 0:
+                                status_code = "success"
+                                status_msg = f"{added_count}개 다운로드 추가" + (
+                                    f" (중복 {skipped_dups}개 제외)" if skipped_dups else ""
+                                )
+                                processed_info.append(
+                                    {
+                                        "title": post_title,
+                                        "url": post_url,
+                                        "links_count": added_count,
+                                        "skipped_dups": skipped_dups,
+                                    }
+                                )
+                            else:
+                                status_code = "duplicate"
+                                status_msg = f"{len(candidates)}개 링크 모두 중복 제외됨"
                     else:
                         status_code = "no_links"
-                        status_msg = "다운로드 링크 미발견 (일반 게시글)"
+                        status_msg = (
+                            "🧪 [드라이런] 다운로드 링크 미발견 (일반 게시글)"
+                            if dry_run
+                            else "다운로드 링크 미발견 (일반 게시글)"
+                        )
 
                     self._add_log(
                         {
@@ -1139,19 +1162,20 @@ class PluginWatcherInstance:
                             "time": check_time_str,
                         }
                     )
-                    with self._lock:
-                        self._seen_posts[post_id] = None
-                        self._last_checked_post = {
-                            "id": post_id,
-                            "title": post_title,
-                            "url": post_url,
-                            "category": post.get("category", ""),
-                            "post_time": post.get("post_time", ""),
-                            "checked_at": check_time_str,
-                            "status": status_code,
-                            "message": status_msg,
-                        }
-                        self._save_state()
+                    if not dry_run:
+                        with self._lock:
+                            self._seen_posts[post_id] = None
+                            self._last_checked_post = {
+                                "id": post_id,
+                                "title": post_title,
+                                "url": post_url,
+                                "category": post.get("category", ""),
+                                "post_time": post.get("post_time", ""),
+                                "checked_at": check_time_str,
+                                "status": status_code,
+                                "message": status_msg,
+                            }
+                            self._save_state()
                 except Exception as e:
                     logger.warning("[%s] 게시글 [%s] 처리 오류: %s", self.plugin_id, post_title, e)
                     self._add_log(
@@ -1197,21 +1221,30 @@ class PluginWatcherInstance:
                         "message": "최신 게시글 확인 완료",
                     }
                 self._last_check_time = time.time()
-                summary_msg = (
-                    f"새 글 {len(new_posts)}개 확인 · 다운로드 {total_added}개 추가"
-                    if new_posts
-                    else "새 글 없음 (최신 상태)"
-                )
+                if dry_run:
+                    summary_msg = (
+                        f"🧪 드라이런 완료: 새 글 {len(new_posts)}개 확인 · 다운로드 후보 {dry_run_candidates_total}개 (다운로드 안 함)"
+                        if new_posts
+                        else "🧪 드라이런 완료: 새 글 없음 (최신 상태)"
+                    )
+                else:
+                    summary_msg = (
+                        f"새 글 {len(new_posts)}개 확인 · 다운로드 {total_added}개 추가"
+                        if new_posts
+                        else "새 글 없음 (최신 상태)"
+                    )
                 self._last_status = {
                     "status": "ok",
                     "last_check_time": self._last_check_time,
                     "new_posts_count": len(new_posts),
                     "downloads_added": total_added,
+                    "dry_run": dry_run,
+                    "dry_run_candidates": dry_run_candidates_total,
                     "message": summary_msg,
                 }
                 self._save_state()
 
-            if processed_info and self.on_new_jobs_callback:
+            if not dry_run and processed_info and self.on_new_jobs_callback:
                 try:
                     self.on_new_jobs_callback(processed_info)
                 except Exception:
@@ -1219,8 +1252,10 @@ class PluginWatcherInstance:
 
             return {
                 "success": True,
+                "dry_run": dry_run,
                 "new_posts_count": len(new_posts),
                 "downloads_added": total_added,
+                "dry_run_candidates": dry_run_candidates_total,
                 "message": summary_msg,
             }
         finally:
@@ -1757,11 +1792,11 @@ class WatcherPluginManager:
             "status": inst.get_status(),
         }
 
-    def check_now(self, plugin_id: str) -> dict[str, Any]:
+    def check_now(self, plugin_id: str, dry_run: bool = False) -> dict[str, Any]:
         inst = self.get_instance(plugin_id)
         if not inst:
             return {"success": False, "error": f"설치되지 않은 플러그인입니다: {plugin_id}"}
-        return inst.check_board(is_manual=True)
+        return inst.check_board(is_manual=True, dry_run=dry_run)
 
     def reset_plugin(self, plugin_id: str, rescan_latest: bool = False) -> dict[str, Any]:
         inst = self.get_instance(plugin_id)
