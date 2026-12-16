@@ -118,6 +118,12 @@ class HostingAddonArchitectureTests(unittest.TestCase):
         task = mega_addon.restore_task(mock_job)
         from downloader.resolvers.mega import MegaDownloadTask
 
+        # 다른 서비스(예: Naver Cafe)로 확정된 작업은 옵션에 잔여 키가 있더라도 MEGA 태스크로 가로채지 않아야 함
+        cafe_job = MagicMock()
+        cafe_job.service_name = "Naver Cafe"
+        cafe_job.options = {"mega_file_id": "leaked_id", "mega_key_a32": [1, 2, 3, 4]}
+        self.assertIsNone(addon_registry.find_task_addon(cafe_job))
+
         self.assertIsInstance(task, MegaDownloadTask)
         self.assertEqual(task.file_id, "test_id")
 

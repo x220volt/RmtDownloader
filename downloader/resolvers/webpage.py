@@ -1277,12 +1277,12 @@ class WebPageResolver(BaseResolver):
                             continue
                         seen_urls_in_post.add(rem_key)
                         rem_options = dict(rem.get("options") or {})
+                        rem_options.pop("page_html", None)
                         rem_options["source_page_url"] = page_url
                         if post_title and post_title != "Web_Post":
                             rem_options.setdefault("article_title", post_title)
-                            rem_options.setdefault(
-                                "subfolder", resolved.get("subfolder") or post_title
-                            )
+                        if options and options.get("subfolder"):
+                            rem_options.setdefault("subfolder", options["subfolder"])
                         extra_jobs.append(
                             {
                                 "url": rem_u,

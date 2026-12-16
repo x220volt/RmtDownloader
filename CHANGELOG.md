@@ -4,6 +4,16 @@
 
 ---
 
+## [v0.4.2] - 2026-12-16
+- **🔧 후속 작업(`extra_jobs`)의 타 서비스 옵션 누수 및 중복 다운로드 버그 수정 (`downloader/manager.py`, `downloader/addons/registry.py`)**:
+  - 게시글 내 첫 번째 링크가 MEGA/Proton Drive/Transfer.it 등 특수 태스크로 해석된 뒤, 같은 게시글의 두 번째 링크(예: 네이버 카페 `.txt` 첨부파일)를 후속 작업으로 등록할 때 부모의 `mega_*` / `proton_*` / `node_*` 옵션이 누수되어 두 번째 파일에 첫 번째 대용량 파일이 중복 다운로드되던 치명적 버그 수정.
+  - `addon_registry.find_task_addon()`에서 이미 확정된 서비스(`Naver Cafe`, `GoFile` 등)가 다른 서비스의 커스텀 태스크 애드온으로 가로채기되지 않도록 2중 방어 적용.
+- **🔧 웹페이지 다중 링크(`extra_jobs`) HTML 누수 및 서브폴더 불일치 수정 (`downloader/resolvers/webpage.py`, `downloader/manager.py`)**:
+  - 크롬 확장 등에서 `page_html`이 전달될 때 후속 작업 옵션으로 전체 HTML이 복사되어 `jobs.json`이 비대해지던 문제 수정.
+  - 자동 서브폴더 미사용 시 첫 번째 파일과 후속 파일의 저장 서브폴더 표기가 어긋나던 문제 통일.
+
+---
+
 ## [v0.4.1] - 2026-12-16
 - **🖥️ 순수 PyQt6 네이티브 Windows 데스크톱 앱 구현 & 웹 대시보드 100% 기능 동등성 확보 (`desktop_gui.py`, `tray_app.py`, `build.py`)**:
   - 기존 웹앱 래퍼 대신 **순수 PyQt6 네이티브 데스크톱 앱(`RemoteDownloaderWindow`, `SettingsDialog`, `PluginEditorDialog`)**으로 전환: 다크 테마, URL/`.torrent` 드래그 앤 드롭, `Ctrl+Enter` 전송, 실시간 속도/여유 공간 표시, 탭·출처·검색 필터, 단일/다중 파일 트리, 우클릭 메뉴, 창 `X` 닫기 시 트레이 최소화 지원.

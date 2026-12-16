@@ -1639,8 +1639,17 @@ class DownloadManager:
                 # 부모 작업에 종속된 전송 전용 키가 다른 호스트 후속 작업으로 누수되지 않도록 정리
                 for transient_key in (
                     "gdrive_temp_copy_id",
+                    "mega_file_id",
+                    "mega_key_a32",
+                    "mega_file_size",
+                    "mega_folder_id",
+                    "proton_url",
+                    "proton_token",
+                    "node_handle",
+                    "node_key",
                     "method",
                     "post_data",
+                    "page_html",
                     "_pre_resolved",
                     "group_base_dir",
                     "rel_dir_applied",
@@ -1665,6 +1674,8 @@ class DownloadManager:
                     extra_opts.pop("cookie", None)
                     extra_opts.pop("headers", None)
                 extra_opts.update(extra.get("options", {}))
+                extra_opts.pop("page_html", None)
+                extra_opts["subfolder"] = job.options.get("subfolder", "")
                 extra_opts["subfolder_applied"] = True
                 extra_opts["group_id"] = group_id
                 new_job = DownloadJob(extra_url, base_group_dir, extra_opts)

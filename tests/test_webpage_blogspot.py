@@ -109,6 +109,38 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
             self.assertEqual(resolved["source_page_url"], page_url)
             self.assertEqual(resolved["filename"], "어메이징_스파이더맨2_한국어_패쳐_1.0.zip")
 
+    def test_extra_jobs_strip_page_html_and_match_parent_subfolder(self):
+        mock_html = """
+        <!DOCTYPE html>
+        <html>
+        <head><title>파이널냥이 - 레트로게임기 마이너 갤러리</title></head>
+        <body>
+            <div class="write_div">
+                <a href="https://www.mediafire.com/file/aaa111/part1.zip">Part1</a>
+                <a href="https://gofile.io/d/6Z4UHKUD">Part2</a>
+            </div>
+        </body>
+        </html>
+        """
+        page_url = "https://gall.dcinside.com/mgallery/board/view/?id=retrogame&no=273180"
+        with patch("downloader.resolvers.mediafire.MediaFireResolver.resolve") as mock_mf:
+            mock_mf.return_value = {
+                "url": "https://download.mediafire.com/part1.zip",
+                "filename": "part1.zip",
+                "source_service": "MediaFire",
+            }
+            resolved = self.wp_resolver.resolve_from_html(
+                mock_html,
+                page_url,
+                options={"page_html": mock_html},
+            )
+            extra_jobs = resolved.get("extra_jobs") or []
+            self.assertEqual(len(extra_jobs), 1)
+            extra_opts = extra_jobs[0]["options"]
+            self.assertNotIn("page_html", extra_opts)
+            self.assertNotIn("subfolder", extra_opts)
+            self.assertEqual(extra_opts.get("article_title"), "파이널냥이")
+
 
 if __name__ == "__main__":
     unittest.main()
