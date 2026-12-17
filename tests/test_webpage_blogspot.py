@@ -141,6 +141,37 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
             self.assertNotIn("subfolder", extra_opts)
             self.assertEqual(extra_opts.get("article_title"), "파이널냥이")
 
+    def test_tistory_propagates_external_cloud_error_instead_of_file_not_found(self):
+        from downloader.resolvers.tistory import TistoryResolver
+
+        mock_html = """
+        <!DOCTYPE html>
+        <html>
+        <head><title>레고 배트맨 3: 비욘드 고담 V1.0</title></head>
+        <body>
+            <div class="article-view">
+                <p>다운로드: <a href="https://1024terabox.com/s/1-x68vzkRNphYMSWplZTwTA">https://1024terabox.com/s/1-x68vzkRNphYMSWplZTwTA</a></p>
+            </div>
+        </body>
+        </html>
+        """
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = mock_html
+        mock_resp.raise_for_status = lambda: None
+
+        with (
+            patch("downloader.resolvers.tistory.requests.get", return_value=mock_resp),
+            patch(
+                "downloader.resolvers.terabox.TeraBoxResolver.resolve",
+                side_effect=RuntimeError("테라박스 보안 인증(errno: 460030) 필요"),
+            ),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                TistoryResolver().resolve("https://mystory38340.tistory.com/17")
+            self.assertIn("TeraBox", str(ctx.exception))
+            self.assertIn("460030", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

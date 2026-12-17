@@ -137,8 +137,13 @@ class TistoryResolver(BaseResolver):
 
         host = (p.hostname or "").lower()
 
-        # 1. 티스토리 도메인 (*.tistory.com)
-        if host == "tistory.com" or host.endswith(".tistory.com"):
+        # 1. 티스토리 블로그 게시글/첨부파일 도메인 (*.tistory.com, 포털 메인/관리/카테고리 제외)
+        if host.endswith(".tistory.com") and host not in ("www.tistory.com", "m.tistory.com"):
+            path_low = (p.path or "").strip().lower()
+            if path_low in ("", "/", "/m", "/m/", "/rss", "/rss/", "/manage", "/manage/", "/guestbook", "/guestbook/"):
+                return False
+            if path_low.startswith(("/auth/", "/member/", "/manage/", "/category/", "/tag/", "/search/", "/archive/")):
+                return False
             return True
 
         # 2. 다음 CDN 파일 링크 (*.daumcdn.net/cfile/ 또는 /tfile/)
@@ -452,6 +457,9 @@ class TistoryResolver(BaseResolver):
                 # (3) 외부 클라우드 리졸버 매칭 및 해석 (다중 링크는 extra_jobs로 큐잉)
                 resolved_first = None
                 extra_jobs = []
+                last_cloud_err: Exception | None = None
+                last_cloud_service = ""
+                last_cloud_url = ""
 
                 for cand in cand_items:
                     cand_url = cand.get("url", "")
@@ -510,6 +518,10 @@ class TistoryResolver(BaseResolver):
                             logger.warning(
                                 f"티스토리 외부 클라우드 링크 해석 실패 ({cand_url}): {e}"
                             )
+                            if last_cloud_err is None:
+                                last_cloud_err = e
+                                last_cloud_service = matched_resolver.name
+                                last_cloud_url = cand_url
                             continue
                     else:
                         extra_jobs.append(
@@ -539,6 +551,10 @@ class TistoryResolver(BaseResolver):
                     return wp_res
                 except Exception:
                     pass
+                if last_cloud_err is not None:
+                    raise type(last_cloud_err)(
+                        f"티스토리 글 '{post_title}' 본문의 {last_cloud_service} 링크({last_cloud_url}) 해석 실패: {last_cloud_err}"
+                    ) from last_cloud_err
                 raise FileNotFoundError(
                     f"티스토리 글 '{post_title}'에서 다운로드 가능한 첨부파일을 찾을 수 없습니다."
                 )
