@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.4.6] - 2026-12-18
+- **🛡️ TeraBox 순차 처리 및 요청 간격 조절 정책 추가 (`downloader/manager.py`, `downloader/resolvers/terabox.py`)**:
+  - 자동 감시나 일괄 등록 시 여러 테라박스 링크가 병렬로 몰려 보안 인증(`errno: 460030`)이 유발되는 빈도를 완화하기 위해, 테라박스 분석/클라우드 저장을 동시 1개 직렬화하고 요청 간 3초 쿨다운 및 하위 폴더 조회 간 0.5초 간격 조절 적용.
+- **⚡ Waitress 스레드 풀 고갈(`Task queue depth` 급증) 방지 (`app.py`, `static/js/app.js`)**:
+  - Docker(Waitress) 환경에서 좀비 SSE(`/api/events`) 연결이 워커 스레드를 점유해 웹 UI·API가 지연되던 현상을 해결하기 위해, 동시 SSE 상한(`web_threads // 2` 초과 시 가장 오래된 연결 자동 회수), 180초 최대 수명 및 10초 하트비트(`retry: 1500`), 기본 `WEB_THREADS=32`, `channel_timeout=120`, 브라우저 `pagehide` 시 SSE 즉시 종료 적용.
+
+---
+
 ## [v0.4.5] - 2026-12-18
 - **🔧 원본 페이지 캡처 & `.url` 바로가기 대상 URL 우선순위 수정 (`downloader/manager.py`, `downloader/resolvers/tistory.py`)**:
   - 커뮤니티/블로그 게시글(Kone, DC, 네이버 카페, 티스토리 등)에 포함된 테라박스·구글 드라이브·MEGA 링크 다운로드 시, 클라우드 리졸버가 반환한 `resolved["source_page_url"]`이 원본 게시글 주소(`job.source_url`)를 덮어써 클라우드 페이지가 캡처·저장되던 버그를 수정.

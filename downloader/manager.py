@@ -396,6 +396,10 @@ class DownloadManager:
         self._gofile_transfer_lock = threading.Lock()
         self._gofile_last_finished_at = 0.0
         self._gofile_cooldown_sec = 2.0
+        # TeraBox 보안 인증(캡차 460030) 유발 완화: 동시 분석/저장 1개 직렬화 및 요청 간격 조절
+        self._terabox_resolve_lock = threading.Lock()
+        self._terabox_last_resolved_at = 0.0
+        self._terabox_cooldown_sec = 3.0
 
         # 1. 완료 히스토리 로드
         self._load_history()
@@ -450,6 +454,37 @@ class DownloadManager:
         ):
             if candidate and "gofile.io" in str(candidate).lower():
                 return True
+        return False
+
+    @staticmethod
+    def _is_terabox_job(job: DownloadJob, resolved: Optional[dict] = None) -> bool:
+        svc = str(
+            (resolved or {}).get("source_service") or job.service_name or ""
+        ).strip().lower()
+        if "terabox" in svc:
+            return True
+        tb_markers = (
+            "terabox.com",
+            "1024terabox.com",
+            "teraboxapp.com",
+            "teraboxlink.com",
+            "1024tera.com",
+            "freeterabox.com",
+            "terabox.app",
+            "4funbox.com",
+            "mirrobox.com",
+            "nephobox.com",
+            "momerybox.com",
+        )
+        for candidate in (
+            (resolved or {}).get("url"),
+            job.resolved_url,
+            job.original_url,
+        ):
+            if candidate:
+                low = str(candidate).lower()
+                if any(m in low for m in tb_markers):
+                    return True
         return False
 
     def _load_history(self):
@@ -2043,42 +2078,90 @@ class DownloadManager:
                 pre_resolved = (
                     job.options.pop("_pre_resolved", None) if job.options else None
                 )
-                try:
-                    resolved = pre_resolved or default_dispatcher.resolve(
-                        job.original_url, options=resolve_opts
-                    )
-                except Exception as resolve_err:
-                    from config import (
-                        get_fallback_proxy,
-                        mask_proxy_url,
-                        temporary_outbound_proxy,
-                    )
-
-                    fb_proxy = get_fallback_proxy(settings)
-                    if (
-                        not pre_resolved
-                        and fb_proxy
-                        and self._is_proxy_fallback_eligible_error(resolve_err)
-                    ):
-                        logger.warning(
-                            "작업 %s 직접 링크 분석 연결 장애(%s) -> 보조 프록시(%s)로 재시도합니다.",
-                            job_id,
-                            resolve_err,
-                            mask_proxy_url(fb_proxy),
-                        )
-                        fb_opts = dict(resolve_opts)
-                        fb_opts["outbound_proxy"] = fb_proxy
-                        fb_opts["outbound_proxy_enabled"] = True
-                        fb_opts["_use_fallback_proxy"] = True
-                        with temporary_outbound_proxy(fb_proxy):
-                            resolved = default_dispatcher.resolve(
-                                job.original_url, options=fb_opts
-                            )
-                        job.options["_use_fallback_proxy"] = True
-                        job.options["_fallback_proxy_applied"] = True
-                        job.options["proxy"] = fb_proxy
+                is_terabox_resolve = not pre_resolved and self._is_terabox_job(job)
+                terabox_lock_acquired = False
+                if is_terabox_resolve:
+                    resolve_status_cb = self._make_status_callback(job_id, job)
+                    if not self._terabox_resolve_lock.acquire(blocking=False):
+                        resolve_status_cb("TeraBox 순차 분석 대기 중 (동시 1개 정책)...")
+                        while not self._stop_event.is_set():
+                            with self._lock:
+                                if (
+                                    self.jobs.get(job_id) is not job
+                                    or job.status != "resolving"
+                                ):
+                                    break
+                            if self._terabox_resolve_lock.acquire(timeout=0.3):
+                                terabox_lock_acquired = True
+                                break
                     else:
-                        raise
+                        terabox_lock_acquired = True
+
+                    if not terabox_lock_acquired:
+                        job.thread = None
+                        self.queue.task_done()
+                        continue
+
+                    elapsed_tb = time.time() - self._terabox_last_resolved_at
+                    tb_wait = self._terabox_cooldown_sec - elapsed_tb
+                    if self._terabox_last_resolved_at > 0 and tb_wait > 0:
+                        resolve_status_cb(
+                            f"TeraBox 요청 간격 조절 중 ({tb_wait:.1f}초 대기)..."
+                        )
+                        tb_deadline = time.time() + tb_wait
+                        while (
+                            time.time() < tb_deadline
+                            and not self._stop_event.is_set()
+                        ):
+                            with self._lock:
+                                if (
+                                    self.jobs.get(job_id) is not job
+                                    or job.status != "resolving"
+                                ):
+                                    break
+                            time.sleep(0.1)
+
+                try:
+                    try:
+                        resolved = pre_resolved or default_dispatcher.resolve(
+                            job.original_url, options=resolve_opts
+                        )
+                    except Exception as resolve_err:
+                        from config import (
+                            get_fallback_proxy,
+                            mask_proxy_url,
+                            temporary_outbound_proxy,
+                        )
+
+                        fb_proxy = get_fallback_proxy(settings)
+                        if (
+                            not pre_resolved
+                            and fb_proxy
+                            and self._is_proxy_fallback_eligible_error(resolve_err)
+                        ):
+                            logger.warning(
+                                "작업 %s 직접 링크 분석 연결 장애(%s) -> 보조 프록시(%s)로 재시도합니다.",
+                                job_id,
+                                resolve_err,
+                                mask_proxy_url(fb_proxy),
+                            )
+                            fb_opts = dict(resolve_opts)
+                            fb_opts["outbound_proxy"] = fb_proxy
+                            fb_opts["outbound_proxy_enabled"] = True
+                            fb_opts["_use_fallback_proxy"] = True
+                            with temporary_outbound_proxy(fb_proxy):
+                                resolved = default_dispatcher.resolve(
+                                    job.original_url, options=fb_opts
+                                )
+                            job.options["_use_fallback_proxy"] = True
+                            job.options["_fallback_proxy_applied"] = True
+                            job.options["proxy"] = fb_proxy
+                        else:
+                            raise
+                finally:
+                    if terabox_lock_acquired:
+                        self._terabox_last_resolved_at = time.time()
+                        self._terabox_resolve_lock.release()
                 with self._lock:
                     if (
                         self._stop_event.is_set()

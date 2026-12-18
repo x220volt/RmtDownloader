@@ -992,24 +992,47 @@ def clear_jobs():
     )
 
 
+_SSE_LOCK = threading.Lock()
+_ACTIVE_SSE_QUEUES: list[queue.Queue] = []
+_MAX_SSE_CLIENTS = 12
+_SSE_MAX_DURATION_SEC = 180.0
+
+
 @app.route("/api/events")
 @login_required
 def events():
-    """Server-Sent Events (SSE) 엔드포인트: 실시간 다운로드 상태 푸시."""
+    """Server-Sent Events (SSE) 엔드포인트: 실시간 다운로드 상태 푸시.
+
+    Waitress 같은 동기 스레드 풀 서버에서 반열림(zombie) SSE 연결이 스레드를 고갈시키는
+    현상(Task queue depth 급증)을 방지하기 위해 동시 SSE 연결 상한 및 주기적 재연결을 적용합니다.
+    """
     client_queue = download_manager.subscribe()
+    with _SSE_LOCK:
+        while len(_ACTIVE_SSE_QUEUES) >= _MAX_SSE_CLIENTS:
+            oldest = _ACTIVE_SSE_QUEUES.pop(0)
+            try:
+                oldest.put_nowait(None)
+            except Exception:
+                pass
+        _ACTIVE_SSE_QUEUES.append(client_queue)
 
     def event_stream():
-        # 연결 즉시 현재 통계 및 작업 상태 최초 전송
+        started_at = time.monotonic()
+        # 연결 즉시 현재 통계 및 작업 상태 최초 전송 (끊어져도 1.5초 내 자동 재연결)
         initial_data = {
             "type": "initial_state",
             "jobs": download_manager.get_all_jobs(),
             "stats": download_manager.get_stats(),
         }
         try:
+            yield "retry: 1500\n"
             yield f"data: {json.dumps(initial_data)}\n\n"
-            while True:
+            while (time.monotonic() - started_at) < _SSE_MAX_DURATION_SEC:
                 try:
-                    event = client_queue.get(timeout=15.0)
+                    event = client_queue.get(timeout=10.0)
+                    if event is None:
+                        # 상한 초과로 가장 오래된 연결 종료 신호
+                        break
                     yield f"data: {json.dumps(event)}\n\n"
                 except queue.Empty:
                     # 연결 유지를 위한 하트비트 ping
@@ -1017,6 +1040,11 @@ def events():
         except (GeneratorExit, ConnectionResetError, BrokenPipeError, OSError):
             pass
         finally:
+            with _SSE_LOCK:
+                try:
+                    _ACTIVE_SSE_QUEUES.remove(client_queue)
+                except ValueError:
+                    pass
             download_manager.unsubscribe(client_queue)
 
     return Response(
@@ -2822,15 +2850,18 @@ if __name__ == "__main__":
             try:
                 from waitress import serve as waitress_serve  # type: ignore[import-not-found]
 
-                raw_threads = os.environ.get("WEB_THREADS", "16").strip()
+                raw_threads = os.environ.get("WEB_THREADS", "32").strip()
                 web_threads = (
-                    max(4, min(64, int(raw_threads))) if raw_threads.isdigit() else 16
+                    max(8, min(128, int(raw_threads))) if raw_threads.isdigit() else 32
                 )
+                global _MAX_SSE_CLIENTS
+                _MAX_SSE_CLIENTS = max(4, web_threads // 2)
                 logger.info(
-                    "Waitress 프로덕션 WSGI 서버 시작 (host=%s, port=%s, threads=%s, proxy_fix=%s)",
+                    "Waitress 프로덕션 WSGI 서버 시작 (host=%s, port=%s, threads=%s, max_sse=%s, proxy_fix=%s)",
                     host,
                     port,
                     web_threads,
+                    _MAX_SSE_CLIENTS,
                     _PROXY_FIX_COUNT,
                 )
                 waitress_serve(
@@ -2838,7 +2869,8 @@ if __name__ == "__main__":
                     host=host,
                     port=port,
                     threads=web_threads,
-                    channel_timeout=3600,
+                    connection_limit=256,
+                    channel_timeout=120,
                     ident="RemoteDownloader",
                 )
                 return

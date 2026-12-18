@@ -200,6 +200,13 @@ function initSSE() {
   };
 }
 
+window.addEventListener('pagehide', () => {
+  if (sseSource) {
+    try { sseSource.close(); } catch (e) {}
+    sseSource = null;
+  }
+});
+
 function handleServerEvent(event) {
   const type = event.type;
 

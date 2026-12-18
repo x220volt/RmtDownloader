@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import time
 from urllib.parse import parse_qs, urlparse
 
 import requests
@@ -190,6 +191,9 @@ def _collect_terabox_files(
 
         folder_items: list[dict] = []
         for page in range(1, max_pages + 1):
+            # 하위 폴더 연속 조회 시 급격한 버스트 요청을 완화
+            if page > 1 or depth > 0:
+                time.sleep(0.5)
             folder_params = dict(base_params)
             folder_params["root"] = "0"
             folder_params["dir"] = folder_path
