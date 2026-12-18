@@ -172,6 +172,62 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
             self.assertIn("TeraBox", str(ctx.exception))
             self.assertIn("460030", str(ctx.exception))
 
+    def test_capture_and_shortcut_prefer_origin_post_url_over_cloud_source_page_url(self):
+        import tempfile
+        from pathlib import Path
+        from downloader.manager import DownloadJob, DownloadManager
+
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        settings = {
+            "download_dir": td.name,
+            "capture_source_page": True,
+            "save_source_url_link": True,
+            "auto_subfolder": False,
+        }
+        dm = DownloadManager(lambda: settings, jobs_file=Path(td.name) / "jobs.json")
+        self.addCleanup(dm.stop)
+
+        job = DownloadJob(
+            url="https://1024terabox.com/s/1testAbc",
+            download_dir=td.name,
+            options={
+                "source_url": "https://kone.gg/s/retrogame/post123",
+                "source_title": "코네 원본 게시글 제목",
+            },
+        )
+        resolved = {
+            "url": "https://d.terabox.app/file/xyz",
+            "filename": "Game.zip",
+            "source_service": "TeraBox",
+            "source_page_url": "https://1024terabox.com/s/1testAbc",
+            "article_title": "Game",
+        }
+        captured_args = []
+        shortcut_args = []
+
+        def fake_capture(url, dest_dir, title):
+            captured_args.append((url, dest_dir, title))
+
+        def fake_shortcut(shortcut_url, dest_dir, **kwargs):
+            shortcut_args.append((shortcut_url, kwargs))
+
+        with (
+            patch("downloader.browser_solver.capture_full_page_screenshot", side_effect=fake_capture),
+            patch("downloader.manager.save_url_shortcut_file", side_effect=fake_shortcut),
+            patch("downloader.manager.threading.Thread") as mock_thread,
+        ):
+            mock_thread.side_effect = lambda target, args=(), **kw: MagicMock(start=lambda: target(*args))
+            dm._apply_subfolder_and_capture(job, resolved, settings)
+
+        self.assertEqual(len(captured_args), 1)
+        self.assertEqual(captured_args[0][0], "https://kone.gg/s/retrogame/post123")
+        self.assertEqual(captured_args[0][2], "코네 원본 게시글 제목")
+        self.assertEqual(len(shortcut_args), 1)
+        self.assertEqual(shortcut_args[0][0], "https://kone.gg/s/retrogame/post123")
+        self.assertEqual(shortcut_args[0][1]["source_page_url"], "https://kone.gg/s/retrogame/post123")
+        self.assertEqual(shortcut_args[0][1]["title_hint"], "코네 원본 게시글 제목")
+
 
 if __name__ == "__main__":
     unittest.main()

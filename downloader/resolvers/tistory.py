@@ -506,7 +506,7 @@ class TistoryResolver(BaseResolver):
                                 f"티스토리 본문에서 외부 클라우드 링크({matched_resolver.name}) 감지 및 해석: {cand_url}"
                             )
                             resolved_first = matched_resolver.resolve(cand_url, merged_opts)
-                            resolved_first.setdefault("source_page_url", clean_url)
+                            resolved_first["source_page_url"] = clean_url
                             resolved_first.setdefault("article_title", post_title)
                             resolved_first.setdefault("subfolder", post_title)
                             resolved_fn = resolved_first.get("filename")
@@ -547,7 +547,7 @@ class TistoryResolver(BaseResolver):
                     )
                     wp_res.setdefault("article_title", post_title)
                     wp_res.setdefault("subfolder", post_title)
-                    wp_res.setdefault("source_page_url", clean_url)
+                    wp_res["source_page_url"] = clean_url
                     return wp_res
                 except Exception:
                     pass

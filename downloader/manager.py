@@ -1437,8 +1437,8 @@ class DownloadManager:
                 or ""
             ).strip()
             capture_target_url = str(
-                resolved.get("source_page_url")
-                or job.source_url
+                job.source_url
+                or resolved.get("source_page_url")
                 or (job.options or {}).get("referer")
                 or resolved_referer
                 or job.original_url
@@ -1446,8 +1446,8 @@ class DownloadManager:
             ).strip()
             capture_title = fix_mojibake(
                 str(
-                    resolved.get("article_title")
-                    or job.source_title
+                    job.source_title
+                    or resolved.get("article_title")
                     or resolved.get("subfolder")
                     or target_subfolder
                     or os.path.splitext(
@@ -1497,8 +1497,8 @@ class DownloadManager:
                 or ""
             ).strip()
             src_page = str(
-                resolved.get("source_page_url")
-                or job.source_url
+                job.source_url
+                or resolved.get("source_page_url")
                 or (job.options or {}).get("referer")
                 or resolved_referer
                 or ""
@@ -1511,8 +1511,8 @@ class DownloadManager:
             )
             shortcut_title = fix_mojibake(
                 str(
-                    resolved.get("article_title")
-                    or job.source_title
+                    job.source_title
+                    or resolved.get("article_title")
                     or resolved.get("subfolder")
                     or target_subfolder
                     or os.path.splitext(
