@@ -206,6 +206,49 @@ class RomspureResolverTests(unittest.TestCase):
         self.assertIn("romspure.cc", addon.domains)
         self.assertIsInstance(addon.create_resolver(), RomspureResolver)
 
+    @patch("downloader.resolvers.onefichier.OneFichierResolver.resolve")
+    @patch("downloader.resolvers.romspure.requests.Session")
+    def test_resolve_delegates_external_1fichier_link_and_uses_api_name_over_site_slogan(
+        self, mock_session_cls, mock_1f_resolve
+    ):
+        mock_session = MagicMock()
+        mock_session_cls.return_value = mock_session
+
+        dl_page = (
+            "<html><head><title>ROMSPURE.CC - original Nintendo &amp; Playstation ROMs &amp; ISOs</title></head>"
+            "<body><div data-download-ajax='1' data-post-id='140145' data-index='1'></div></body></html>"
+        )
+        mock_session.get.return_value = MagicMock(ok=True, status_code=200, text=dl_page)
+        nonce_resp = MagicMock(ok=True, json=lambda: {"success": True, "data": {"nonce": "n1"}})
+        link_resp = MagicMock(
+            ok=True,
+            json=lambda: {
+                "success": True,
+                "data": {
+                    "url": "https://1fichier.com/?59fd8xu7jy1g00thqpfv&af=3390261",
+                    "name": "Final Fantasy Crystal Chronicles Remastered Edition -CUSA16830",
+                },
+            },
+        )
+        mock_session.post.side_effect = [nonce_resp, link_resp]
+        mock_1f_resolve.return_value = {
+            "url": "http://o-7.1fichier.com/c1292085334?inline",
+            "filename": "FFCC.zip",
+            "size": 6002216796,
+            "source_service": "1fichier",
+        }
+
+        target = "https://romspure.cc/download/final-fantasy-crystal-chronicles-remastered-edition-140145/1"
+        res = self.resolver.resolve(target)
+        self.assertEqual(res["url"], "http://o-7.1fichier.com/c1292085334?inline")
+        self.assertEqual(res["source_service"], "1fichier")
+        self.assertEqual(res["source_page_url"], target)
+        self.assertEqual(
+            res["article_title"],
+            "Final Fantasy Crystal Chronicles Remastered Edition -CUSA16830",
+        )
+        mock_1f_resolve.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

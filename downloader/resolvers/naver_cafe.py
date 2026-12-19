@@ -337,6 +337,13 @@ class NaverCafeResolver(BaseResolver):
                             url,
                             options=wp_opts,
                         )
+                        if wp_res.get("extra_jobs"):
+                            wp_res["extra_jobs"] = [
+                                ej
+                                for ej in wp_res["extra_jobs"]
+                                if (urlparse(str(ej.get("url") or "")).hostname or "").lower()
+                                not in ("cafe.naver.com", "m.cafe.naver.com")
+                            ]
                         wp_res["article_title"] = subject
                         wp_res["subfolder"] = clean_subfolder
                         wp_res["source_page_url"] = url
@@ -386,7 +393,11 @@ class NaverCafeResolver(BaseResolver):
                         if not cand_url:
                             continue
                         cand_host = (urlparse(cand_url).hostname or "").lower()
-                        if cand_host == "downapi.cafe.naver.com":
+                        if cand_host in (
+                            "downapi.cafe.naver.com",
+                            "cafe.naver.com",
+                            "m.cafe.naver.com",
+                        ):
                             continue
                         cand_key = canonical_url_key(cand_url) or cand_url
                         if cand_key in seen_keys or cand_url in seen_keys:

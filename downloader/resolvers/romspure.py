@@ -150,8 +150,17 @@ class RomspureResolver(BaseResolver):
         raw_title = (
             soup.title.string.strip() if (soup.title and soup.title.string) else ""
         )
-        clean_title = re.sub(r"^(?:Download\s+)+", "", raw_title, flags=re.I).strip()
+        clean_title = re.sub(
+            r"^\s*romspure(?:\.cc)?\s*[-|:]\s*", "", raw_title, flags=re.I
+        ).strip()
+        clean_title = re.sub(r"^(?:Download\s+)+", "", clean_title, flags=re.I).strip()
         clean_title = re.sub(r"\s*[-|].*$", "", clean_title).strip()
+        if not clean_title or clean_title.lower() in ("romspure", "romspure.cc"):
+            h1 = soup.select_one("h1")
+            if h1 and h1.get_text(strip=True):
+                clean_title = re.sub(
+                    r"^(?:Download\s+)+", "", h1.get_text(" ", strip=True), flags=re.I
+                ).strip()
 
         # DOM 태그 또는 URL에서 post_id 및 index 추출
         post_id = ""
@@ -227,6 +236,49 @@ class RomspureResolver(BaseResolver):
 
         if not fresh_url:
             raise ValueError(f"Romspure 다운로드 직링크를 추출할 수 없습니다: {url}")
+
+        if api_name and (
+            not clean_title
+            or clean_title.lower() in ("romspure", "romspure.cc")
+            or "roms & isos" in clean_title.lower()
+            or "nintendo & playstation" in clean_title.lower()
+        ):
+            clean_title = api_name
+
+        # 3-2b. 발급된 링크가 외부 파일 호스팅(예: 1fichier, MEGA, GoFile, MediaFire 등)인 경우
+        # 해당 전용 리졸버로 위임하여 실제 직다운로드 URL을 발급받습니다.
+        try:
+            from .dispatcher import default_dispatcher
+
+            excluded = {"Romspure", "WebPage Post", "Direct Link"}
+            matched_ext_resolver = next(
+                (
+                    r
+                    for r in default_dispatcher.resolvers
+                    if r.name not in excluded and r.can_handle(fresh_url)
+                ),
+                None,
+            )
+            if matched_ext_resolver is not None:
+                logger.info(
+                    f"[Romspure] 외부 파일 호스팅 링크({matched_ext_resolver.name}) 감지 -> 리졸버 위임: {fresh_url[:70]}..."
+                )
+                delegated_opts = dict(options or {})
+                delegated_opts["referer"] = url
+                delegated_opts.setdefault("source_page_url", url)
+                if clean_title:
+                    delegated_opts.setdefault("article_title", clean_title)
+                    delegated_opts.setdefault("subfolder", sanitize_folder_name(clean_title))
+                delegated_res = matched_ext_resolver.resolve(fresh_url, options=delegated_opts)
+                delegated_res["source_page_url"] = url
+                if clean_title:
+                    delegated_res.setdefault("article_title", clean_title)
+                    delegated_res.setdefault("subfolder", sanitize_folder_name(clean_title))
+                return delegated_res
+        except Exception as ext_err:
+            if "matched_ext_resolver" in locals() and matched_ext_resolver is not None:
+                raise
+            logger.debug(f"[Romspure] 외부 호스팅 리졸버 확인 중 예외 무시: {ext_err}")
 
         # 파일 확장자 및 파일명 산출
         parsed_dl = urlparse(fresh_url)

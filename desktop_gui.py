@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable
@@ -422,9 +423,23 @@ class SettingsDialog(QDialog):
         footer.addWidget(save_btn)
         root.addLayout(footer)
 
+        self._plugin_was_checking: dict[str, bool] = {}
         self._load_global_settings()
         self._refresh_plugins_list()
         self._bg_result_signal.connect(self._on_bg_result)
+
+        # 자동 감시 탭이 열려 있을 때 1초마다 카운트다운·실시간 스캔 진행 상태를 자동 갱신
+        self._plugin_live_timer = QTimer(self)
+        self._plugin_live_timer.setInterval(1000)
+        self._plugin_live_timer.timeout.connect(self._tick_plugin_live_status)
+        self._plugin_live_timer.start()
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        try:
+            self._plugin_live_timer.stop()
+        except Exception:
+            pass
+        super().closeEvent(event)
 
     def _on_bg_result(self, title: str, ok: bool, msg: str, refresh_plugins: bool) -> None:
         if refresh_plugins:
@@ -650,15 +665,26 @@ class SettingsDialog(QDialog):
         title_row = QHBoxLayout()
         self.plugin_header_lbl = QLabel("플러그인 이름")
         self.plugin_header_lbl.setStyleSheet("font-size: 11pt; font-weight: 700; color: #38bdf8;")
-        self.chk_plugin_enabled = QCheckBox("자동 감시 활성화")
+        self.chk_plugin_enabled = QCheckBox("자동 감시 켜기")
         self.chk_plugin_enabled.setStyleSheet("font-weight: 700; color: #86efac;")
+        self.chk_plugin_enabled.setToolTip("체크/해제 즉시 자동 감시가 켜지거나 꺼집니다.")
+        self.chk_plugin_enabled.toggled.connect(self._on_plugin_enabled_toggled)
         title_row.addWidget(self.plugin_header_lbl, 1)
         title_row.addWidget(self.chk_plugin_enabled)
         hlay.addLayout(title_row)
 
+        # 실시간 상태 / 카운트다운 / 진행 표시 배너
+        self.plugin_live_banner = QLabel("⏸ 감시 꺼짐")
+        self.plugin_live_banner.setWordWrap(True)
+        self.plugin_live_banner.setStyleSheet(
+            "background: #0f172a; border: 1px solid #1e293b; border-radius: 6px; "
+            "padding: 6px 10px; color: #e2e8f0; font-size: 9pt; font-weight: 600;"
+        )
+        hlay.addWidget(self.plugin_live_banner)
+
         self.plugin_status_lbl = QLabel("")
         self.plugin_status_lbl.setWordWrap(True)
-        self.plugin_status_lbl.setStyleSheet("color: #94a3b8; font-size: 8.8pt;")
+        self.plugin_status_lbl.setStyleSheet("color: #94a3b8; font-size: 8.6pt;")
         hlay.addWidget(self.plugin_status_lbl)
 
         # 이 플러그인 전용 개별 제어 버튼 바
@@ -705,10 +731,61 @@ class SettingsDialog(QDialog):
         hlay.addLayout(action_bar)
         rlay.addWidget(hdr_card)
 
-        # 개별 플러그인 서브 탭 (설정 / 최근 확인 글)
+        # 개별 플러그인 서브 탭 (탭 1: 감시 현황 & 최근 글 · 탭 2: 상세 설정)
         self.plugin_tabs = QTabWidget()
 
-        # 탭 1: 플러그인 설정 (충분한 전체 높이 스크롤 + 세로 스택 필드)
+        # 탭 1: 최근 확인 글 & 처리 사유 (기본 진입 화면)
+        posts_tab = QWidget()
+        posts_tab_lay = QVBoxLayout(posts_tab)
+        posts_tab_lay.setContentsMargins(10, 10, 10, 10)
+        posts_tab_lay.setSpacing(8)
+
+        self.plugin_summary_chips_lbl = QLabel("")
+        self.plugin_summary_chips_lbl.setStyleSheet(
+            "color: #cbd5e1; font-size: 8.6pt; background: #111827; "
+            "border: 1px solid #1f2937; border-radius: 6px; padding: 5px 10px;"
+        )
+        posts_tab_lay.addWidget(self.plugin_summary_chips_lbl)
+
+        posts_hdr = QHBoxLayout()
+        posts_hdr.addWidget(QLabel("필터:"))
+        self.cb_log_filter = QComboBox()
+        self.cb_log_filter.addItem("전체", "all")
+        self.cb_log_filter.addItem("✅ 받음", "downloaded")
+        self.cb_log_filter.addItem("🚫 필터 제외", "filtered")
+        self.cb_log_filter.addItem("📄 미받음", "not_downloaded")
+        self.cb_log_filter.currentIndexChanged.connect(self._apply_plugin_log_filter)
+        posts_hdr.addWidget(self.cb_log_filter)
+        self.plugin_log_count_lbl = QLabel("0건")
+        self.plugin_log_count_lbl.setStyleSheet("color: #94a3b8; font-size: 8.8pt;")
+        posts_hdr.addWidget(self.plugin_log_count_lbl)
+        posts_hdr.addStretch(1)
+
+        self.btn_open_post = QPushButton("🌐 원문 열기")
+        self.btn_open_post.clicked.connect(self._open_selected_plugin_post_url)
+        posts_hdr.addWidget(self.btn_open_post)
+
+        self.btn_dl_post = QPushButton("⬇️ 선택한 글 즉시 받기")
+        self.btn_dl_post.setObjectName("primaryBtn")
+        self.btn_dl_post.clicked.connect(self._download_selected_plugin_post)
+        posts_hdr.addWidget(self.btn_dl_post)
+        posts_tab_lay.addLayout(posts_hdr)
+
+        self.plugin_posts_tree = QTreeWidget()
+        self.plugin_posts_tree.setHeaderLabels(["상태", "시각", "제목", "상세 결과 / 제외 사유"])
+        self.plugin_posts_tree.setRootIsDecorated(False)
+        self.plugin_posts_tree.setAlternatingRowColors(True)
+        self.plugin_posts_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.plugin_posts_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.plugin_posts_tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.plugin_posts_tree.header().setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self.plugin_posts_tree.setColumnWidth(3, 210)
+        self.plugin_posts_tree.itemDoubleClicked.connect(lambda *_: self._open_selected_plugin_post_url())
+        posts_tab_lay.addWidget(self.plugin_posts_tree, 1)
+
+        self.plugin_tabs.addTab(posts_tab, "📋 감시 현황 · 최근 글 (0)")
+
+        # 탭 2: 플러그인 상세 설정 (충분한 전체 높이 스크롤 + 세로 스택 필드)
         cfg_tab = QWidget()
         cfg_tab_lay = QVBoxLayout(cfg_tab)
         cfg_tab_lay.setContentsMargins(10, 10, 10, 10)
@@ -735,49 +812,7 @@ class SettingsDialog(QDialog):
         save_row.addWidget(self.btn_save_plugin_cfg)
         cfg_tab_lay.addLayout(save_row)
 
-        self.plugin_tabs.addTab(cfg_tab, "⚙️ 플러그인 설정")
-
-        # 탭 2: 최근 확인 글 (최대 20건)
-        posts_tab = QWidget()
-        posts_tab_lay = QVBoxLayout(posts_tab)
-        posts_tab_lay.setContentsMargins(10, 10, 10, 10)
-        posts_tab_lay.setSpacing(8)
-
-        posts_hdr = QHBoxLayout()
-        posts_hdr.addWidget(QLabel("필터:"))
-        self.cb_log_filter = QComboBox()
-        self.cb_log_filter.addItem("전체", "all")
-        self.cb_log_filter.addItem("✅ 받음", "downloaded")
-        self.cb_log_filter.addItem("📄 미받음", "not_downloaded")
-        self.cb_log_filter.currentIndexChanged.connect(self._apply_plugin_log_filter)
-        posts_hdr.addWidget(self.cb_log_filter)
-        self.plugin_log_count_lbl = QLabel("0건")
-        self.plugin_log_count_lbl.setStyleSheet("color: #94a3b8; font-size: 8.8pt;")
-        posts_hdr.addWidget(self.plugin_log_count_lbl)
-        posts_hdr.addStretch(1)
-
-        self.btn_open_post = QPushButton("🌐 원문 열기")
-        self.btn_open_post.clicked.connect(self._open_selected_plugin_post_url)
-        posts_hdr.addWidget(self.btn_open_post)
-
-        self.btn_dl_post = QPushButton("⬇️ 선택한 글 즉시 받기")
-        self.btn_dl_post.setObjectName("primaryBtn")
-        self.btn_dl_post.clicked.connect(self._download_selected_plugin_post)
-        posts_hdr.addWidget(self.btn_dl_post)
-        posts_tab_lay.addLayout(posts_hdr)
-
-        self.plugin_posts_tree = QTreeWidget()
-        self.plugin_posts_tree.setHeaderLabels(["상태", "제목", "결과"])
-        self.plugin_posts_tree.setRootIsDecorated(False)
-        self.plugin_posts_tree.setAlternatingRowColors(True)
-        self.plugin_posts_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.plugin_posts_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.plugin_posts_tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        self.plugin_posts_tree.setColumnWidth(2, 180)
-        self.plugin_posts_tree.itemDoubleClicked.connect(lambda *_: self._open_selected_plugin_post_url())
-        posts_tab_lay.addWidget(self.plugin_posts_tree, 1)
-
-        self.plugin_tabs.addTab(posts_tab, "📋 최근 확인 글 (0)")
+        self.plugin_tabs.addTab(cfg_tab, "⚙️ 상세 설정")
 
         rlay.addWidget(self.plugin_tabs, 1)
         self.plugin_detail_stack.addWidget(detail_page)
@@ -999,6 +1034,129 @@ class SettingsDialog(QDialog):
             elif child.layout() is not None:
                 self._clear_layout(child.layout())
 
+    @staticmethod
+    def _format_countdown(target_ts: float | None) -> str:
+        if not target_ts:
+            return ""
+        rem = int(max(0, round(float(target_ts) - time.time())))
+        if rem <= 0:
+            return "곧 실행"
+        mins, secs = divmod(rem, 60)
+        if mins >= 60:
+            hrs, mins = divmod(mins, 60)
+            return f"{hrs:d}:{mins:02d}:{secs:02d}"
+        return f"{mins:02d}:{secs:02d}"
+
+    def _render_plugin_live_banner(self, st: dict[str, Any]) -> None:
+        health = str(st.get("health") or "paused")
+        prog = st.get("progress") or {}
+        last_st = st.get("last_status") or {}
+        last_ts = st.get("last_check_time")
+        last_str = time.strftime("%H:%M:%S", time.localtime(last_ts)) if last_ts else "아직 없음"
+
+        if health == "checking":
+            p_msg = str(prog.get("message") or "게시판 확인 중...")
+            self.plugin_live_banner.setText(f"🔄 실시간 스캔 중 · {p_msg}")
+            self.plugin_live_banner.setStyleSheet(
+                "background: #172554; border: 1px solid #38bdf8; border-radius: 6px; "
+                "padding: 6px 10px; color: #bae6fd; font-size: 9pt; font-weight: 700;"
+            )
+        elif health == "error":
+            err_msg = str(last_st.get("message") or "오류 발생")
+            self.plugin_live_banner.setText(f"❌ 오류 발생 · {err_msg} (마지막 확인: {last_str})")
+            self.plugin_live_banner.setStyleSheet(
+                "background: #450a0a; border: 1px solid #ef4444; border-radius: 6px; "
+                "padding: 6px 10px; color: #fecaca; font-size: 9pt; font-weight: 700;"
+            )
+        elif health == "active":
+            cd = self._format_countdown(st.get("next_check_time"))
+            cd_txt = f" · 다음 확인까지 {cd}" if cd else ""
+            st_msg = str(last_st.get("message") or "대기 중")
+            self.plugin_live_banner.setText(
+                f"🟢 자동 감시 실행 중{cd_txt} · 마지막 확인: {last_str} ({st_msg})"
+            )
+            self.plugin_live_banner.setStyleSheet(
+                "background: #052e16; border: 1px solid #22c55e; border-radius: 6px; "
+                "padding: 6px 10px; color: #bbf7d0; font-size: 9pt; font-weight: 700;"
+            )
+        else:
+            st_msg = str(last_st.get("message") or "대기 중")
+            self.plugin_live_banner.setText(
+                f"⏸ 자동 감시 꺼짐 · 마지막 확인: {last_str} ({st_msg})"
+            )
+            self.plugin_live_banner.setStyleSheet(
+                "background: #0f172a; border: 1px solid #334155; border-radius: 6px; "
+                "padding: 6px 10px; color: #94a3b8; font-size: 9pt; font-weight: 600;"
+            )
+
+    def _on_plugin_enabled_toggled(self, checked: bool) -> None:
+        if getattr(self, "_syncing_plugin_ui", False):
+            return
+        if not self._selected_plugin_id or self.watcher_plugin_manager is None:
+            return
+        pid = self._selected_plugin_id
+        res = self.watcher_plugin_manager.update_plugin_config(pid, {"enabled": bool(checked)})
+        if res.get("success"):
+            self.chk_plugin_dry_run.setChecked(not checked)
+            self._tick_plugin_live_status()
+        else:
+            QMessageBox.warning(self, "상태 변경 실패", str(res.get("error") or "오류"))
+
+    def _tick_plugin_live_status(self) -> None:
+        if self.watcher_plugin_manager is None:
+            return
+        if not self.isVisible() or self.pages.currentIndex() != 2:
+            return
+        data = self.watcher_plugin_manager.list_plugins()
+        installed: list[dict[str, Any]] = data.get("installed") or []
+        by_id = {p["id"]: p for p in installed}
+        need_full_reload = False
+
+        for i in range(self.plugin_list.count()):
+            li = self.plugin_list.item(i)
+            if li is None:
+                continue
+            pid = str(li.data(Qt.ItemDataRole.UserRole) or "")
+            p = by_id.get(pid)
+            if not p:
+                continue
+            m = p.get("manifest") or {}
+            st = p.get("status") or {}
+            health = str(st.get("health") or "paused")
+            is_chk = bool(st.get("is_checking"))
+            was_chk = self._plugin_was_checking.get(pid, False)
+            self._plugin_was_checking[pid] = is_chk
+            if was_chk and not is_chk and pid == self._selected_plugin_id:
+                need_full_reload = True
+
+            dot = (
+                "🔄"
+                if health == "checking"
+                else "❌"
+                if health == "error"
+                else "🟢"
+                if health == "active"
+                else "⚪"
+            )
+            suffix = ""
+            if health == "checking":
+                suffix = " · 스캔 중"
+            elif health == "active":
+                cd = self._format_countdown(st.get("next_check_time"))
+                if cd:
+                    suffix = f" · {cd}"
+            li.setText(f"{dot} {m.get('name', pid)}{suffix}")
+
+        if need_full_reload:
+            cur_row = self.plugin_list.currentRow()
+            self._plugins_cache = installed
+            if 0 <= cur_row < len(self._plugins_cache):
+                self._on_plugin_selected(cur_row)
+            return
+
+        if self._selected_plugin_id and self._selected_plugin_id in by_id:
+            self._render_plugin_live_banner(by_id[self._selected_plugin_id].get("status") or {})
+
     def _refresh_plugins_list(self) -> None:
         self.plugin_list.clear()
         if self.watcher_plugin_manager is None:
@@ -1012,9 +1170,26 @@ class SettingsDialog(QDialog):
         for i, p in enumerate(self._plugins_cache):
             pid = p["id"]
             m = p.get("manifest") or {}
-            cfg = p.get("config") or {}
-            dot = "🟢" if cfg.get("enabled") else "⚪"
-            item = QListWidgetItem(f"{dot} {m.get('name', pid)} (v{m.get('version', '1.0.0')})")
+            st = p.get("status") or {}
+            health = str(st.get("health") or "paused")
+            self._plugin_was_checking[pid] = bool(st.get("is_checking"))
+            dot = (
+                "🔄"
+                if health == "checking"
+                else "❌"
+                if health == "error"
+                else "🟢"
+                if health == "active"
+                else "⚪"
+            )
+            suffix = ""
+            if health == "checking":
+                suffix = " · 스캔 중"
+            elif health == "active":
+                cd = self._format_countdown(st.get("next_check_time"))
+                if cd:
+                    suffix = f" · {cd}"
+            item = QListWidgetItem(f"{dot} {m.get('name', pid)}{suffix}")
             item.setData(Qt.ItemDataRole.UserRole, pid)
             if m.get("description"):
                 item.setToolTip(str(m["description"]))
@@ -1056,19 +1231,26 @@ class SettingsDialog(QDialog):
             f"{m.get('name', pid)}  v{m.get('version', '1.0.0')}"
         )
         is_enabled = bool(cfg.get("enabled", False))
-        self.chk_plugin_enabled.setChecked(is_enabled)
+        self._syncing_plugin_ui = True
+        try:
+            self.chk_plugin_enabled.setChecked(is_enabled)
+        finally:
+            self._syncing_plugin_ui = False
         self._plugin_field_widgets["enabled"] = self.chk_plugin_enabled
         # 비활성화 상태의 플러그인은 실수 다운로드 방지를 위해 드라이런을 기본 체크
         self.chk_plugin_dry_run.setChecked(not is_enabled)
 
-        status_parts: list[str] = []
-        if m.get("description"):
-            status_parts.append(str(m["description"]))
-        st_msg = str(last_st.get("message") or "대기 중")
-        checked_at = str(last_st.get("checked_at") or "").strip()
-        status_line = f"📌 상태: {st_msg}" + (f" ({checked_at})" if checked_at else "")
-        status_parts.append(status_line)
-        self.plugin_status_lbl.setText("\n".join(status_parts))
+        self._render_plugin_live_banner(st)
+        self.plugin_status_lbl.setText(str(m.get("description") or ""))
+        sc = st.get("summary_counts") or {}
+        self.plugin_summary_chips_lbl.setText(
+            f"최근 기록 요약 · 전체 {sc.get('total', 0)}건   |   "
+            f"✅ 받음 {sc.get('downloaded', 0)}   ·   "
+            f"🚫 필터 제외 {sc.get('filtered', 0)}   ·   "
+            f"📄 링크없음 {sc.get('no_links', 0)}   ·   "
+            f"🧪 미리보기 {sc.get('dry_run', 0)}   ·   "
+            f"❌ 실패 {sc.get('failed', 0)}"
+        )
 
         schema = list(m.get("settings_schema") or [])
         existing_keys = {f.get("key") for f in schema if isinstance(f, dict)}
@@ -1169,12 +1351,19 @@ class SettingsDialog(QDialog):
                 if st_code == "failed"
                 else "📄 미받음"
             )
-            ti = QTreeWidgetItem([badge, str(lg.get("title") or ""), str(lg.get("message") or "")])
+            ti = QTreeWidgetItem(
+                [
+                    badge,
+                    str(lg.get("post_time") or lg.get("time") or ""),
+                    str(lg.get("title") or ""),
+                    str(lg.get("message") or ""),
+                ]
+            )
             ti.setData(0, Qt.ItemDataRole.UserRole, lg)
             if lg.get("url"):
-                ti.setToolTip(1, str(lg["url"]))
+                ti.setToolTip(2, str(lg["url"]))
             self.plugin_posts_tree.addTopLevelItem(ti)
-        self.plugin_tabs.setTabText(1, f"📋 최근 확인 글 ({len(recent_logs)})")
+        self.plugin_tabs.setTabText(0, f"📋 감시 현황 · 최근 글 ({len(recent_logs)})")
         self._apply_plugin_log_filter()
 
     def _save_selected_plugin_config(self) -> None:
@@ -1243,8 +1432,13 @@ class SettingsDialog(QDialog):
             if ti is None:
                 continue
             lg = ti.data(0, Qt.ItemDataRole.UserRole) or {}
-            is_done = lg.get("status") in ("success", "duplicate")
-            hide = (mode == "downloaded" and not is_done) or (mode == "not_downloaded" and is_done)
+            st_code = lg.get("status")
+            is_done = st_code in ("success", "duplicate")
+            hide = (
+                (mode == "downloaded" and not is_done)
+                or (mode == "filtered" and st_code != "filtered")
+                or (mode == "not_downloaded" and is_done)
+            )
             ti.setHidden(hide)
             if not hide:
                 visible += 1

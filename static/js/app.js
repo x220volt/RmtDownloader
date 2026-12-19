@@ -2925,8 +2925,78 @@ function initWatcherPluginsUI() {
   }
 }
 
+let _watcherLiveTickerId = null;
+let _watcherPollCounter = 0;
+
+function _formatWatcherCountdown(targetEpochSec) {
+  if (!targetEpochSec || targetEpochSec <= 0) return '';
+  const rem = Math.max(0, Math.round(targetEpochSec - Date.now() / 1000));
+  if (rem <= 0) return '곧 실행';
+  const hrs = Math.floor(rem / 3600);
+  const mins = Math.floor((rem % 3600) / 60);
+  const secs = rem % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function _ensureWatcherLiveTicker() {
+  if (_watcherLiveTickerId) return;
+  _watcherLiveTickerId = setInterval(async () => {
+    const modal = document.getElementById('settingsModal');
+    const listEl = document.getElementById('watcherPluginsList');
+    if (!modal || !modal.classList.contains('show') || !listEl || listEl.offsetParent === null) {
+      return;
+    }
+    // 1초마다 카운트다운 텍스트만 가볍게 갱신
+    listEl.querySelectorAll('[data-wp-countdown]').forEach((el) => {
+      const ts = Number(el.getAttribute('data-next-ts') || 0);
+      if (ts > 0) {
+        el.textContent = `⏱ ${_formatWatcherCountdown(ts)}`;
+        el.style.display = 'inline';
+      } else {
+        el.style.display = 'none';
+      }
+    });
+    // 3초마다 실시간 스캔 상태/메시지만 비침투적으로 동기화 (입력 중인 폼은 절대 덮어쓰지 않음)
+    _watcherPollCounter += 1;
+    if (_watcherPollCounter % 3 !== 0) return;
+    try {
+      const res = await fetch('/api/watcher-plugins');
+      if (!res.ok) return;
+      const data = await res.json();
+      const installed = Array.isArray(data.installed) ? data.installed : [];
+      for (const p of installed) {
+        const pid = p.id;
+        const st = p.status || {};
+        const lastSt = st.last_status || {};
+        const health = st.health || (st.is_checking ? 'checking' : st.enabled ? 'active' : 'paused');
+        const msgEl = listEl.querySelector(`[data-wp-live-msg="${CSS.escape(pid)}"]`);
+        if (msgEl) {
+          const progMsg = st.progress && st.progress.message ? st.progress.message : '';
+          msgEl.textContent =
+            health === 'checking'
+              ? `🔄 ${progMsg || '게시판 확인 중...'}`
+              : lastSt.message || (st.enabled ? '감시 활성화됨' : '감시 꺼짐');
+        }
+        const cdEl = listEl.querySelector(`[data-wp-countdown="${CSS.escape(pid)}"]`);
+        if (cdEl) {
+          const nextTs = health === 'active' && st.next_check_time ? Number(st.next_check_time) : 0;
+          cdEl.setAttribute('data-next-ts', String(nextTs));
+          if (nextTs > 0) {
+            cdEl.textContent = `⏱ ${_formatWatcherCountdown(nextTs)}`;
+            cdEl.style.display = 'inline';
+          } else {
+            cdEl.style.display = 'none';
+          }
+        }
+      }
+    } catch (e) {}
+  }, 1000);
+}
+
 async function loadWatcherPluginsUI() {
   initWatcherPluginsUI();
+  _ensureWatcherLiveTicker();
   const listEl = document.getElementById('watcherPluginsList');
   const tplListEl = document.getElementById('watcherTemplatesList');
   const tplSelect = document.getElementById('watcherTemplateSelect');
@@ -3048,8 +3118,24 @@ function _renderWatcherPluginCard(item) {
 
   const listParser = (m.list && m.list.parser) || 'html';
   const detailParser = (m.detail && m.detail.parser) || 'html';
-  const badgeColor = st.is_checking ? '#f59e0b' : enabled ? '#10b981' : '#64748b';
-  const statusMsg = lastSt.message || (enabled ? '감시 활성화됨' : '대기 중');
+  const health = st.health || (st.is_checking ? 'checking' : enabled ? 'active' : 'paused');
+  const badgeColor =
+    health === 'checking'
+      ? '#38bdf8'
+      : health === 'error'
+        ? '#ef4444'
+        : health === 'active'
+          ? '#10b981'
+          : '#64748b';
+  const progMsg = st.progress && st.progress.message ? st.progress.message : '';
+  const statusMsg =
+    health === 'checking'
+      ? `🔄 ${progMsg || '게시판 확인 중...'}`
+      : lastSt.message || (enabled ? '감시 활성화됨' : '감시 꺼짐');
+  const nextTs = st.next_check_time ? Number(st.next_check_time) : 0;
+  const cdInitial =
+    health === 'active' && nextTs > 0 ? _formatWatcherCountdown(nextTs) : '';
+  const sc = st.summary_counts || {};
   const isExpanded = _expandedWatcherPluginIds.has(pid);
 
   const fieldsHtml = schema
@@ -3093,10 +3179,11 @@ function _renderWatcherPluginCard(item) {
   const logsHtml = logs.length
     ? `<div style="margin-top:10px;">
          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:5px;">
-           <span style="font-size:0.75rem; font-weight:700; color:#cbd5e1;">📋 최근 감시 게시글 목록 (${logs.length}건)</span>
+           <span style="font-size:0.75rem; font-weight:700; color:#cbd5e1;">📋 최근 감시 게시글 (${logs.length}건 · ✅${sc.downloaded || 0} · 🚫${sc.filtered || 0} · 📄${sc.no_links || 0} · ❌${sc.failed || 0})</span>
            <div style="display:inline-flex; gap:4px;" data-wp-log-filter="${_escapeAttr(pid)}">
              <button type="button" class="btn btn-secondary active" data-log-mode="all" style="font-size:0.68rem; padding:2px 6px;">전체</button>
              <button type="button" class="btn btn-secondary" data-log-mode="downloaded" style="font-size:0.68rem; padding:2px 6px;">✅ 받음</button>
+             <button type="button" class="btn btn-secondary" data-log-mode="filtered" style="font-size:0.68rem; padding:2px 6px;">🚫 필터</button>
              <button type="button" class="btn btn-secondary" data-log-mode="not_downloaded" style="font-size:0.68rem; padding:2px 6px;">📄 미받음</button>
            </div>
          </div>
@@ -3119,7 +3206,7 @@ function _renderWatcherPluginCard(item) {
                const catTag = lg.category
                  ? `<span style="font-size:0.68rem; padding:1px 4px; border-radius:3px; background:rgba(148,163,184,0.16); color:#cbd5e1; margin-right:4px;">${_escapeAttr(lg.category)}</span>`
                  : '';
-               return `<div class="wp-log-row" data-log-downloaded="${isDone ? '1' : '0'}" style="padding:5px 0; border-bottom:1px solid rgba(255,255,255,0.05); display:flex; align-items:center; justify-content:space-between; gap:8px;">
+               return `<div class="wp-log-row" data-log-downloaded="${isDone ? '1' : '0'}" data-log-status="${_escapeAttr(lg.status || '')}" style="padding:5px 0; border-bottom:1px solid rgba(255,255,255,0.05); display:flex; align-items:center; justify-content:space-between; gap:8px;">
                  <div style="min-width:0; flex:1;">
                    <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                      ${badge} ${catTag}<a href="${_escapeAttr(lg.url)}" target="_blank" rel="noopener noreferrer" style="color:#f1f5f9; text-decoration:none;">${_escapeAttr(lg.title)}</a>
@@ -3146,9 +3233,10 @@ function _renderWatcherPluginCard(item) {
               <strong style="color:#fff; font-size:0.88rem;">${_escapeAttr(m.name || pid)}</strong>
             </label>
             <span style="font-size:0.68rem; padding:1px 6px; border-radius:999px; background:rgba(56,189,248,0.15); color:#38bdf8;">v${_escapeAttr(m.version || '1.0.0')}</span>
-            <span style="font-size:0.72rem; color:var(--text-muted); display:inline-flex; align-items:center; gap:5px;">
+            <span style="font-size:0.72rem; color:${health === 'checking' ? '#7dd3fc' : health === 'error' ? '#fca5a5' : 'var(--text-muted)'}; display:inline-flex; align-items:center; gap:5px;">
               <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${badgeColor};"></span>
-              <span>${_escapeAttr(statusMsg)}</span>
+              <span data-wp-live-msg="${_escapeAttr(pid)}">${_escapeAttr(statusMsg)}</span>
+              ${cdInitial ? `<span data-wp-countdown="${_escapeAttr(pid)}" data-next-ts="${nextTs}" style="color:#34d399; font-weight:600; margin-left:4px;">⏱ ${cdInitial}</span>` : `<span data-wp-countdown="${_escapeAttr(pid)}" data-next-ts="0" style="display:none; color:#34d399; font-weight:600; margin-left:4px;"></span>`}
             </span>
           </div>
           <div style="display:flex; gap:5px; align-items:center; flex-shrink:0;">
@@ -3355,7 +3443,14 @@ function _bindWatcherPluginCardEvents(listEl) {
           });
           cardEl.querySelectorAll('.wp-log-row').forEach((row) => {
             const isDone = row.getAttribute('data-log-downloaded') === '1';
-            const show = mode === 'all' || (mode === 'downloaded' ? isDone : !isDone);
+            const stCode = row.getAttribute('data-log-status') || '';
+            const show =
+              mode === 'all' ||
+              (mode === 'downloaded'
+                ? isDone
+                : mode === 'filtered'
+                  ? stCode === 'filtered'
+                  : !isDone);
             row.style.display = show ? 'flex' : 'none';
           });
         });

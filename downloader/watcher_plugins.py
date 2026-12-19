@@ -352,6 +352,8 @@ class PluginWatcherInstance:
 
         self._seen_posts: dict[str, None] = {}
         self._last_check_time: float = 0.0
+        self._next_check_time: float = 0.0
+        self._progress: dict[str, Any] = {}
         self._recent_logs: list[dict[str, Any]] = []
         self._last_checked_post: dict[str, Any] | None = None
         self._last_status: dict[str, Any] = {
@@ -455,21 +457,33 @@ class PluginWatcherInstance:
 
     def _run_loop(self) -> None:
         stop_event = self._stop_event
+        with self._lock:
+            self._next_check_time = time.time() + 4.0
         if stop_event.wait(timeout=4):
+            with self._lock:
+                self._next_check_time = 0.0
             return
         while not stop_event.is_set():
             cfg = self.config_getter()
             if not cfg.get("enabled", False):
+                with self._lock:
+                    self._next_check_time = 0.0
                 if stop_event.wait(timeout=10):
                     break
                 continue
+            with self._lock:
+                self._next_check_time = 0.0
             try:
                 self.check_board(is_manual=False)
             except Exception as e:
                 logger.error("[%s] 감시 루프 오류: %s", self.plugin_id, e, exc_info=True)
             interval = max(30, min(86400, int(cfg.get("interval_sec") or 180)))
+            with self._lock:
+                self._next_check_time = time.time() + interval
             if stop_event.wait(timeout=interval):
                 break
+        with self._lock:
+            self._next_check_time = 0.0
 
     def _build_headers(self, cfg: dict[str, Any], extra: dict[str, Any] | None = None) -> dict[str, str]:
         headers: dict[str, str] = {
@@ -936,15 +950,25 @@ class PluginWatcherInstance:
             only_downloadable=bool(detail_cfg.get("only_downloadable", True)),
         )
 
-    def _matches_keywords(self, title: str, cfg: dict[str, Any], category: str = "") -> bool:
+    def _check_keyword_filter(
+        self, title: str, cfg: dict[str, Any], category: str = ""
+    ) -> tuple[bool, str]:
+        """키워드 화이트/블랙리스트 일치 여부와 구체적 제외 사유를 반환합니다."""
         haystack = f"{category} {title}".strip().lower()
         inc = _split_keywords(cfg.get("include_keywords"))
         exc = _split_keywords(cfg.get("exclude_keywords"))
-        if exc and any(k in haystack for k in exc):
-            return False
+        if exc:
+            for k in exc:
+                if k in haystack:
+                    return False, f"제외 키워드('{k}') 일치"
         if inc and not any(k in haystack for k in inc):
-            return False
-        return True
+            preview = ", ".join(inc[:4]) + ("…" if len(inc) > 4 else "")
+            return False, f"포함 키워드 미포함 ({preview})"
+        return True, ""
+
+    def _matches_keywords(self, title: str, cfg: dict[str, Any], category: str = "") -> bool:
+        ok, _reason = self._check_keyword_filter(title, cfg, category=category)
+        return ok
 
     def check_board(self, is_manual: bool = False, dry_run: bool = False) -> dict[str, Any]:
         """게시판을 확인하여 새 글의 다운로드 링크를 자동으로 큐에 등록합니다.
@@ -956,6 +980,12 @@ class PluginWatcherInstance:
             if self._is_checking:
                 return {"success": False, "message": "이미 확인 작업이 진행 중입니다."}
             self._is_checking = True
+            self._progress = {
+                "phase": "fetching_list",
+                "current": 0,
+                "total": 0,
+                "message": "게시판 목록 불러오는 중...",
+            }
 
         try:
             cfg = self.config_getter()
@@ -1060,25 +1090,38 @@ class PluginWatcherInstance:
             )
 
             # 오래된 새 글부터 순서대로 처리하여 기준점이 최신 글에 정확히 멈추도록 함
-            for post in reversed(new_posts):
+            total_new = len(new_posts)
+            for idx_post, post in enumerate(reversed(new_posts), start=1):
                 post_id = post["id"]
                 post_title = post["title"]
                 post_url = post["url"]
                 check_time_str = time.strftime("%H:%M:%S")
+                with self._lock:
+                    self._progress = {
+                        "phase": "scanning_posts",
+                        "current": idx_post,
+                        "total": total_new,
+                        "post_title": post_title,
+                        "message": f"새 글 {idx_post}/{total_new} 분석 중: {post_title[:36]}",
+                    }
 
-                if not self._matches_keywords(post_title, cfg, category=str(post.get("category") or "")):
+                kw_ok, kw_reason = self._check_keyword_filter(
+                    post_title, cfg, category=str(post.get("category") or "")
+                )
+                if not kw_ok:
+                    filter_msg = (
+                        f"🧪 [드라이런] {kw_reason}" if dry_run else kw_reason
+                    )
                     self._add_log(
                         {
                             "id": post_id,
                             "title": post_title,
                             "url": post_url,
+                            "category": post.get("category", ""),
+                            "post_time": post.get("post_time", ""),
                             "status": "filtered",
                             "links_count": 0,
-                            "message": (
-                                "🧪 [드라이런] 키워드 필터 제외"
-                                if dry_run
-                                else "키워드 필터 조건에 의해 건너뜀"
-                            ),
+                            "message": filter_msg,
                             "time": check_time_str,
                         }
                     )
@@ -1093,7 +1136,7 @@ class PluginWatcherInstance:
                                 "post_time": post.get("post_time", ""),
                                 "checked_at": check_time_str,
                                 "status": "filtered",
-                                "message": "키워드 필터 제외",
+                                "message": kw_reason,
                             }
                             self._save_state()
                     continue
@@ -1261,6 +1304,7 @@ class PluginWatcherInstance:
         finally:
             with self._lock:
                 self._is_checking = False
+                self._progress = {}
 
     def reset_watermark(self, rescan_latest: bool = False) -> dict[str, Any]:
         """감시 기준점을 재설정하거나 최신 글 1개를 다시 스캔합니다."""
@@ -1461,17 +1505,42 @@ class PluginWatcherInstance:
 
     def get_status(self) -> dict[str, Any]:
         cfg = self.config_getter()
+        enabled = bool(cfg.get("enabled", False))
+        interval_sec = max(30, min(86400, int(cfg.get("interval_sec") or 180)))
         with self._lock:
+            recent = list(reversed(self._recent_logs[-25:]))
+            last_st = copy.deepcopy(self._last_status)
+            if self._is_checking:
+                health = "checking"
+            elif (last_st or {}).get("status") == "error":
+                health = "error"
+            elif enabled and self._running:
+                health = "active"
+            else:
+                health = "paused"
+            summary_counts = {
+                "total": len(recent),
+                "downloaded": sum(1 for lg in recent if lg.get("status") in ("success", "duplicate")),
+                "filtered": sum(1 for lg in recent if lg.get("status") == "filtered"),
+                "dry_run": sum(1 for lg in recent if lg.get("status") == "dry_run"),
+                "failed": sum(1 for lg in recent if lg.get("status") == "failed"),
+                "no_links": sum(1 for lg in recent if lg.get("status") in ("no_links", "seeded", "")),
+            }
             return {
                 "plugin_id": self.plugin_id,
-                "enabled": bool(cfg.get("enabled", False)),
+                "enabled": enabled,
                 "running": self._running,
                 "is_checking": self._is_checking,
+                "health": health,
+                "interval_sec": interval_sec,
+                "next_check_time": self._next_check_time or None,
+                "progress": copy.deepcopy(self._progress),
+                "summary_counts": summary_counts,
                 "seen_posts_count": len(self._seen_posts),
                 "last_check_time": self._last_check_time or None,
                 "last_checked_post": copy.deepcopy(self._last_checked_post),
-                "last_status": copy.deepcopy(self._last_status),
-                "recent_logs": list(reversed(self._recent_logs[-25:])),
+                "last_status": last_st,
+                "recent_logs": recent,
             }
 
 

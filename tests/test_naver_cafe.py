@@ -238,6 +238,42 @@ class TestNaverCafeResolver(unittest.TestCase):
             finally:
                 dm.stop()
 
+    @patch("downloader.resolvers.naver_cafe.requests.Session")
+    def test_resolve_skips_internal_cafe_article_links_in_body_extra_jobs(
+        self, mock_session_cls
+    ):
+        """본문에 다른 네이버 카페 게시글(리뷰/양식 등) 링크가 있어도 extra_jobs로 오탐하지 않아야 합니다."""
+        mock_sess = mock_session_cls.return_value.__enter__.return_value
+
+        attach_url = "https://downapi.cafe.naver.com/v1.0/cafes/article/file/abc/download"
+        review_link = "https://cafe.naver.com/hansicgu/39887"
+        mock_api_resp = MagicMock()
+        mock_api_resp.status_code = 200
+        mock_api_resp.json.return_value = {
+            "result": {
+                "article": {
+                    "subject": "[SFC] 로맨싱 사가 2 v0.9.1A",
+                    "contentHtml": f'<p>리뷰 참고: <a href="{review_link}">{review_link}</a></p>',
+                },
+                "attaches": [
+                    {
+                        "type": "F",
+                        "fullName": "Romancing_SaGa2_KO.xdelta",
+                        "url": attach_url,
+                        "size": 650000,
+                    }
+                ],
+            }
+        }
+        mock_sess.get.return_value = mock_api_resp
+
+        res = self.resolver.resolve(
+            "https://cafe.naver.com/ca-fe/cafes/12345/articles/38365",
+            options={"cookies": "NID_AUT=test"},
+        )
+        self.assertEqual(res["url"], attach_url)
+        self.assertEqual(res.get("extra_jobs") or [], [])
+
 
 if __name__ == "__main__":
     unittest.main()
