@@ -178,11 +178,17 @@ def parse_aria2_summary_line(line: str) -> Optional[dict]:
 
     speed_str = "0B"
     eta_str = ""
+    connections: Optional[int] = None
     for p in parts[2:]:
         if p.startswith("DL:"):
             speed_str = p[3:]
         elif p.startswith("ETA:"):
             eta_str = p[4:]
+        elif p.startswith("CN:"):
+            try:
+                connections = int(p[3:])
+            except ValueError:
+                pass
 
     return {
         "dl_bytes": parse_bytes_string(dl_str),
@@ -190,6 +196,7 @@ def parse_aria2_summary_line(line: str) -> Optional[dict]:
         "progress": pct,
         "speed_bps": float(parse_bytes_string(speed_str)),
         "eta_seconds": parse_eta_string(eta_str),
+        "connections": connections,
     }
 
 

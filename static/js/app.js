@@ -936,6 +936,7 @@ function createJobCard(job) {
            id="prog-fill-${jobIdAttr}" 
            style="width: ${progressPercent}%"></div>
     </div>
+    <div class="transfer-split-wrap" id="transfer-split-${jobIdAttr}">${renderTransferSplitHtml(job.status, job.transfer_info)}</div>
 
     <div class="job-meta">
       <div class="job-meta-left">
@@ -1134,6 +1135,7 @@ function createGroupJobCard(group) {
             <div class="progress-bar-fill ${child.status === 'resolving' ? 'indeterminate' : ''} ${child.status}"
                  id="prog-fill-${child.id}" style="width: ${cProg}%"></div>
           </div>
+          <div class="transfer-split-wrap compact" id="transfer-split-${child.id}">${renderTransferSplitHtml(child.status, child.transfer_info)}</div>
           <div class="job-group-child-meta">
             <div class="job-group-child-meta-left">
               <span class="job-status-badge compact ${cBadge.className}" id="status-badge-${child.id}">${cBadge.text}</span>
@@ -1213,6 +1215,34 @@ function createGroupJobCard(group) {
   return card;
 }
 
+function renderTransferSplitHtml(status, transferInfo) {
+  if (status !== 'downloading' || !transferInfo || typeof transferInfo !== 'object') {
+    return '';
+  }
+  const engine = String(transferInfo.engine || '').toLowerCase();
+  const split = Number(transferInfo.split || 1);
+  const conns = Number(transferInfo.connections || 0);
+  const pieceMap = Array.isArray(transferInfo.piece_map) ? transferInfo.piece_map : null;
+
+  let badge = '';
+  if (engine === 'aria2') {
+    const connTxt = conns > 0 ? ` · 활성 ${conns}연결` : '';
+    badge = `<span class="transfer-split-badge aria2" title="aria2c 고속 분할 다운로드">⚡ aria2 ${split}분할${connTxt}</span>`;
+  } else if (engine === 'http') {
+    badge = `<span class="transfer-split-badge http" title="표준 HTTP 단일 스트림 다운로드">🌐 HTTP 단일</span>`;
+  }
+
+  let mapHtml = '';
+  if (pieceMap && pieceMap.length > 0) {
+    const cells = pieceMap
+      .map((v) => `<span class="pm-cell pm-${v === 2 ? 2 : v === 1 ? 1 : 0}"></span>`)
+      .join('');
+    mapHtml = `<div class="piece-map-bar" title="분할 조각 진행 맵 (초록: 완료 · 하늘: 수신 중 · 어두움: 대기)">${cells}</div>`;
+  }
+  if (!badge && !mapHtml) return '';
+  return `<div class="transfer-split-row">${badge}${mapHtml}</div>`;
+}
+
 function updateJobCard(job) {
   renderJobs();
 }
@@ -1244,6 +1274,14 @@ function updateJobProgressOnly(data) {
   }
   if (eta) {
     eta.textContent = data.eta_str ? `남음: ${data.eta_str}` : '';
+  }
+  const splitWrap = document.getElementById(`transfer-split-${data.id}`);
+  if (splitWrap && data.transfer_info !== undefined) {
+    splitWrap.innerHTML = renderTransferSplitHtml('downloading', data.transfer_info);
+  }
+  const existingJob = jobsMap.get(data.id);
+  if (existingJob && data.transfer_info !== undefined) {
+    existingJob.transfer_info = data.transfer_info;
   }
 
   // 소속 다중 파일 그룹 카드의 합산 진행률/용량/속도도 제자리(in-place) 갱신

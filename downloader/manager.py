@@ -214,6 +214,7 @@ class DownloadJob:
         self.speed_str = "0 KB/s"
         self.eta_seconds: Optional[int | float] = None
         self.eta_str = "--:--"
+        self.transfer_info: Optional[dict] = None
 
         # 자동/수동 다운로드 구분 (is_auto: True -> 자동, False -> 수동)
         self.is_auto: bool = bool(self.options.get("is_auto", False))
@@ -259,6 +260,7 @@ class DownloadJob:
             "file_path": self.file_path,
             "download_dir": self.download_dir,
             "error_message": self.error_message,
+            "transfer_info": self.transfer_info,
             "source_title": self.source_title,
             "source_url": self.source_url,
             "referer": self.referer,
@@ -1265,7 +1267,12 @@ class DownloadManager:
         """작업별 진행률 업데이트 콜백 함수를 생성합니다."""
 
         def on_progress(
-            downloaded_bytes, total_bytes, speed_bps, progress, eta_seconds
+            downloaded_bytes,
+            total_bytes,
+            speed_bps,
+            progress,
+            eta_seconds,
+            transfer_info=None,
         ):
             if job is None:
                 return
@@ -1287,6 +1294,8 @@ class DownloadManager:
                 job.progress = progress
                 job.eta_seconds = eta_seconds
                 job.eta_str = format_eta(eta_seconds)
+                if isinstance(transfer_info, dict):
+                    job.transfer_info = transfer_info
 
                 now = time.time()
                 last_log = getattr(job, "_last_log_time", 0.0)
@@ -1323,6 +1332,7 @@ class DownloadManager:
                     "speed_str": job.speed_str,
                     "progress": round(progress, 1),
                     "eta_str": job.eta_str,
+                    "transfer_info": job.transfer_info,
                 },
             )
 

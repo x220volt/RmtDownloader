@@ -757,9 +757,13 @@ class DownloadTask:
                         if is_partial and content_range is not None
                         else total_bytes
                     )
+                    from collections import deque
+
                     last_report_time = time.time()
                     speed_calc_start = last_report_time
-                    bytes_since_calc = 0
+                    speed_samples: deque[tuple[float, int]] = deque(
+                        [(last_report_time, downloaded_bytes)]
+                    )
                     current_speed = 0.0
 
                     with open(part_path, file_mode) as f:
@@ -814,14 +818,27 @@ class DownloadTask:
                                 raise ValueError("Download response exceeds declared length")
                             f.write(chunk)
                             downloaded_bytes += chunk_len
-                            bytes_since_calc += chunk_len
 
                             now = time.time()
                             elapsed = now - speed_calc_start
                             if elapsed >= 0.5:
-                                current_speed = bytes_since_calc / elapsed
+                                speed_samples.append((now, downloaded_bytes))
+                                # 최근 6초 슬라이딩 윈도우 유지 (최소 2개 샘플 보존)
+                                while (
+                                    len(speed_samples) > 2
+                                    and (now - speed_samples[0][0]) > 6.0
+                                ):
+                                    speed_samples.popleft()
+                                win_elapsed = now - speed_samples[0][0]
+                                win_bytes = downloaded_bytes - speed_samples[0][1]
+                                if win_elapsed > 0:
+                                    win_speed = max(0.0, win_bytes / win_elapsed)
+                                    current_speed = (
+                                        win_speed
+                                        if current_speed <= 0.0
+                                        else (0.35 * win_speed + 0.65 * current_speed)
+                                    )
                                 speed_calc_start = now
-                                bytes_since_calc = 0
 
                             if now - last_report_time >= 0.3:
                                 last_report_time = now
@@ -842,6 +859,12 @@ class DownloadTask:
                                         speed_bps=current_speed,
                                         progress=percent,
                                         eta_seconds=remaining_sec,
+                                        transfer_info={
+                                            "engine": "http",
+                                            "split": 1,
+                                            "connections": 1,
+                                            "piece_map": None,
+                                        },
                                     )
 
                     if self._is_stopped:

@@ -4,6 +4,15 @@
 
 ---
 
+## [v0.4.8] - 2026-12-19
+- **📊 실시간 분할 다운로드 연결 배지 & IDM 스타일 32칸 조각 진행 맵 추가 (`downloader/aria2_http_engine.py`, `downloader/torrent_engine.py`, `downloader/manager.py`, `static/js/app.js`, `static/css/style.css`, `desktop_gui.py`)**:
+  - `aria2c` 출력의 활성 분할 연결 수(`CN:N`)와 `.aria2` 컨트롤 파일 바이너리 비트필드(완료·수신 중·대기 조각)를 32칸 배열로 파싱해 SSE(`job_progress`) 및 API로 실시간 전달.
+  - 웹 대시보드와 로컬 데스크톱 GUI 모두에서 **`⚡ aria2 N분할 · 활성 N연결`** / **`🌐 HTTP 단일`** 배지와 **32칸 IDM 스타일 조각 진행 맵**을 실시간 시각화.
+- **📈 다운로드 속도·남은 시간(ETA) 6초 이동평균(EMA) 스무딩 적용 (`downloader/engine.py`)**:
+  - 기존 0.5초 순간 속도 계산으로 인해 TCP/디스크 버퍼 타이밍에 따라 표시 속도와 남은 시간이 크게 출렁이던 현상을 개선하여, 최근 6초 슬라이딩 윈도우 + EMA 스무딩으로 안정적으로 표시되도록 수정.
+
+---
+
 ## [v0.4.7] - 2026-12-19
 - **📊 자동화 감시 실시간 진행 상태 · 다음 확인 카운트다운 · 상세 제외 사유 강화 (`downloader/watcher_plugins.py`, `desktop_gui.py`, `static/js/app.js`)**:
   - 백엔드에 다음 자동 확인 시각(`next_check_time`), 실시간 스캔 진행률(`progress`: `새 글 N/M 분석 중`), 구체적 키워드 필터 제외 사유(`제외 키워드('...') 일치` / `포함 키워드 미포함`), 상태 요약(`health`, `summary_counts`) 추가.

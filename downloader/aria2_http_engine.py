@@ -2,10 +2,13 @@
 
 import collections
 import logging
+import math
 import os
 import re
+import struct
 import subprocess
 import threading
+import time
 import uuid
 from typing import Any, Callable, Mapping, Optional
 
@@ -17,6 +20,86 @@ from .callbacks import safe_callback
 from .process_utils import reap_process
 
 logger = logging.getLogger(__name__)
+
+
+def parse_aria2_control_bitfield(data: bytes, buckets: int = 32) -> Optional[list[int]]:
+    """aria2 v1 컨트롤 파일(.aria2) 바이너리에서 조각 완료 상태 비트필드를 추출해 N개 버킷(0=대기, 1=진행중, 2=완료)으로 축약합니다."""
+    if not data or len(data) < 30 or buckets <= 0:
+        return None
+    try:
+        offset = 0
+        version, _ext, info_hash_len = struct.unpack_from(">HII", data, offset)
+        offset += 10
+        if version != 1 or info_hash_len > 1024:
+            return None
+        offset += info_hash_len
+        if offset + 20 > len(data):
+            return None
+        piece_length, total_length, _upload_length, bitfield_len = struct.unpack_from(
+            ">IQII", data, offset
+        )
+        offset += 20
+        if piece_length <= 0 or total_length <= 0 or bitfield_len <= 0:
+            return None
+        if offset + bitfield_len > len(data):
+            return None
+        bitfield = data[offset : offset + bitfield_len]
+        offset += bitfield_len
+
+        num_pieces = max(1, math.ceil(total_length / piece_length))
+        max_bits = bitfield_len * 8
+        if num_pieces > max_bits:
+            num_pieces = max_bits
+
+        in_flight: set[int] = set()
+        if offset + 4 <= len(data):
+            (num_in_flight,) = struct.unpack_from(">I", data, offset)
+            offset += 4
+            for _ in range(min(num_in_flight, 4096)):
+                if offset + 12 > len(data):
+                    break
+                p_idx, _p_len, sub_bf_len = struct.unpack_from(">III", data, offset)
+                offset += 12 + sub_bf_len
+                if 0 <= p_idx < num_pieces:
+                    in_flight.add(p_idx)
+
+        result: list[int] = []
+        for b in range(buckets):
+            start_p = (b * num_pieces) // buckets
+            end_p = max(start_p + 1, ((b + 1) * num_pieces) // buckets)
+            end_p = min(end_p, num_pieces)
+            done_cnt = 0
+            active_cnt = 0
+            span = end_p - start_p
+            for p_idx in range(start_p, end_p):
+                if bitfield[p_idx >> 3] & (0x80 >> (p_idx & 7)):
+                    done_cnt += 1
+                elif p_idx in in_flight:
+                    active_cnt += 1
+            if done_cnt == span:
+                result.append(2)
+            elif done_cnt > 0 or active_cnt > 0:
+                result.append(1)
+            else:
+                result.append(0)
+        return result
+    except Exception:
+        return None
+
+
+def read_aria2_piece_map(work_dir: str, buckets: int = 32) -> Optional[list[int]]:
+    """작업 디렉터리 내 .aria2 컨트롤 파일을 안전하게 읽어 분할 조각 맵을 반환합니다."""
+    if not work_dir or not os.path.isdir(work_dir):
+        return None
+    try:
+        for entry in os.scandir(work_dir):
+            if entry.is_file(follow_symlinks=False) and entry.name.endswith(".aria2"):
+                with open(entry.path, "rb") as f:
+                    raw = f.read(1024 * 1024)
+                return parse_aria2_control_bitfield(raw, buckets=buckets)
+    except OSError:
+        return None
+    return None
 
 
 class Aria2HttpDownloadTask:
@@ -131,6 +214,7 @@ class Aria2HttpDownloadTask:
             f"--max-connection-per-server={self.split}",
             "--min-split-size=1M",
             "--stream-piece-selector=default",
+            "--auto-save-interval=2",
             f"--user-agent={DEFAULT_USER_AGENT}",
             "--check-certificate=false",
             "--disable-ipv6=true",
@@ -208,6 +292,8 @@ class Aria2HttpDownloadTask:
         proc_stdout = self._process.stdout
         last_dl_bytes = 0
         last_tot_bytes = 0
+        last_piece_map_at = 0.0
+        last_piece_map: Optional[list[int]] = None
         recent_lines = collections.deque(maxlen=15)
 
         readline_func = getattr(proc_stdout, "readline", None)
@@ -266,6 +352,13 @@ class Aria2HttpDownloadTask:
                     elif pct is None:
                         pct = 0.0
 
+                    now_pm = time.monotonic()
+                    if now_pm - last_piece_map_at >= 1.5:
+                        last_piece_map_at = now_pm
+                        pm = read_aria2_piece_map(self._work_dir, buckets=32)
+                        if pm is not None:
+                            last_piece_map = pm
+
                     if self.progress_callback:
                         self.progress_callback(
                             downloaded_bytes=last_dl_bytes,
@@ -273,6 +366,12 @@ class Aria2HttpDownloadTask:
                             speed_bps=parsed["speed_bps"],
                             progress=pct,
                             eta_seconds=parsed["eta_seconds"],
+                            transfer_info={
+                                "engine": "aria2",
+                                "split": self.split,
+                                "connections": parsed.get("connections") or 0,
+                                "piece_map": last_piece_map,
+                            },
                         )
 
             try:

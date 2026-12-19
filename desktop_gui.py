@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QIcon, QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -1626,6 +1626,49 @@ class SettingsDialog(QDialog):
         threading.Thread(target=_worker, daemon=True).start()
 
 
+class PieceMapBar(QWidget):
+    """aria2 분할 다운로드의 32칸 조각 완료 비트필드를 IDM 스타일 블록 바로 렌더링합니다."""
+
+    def __init__(self, piece_map: list[int], parent: QWidget | None = None):
+        super().__init__(parent)
+        self._piece_map = piece_map
+        self.setFixedHeight(7)
+        self.setToolTip("분할 조각 진행 맵 (초록: 완료 · 하늘: 수신 중 · 어두움: 대기)")
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        if not self._piece_map:
+            return
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#0f172a"))
+        n = len(self._piece_map)
+        w = max(1, self.width() - 2)
+        h = max(1, self.height() - 2)
+        cell_w = w / n
+        colors = (QColor("#1e293b"), QColor("#38bdf8"), QColor("#10b981"))
+        for i, val in enumerate(self._piece_map):
+            x = int(1 + i * cell_w)
+            cw = max(1, int(cell_w) - 1)
+            c = colors[2 if val == 2 else (1 if val == 1 else 0)]
+            painter.fillRect(x, 1, cw, h, c)
+        painter.end()
+
+
+def _format_transfer_badge(j: dict[str, Any]) -> str:
+    if j.get("status") != "downloading":
+        return ""
+    ti = j.get("transfer_info")
+    if not isinstance(ti, dict):
+        return ""
+    eng = str(ti.get("engine") or "").lower()
+    if eng == "aria2":
+        split = int(ti.get("split") or 1)
+        conns = int(ti.get("connections") or 0)
+        return f"⚡{split}분할({conns})" if conns > 0 else f"⚡{split}분할"
+    if eng == "http":
+        return "🌐단일"
+    return ""
+
+
 class RemoteDownloaderWindow(QMainWindow):
     """순수 PyQt6 네이티브 메인 데스크톱 윈도우."""
 
@@ -2172,8 +2215,11 @@ class RemoteDownloaderWindow(QMainWindow):
         dl_b = int(j.get("downloaded_bytes") or 0)
         tot_b = int(j.get("total_bytes") or 0)
         size_str = f"{format_bytes(dl_b)} / {format_bytes(tot_b)}" if tot_b > 0 else format_bytes(dl_b)
+        t_badge = _format_transfer_badge(j)
         speed_eta = (
-            f"{j.get('speed_str') or ''} · {j.get('eta_str') or ''}".strip(" ·")
+            " · ".join(
+                p for p in (t_badge, str(j.get("speed_str") or ""), str(j.get("eta_str") or "")) if p
+            )
             if j.get("status") == "downloading"
             else str(j.get("error_message") or "")[:60]
         )
@@ -2199,7 +2245,18 @@ class RemoteDownloaderWindow(QMainWindow):
             pb.setStyleSheet("QProgressBar::chunk { background-color: #ef4444; }")
         elif st == "paused":
             pb.setStyleSheet("QProgressBar::chunk { background-color: #f59e0b; }")
-        self.jobs_tree.setItemWidget(item, 2, pb)
+        ti = j.get("transfer_info") if isinstance(j.get("transfer_info"), dict) else None
+        pm = ti.get("piece_map") if (ti and st == "downloading") else None
+        if isinstance(pm, list) and pm:
+            box = QWidget()
+            blay = QVBoxLayout(box)
+            blay.setContentsMargins(0, 1, 0, 1)
+            blay.setSpacing(2)
+            blay.addWidget(pb)
+            blay.addWidget(PieceMapBar(pm, box))
+            self.jobs_tree.setItemWidget(item, 2, box)
+        else:
+            self.jobs_tree.setItemWidget(item, 2, pb)
 
     # --- 작업 제어 액션 ---
     def _selected_job_dicts(self) -> list[dict[str, Any]]:

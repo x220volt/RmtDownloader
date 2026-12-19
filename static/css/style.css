@@ -3103,3 +3103,79 @@ body {
   border-color: rgba(251, 191, 36, 0.85);
   background: rgba(245, 158, 11, 0.3);
 }
+
+
+/* ==========================================
+   실시간 분할 다운로드 배지 & IDM 스타일 조각 진행 맵
+   ========================================== */
+.transfer-split-wrap:empty {
+  display: none;
+}
+
+.transfer-split-wrap {
+  margin-top: 5px;
+}
+
+.transfer-split-wrap.compact {
+  margin-top: 4px;
+}
+
+.transfer-split-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.transfer-split-badge {
+  font-size: 0.69rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.transfer-split-badge.aria2 {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.transfer-split-badge.http {
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #94a3b8;
+}
+
+.piece-map-bar {
+  flex: 1;
+  min-width: 120px;
+  height: 7px;
+  display: grid;
+  grid-template-columns: repeat(32, minmax(0, 1fr));
+  gap: 1px;
+  padding: 1px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(51, 65, 85, 0.7);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.pm-cell {
+  display: block;
+  height: 100%;
+  border-radius: 1px;
+}
+
+.pm-cell.pm-0 {
+  background: rgba(30, 41, 59, 0.9);
+}
+
+.pm-cell.pm-1 {
+  background: #38bdf8;
+}
+
+.pm-cell.pm-2 {
+  background: #10b981;
+}
