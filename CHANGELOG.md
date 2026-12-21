@@ -4,6 +4,14 @@
 
 ---
 
+## [v0.4.9] - 2026-12-21
+- **📸 원본 페이지 캡처 진행 상태 실시간 표시 (`downloader/manager.py`, `static/js/app.js`, `static/css/style.css`, `desktop_gui.py`)**:
+  - 빠른 다운로드가 먼저 완료된 뒤 백그라운드에서 실행되는 원본 웹페이지 전체 캡처 상태를 `capture_status`(`capturing` / `done` / `failed`)로 추적하고 SSE(`job_updated`)로 즉시 브로드캐스트.
+  - 웹 대시보드(단일 카드·다중 파일 그룹 헤더·하위 파일 행)와 로컬 PyQt6 데스크톱 GUI 모두에서 **`📸 캡처 중...`** / **`📸 캡처 완료`** / **`📸 캡처 실패`**(실패 사유 툴팁 포함)를 실시간 표시.
+  - 캡처 상태를 작업 저장소(`jobs.json`)에 영속화하고, 실패한 캡처가 있는 작업을 재시도할 때 캡처도 함께 다시 수행되도록 개선.
+
+---
+
 ## [v0.4.8] - 2026-12-19
 - **📊 실시간 분할 다운로드 연결 배지 & IDM 스타일 32칸 조각 진행 맵 추가 (`downloader/aria2_http_engine.py`, `downloader/torrent_engine.py`, `downloader/manager.py`, `static/js/app.js`, `static/css/style.css`, `desktop_gui.py`)**:
   - `aria2c` 출력의 활성 분할 연결 수(`CN:N`)와 `.aria2` 컨트롤 파일 바이너리 비트필드(완료·수신 중·대기 조각)를 32칸 배열로 파싱해 SSE(`job_progress`) 및 API로 실시간 전달.

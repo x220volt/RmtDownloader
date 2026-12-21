@@ -2137,7 +2137,7 @@ class RemoteDownloaderWindow(QMainWindow):
 
         # 변경 감지 시그니처 (깜빡임 방지)
         sig = "|".join(
-            f"{j.get('id')}:{j.get('status')}:{int(float(j.get('progress') or 0))}:{j.get('downloaded_bytes')}:{j.get('speed_str')}:{j.get('error_message')}"
+            f"{j.get('id')}:{j.get('status')}:{int(float(j.get('progress') or 0))}:{j.get('downloaded_bytes')}:{j.get('speed_str')}:{j.get('error_message')}:{j.get('capture_status')}"
             for j in filtered
         )
         if not force and sig == self._last_render_signature:
@@ -2180,10 +2180,18 @@ class RemoteDownloaderWindow(QMainWindow):
                 pct = (dl_bytes / tot_bytes * 100.0) if tot_bytes > 0 else (done_m / len(members) * 100.0)
                 g_speed = sum(float(m.get("speed_bps") or 0) for m in members if m.get("status") == "downloading")
                 title = str(primary.get("source_title") or primary.get("filename") or gid)
+                g_cap_suffix = ""
+                g_cap_statuses = [str(m.get("capture_status") or "").strip().lower() for m in members]
+                if "capturing" in g_cap_statuses:
+                    g_cap_suffix = " · 📸 캡처 중..."
+                elif "done" in g_cap_statuses:
+                    g_cap_suffix = " · 📸 캡처 완료"
+                elif "failed" in g_cap_statuses:
+                    g_cap_suffix = " · 📸 캡처 실패"
                 g_item = QTreeWidgetItem(
                     [
                         f"📂 {title} ({len(members)}개 파일)",
-                        f"{done_m}/{len(members)} 완료",
+                        f"{done_m}/{len(members)} 완료{g_cap_suffix}",
                         "",
                         f"{format_bytes(dl_bytes)} / {format_bytes(tot_bytes)}" if tot_bytes else f"{format_bytes(dl_bytes)}",
                         f"{format_bytes(int(g_speed))}/s" if g_speed > 0 else "-",
@@ -2208,6 +2216,13 @@ class RemoteDownloaderWindow(QMainWindow):
 
     def _make_job_tree_item(self, j: dict[str, Any]) -> QTreeWidgetItem:
         st_label, st_color = _status_korean(str(j.get("status") or ""), j)
+        cap_st = str(j.get("capture_status") or "").strip().lower()
+        if cap_st == "capturing":
+            st_label = f"{st_label} · 📸 캡처 중..."
+        elif cap_st == "done":
+            st_label = f"{st_label} · 📸 캡처 완료"
+        elif cap_st == "failed":
+            st_label = f"{st_label} · 📸 캡처 실패"
         fname = str(j.get("filename") or j.get("original_url") or "알 수 없음")
         src = str(j.get("source_title") or "").strip()
         prefix = "🤖 " if j.get("is_auto") else ""
@@ -2227,6 +2242,8 @@ class RemoteDownloaderWindow(QMainWindow):
             [disp, st_label, "", size_str, speed_eta, str(j.get("service_name") or "")]
         )
         ti.setForeground(1, QColor(st_color))
+        if cap_st == "failed" and j.get("capture_error"):
+            ti.setToolTip(1, f"페이지 캡처 실패: {j.get('capture_error')}")
         if j.get("error_message"):
             ti.setToolTip(0, str(j["error_message"]))
             ti.setToolTip(4, str(j["error_message"]))

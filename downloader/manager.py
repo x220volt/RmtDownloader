@@ -215,6 +215,9 @@ class DownloadJob:
         self.eta_seconds: Optional[int | float] = None
         self.eta_str = "--:--"
         self.transfer_info: Optional[dict] = None
+        # 원본 페이지 캡처 상태 ("" | "capturing" | "done" | "failed")
+        self.capture_status: str = ""
+        self.capture_error: str = ""
 
         # 자동/수동 다운로드 구분 (is_auto: True -> 자동, False -> 수동)
         self.is_auto: bool = bool(self.options.get("is_auto", False))
@@ -261,6 +264,8 @@ class DownloadJob:
             "download_dir": self.download_dir,
             "error_message": self.error_message,
             "transfer_info": self.transfer_info,
+            "capture_status": self.capture_status,
+            "capture_error": self.capture_error,
             "source_title": self.source_title,
             "source_url": self.source_url,
             "referer": self.referer,
@@ -319,6 +324,8 @@ class DownloadJob:
             "source_url": self.source_url or "",
             "retry_count": self.retry_count or 0,
             "max_retries": self.max_retries or 3,
+            "capture_status": self.capture_status or "",
+            "capture_error": self.capture_error or "",
         }
 
     @classmethod
@@ -368,6 +375,13 @@ class DownloadJob:
         job.source_url = data.get("source_url", "")
         job.retry_count = data.get("retry_count", 0)
         job.max_retries = data.get("max_retries", 3)
+        raw_cap = data.get("capture_status")
+        if isinstance(raw_cap, str) and raw_cap in ("done", "failed"):
+            job.capture_status = raw_cap
+        else:
+            job.capture_status = ""
+        raw_cap_err = data.get("capture_error")
+        job.capture_error = raw_cap_err if isinstance(raw_cap_err, str) else ""
         return job
 
 
@@ -1122,6 +1136,10 @@ class DownloadManager:
             job.options = _strip_legacy_settings_snapshot(job.options)
             job.options.pop("_fallback_proxy_tried", None)
             job.options.pop("_gdrive_oauth_fallback_tried", None)
+            if job.capture_status == "failed":
+                job.options.pop("_page_captured", None)
+                job.capture_status = ""
+                job.capture_error = ""
             had_fb_proxy = bool(job.options.pop("_use_fallback_proxy", None))
             had_fb_proxy = bool(job.options.pop("_fallback_proxy_applied", None)) or had_fb_proxy
             if had_fb_proxy:
@@ -1522,9 +1540,36 @@ class DownloadManager:
                         capture_target_url,
                     )
                 else:
+                    dest_dir_for_capture = job.download_dir
+                    with self._lock:
+                        job.capture_status = "capturing"
+                        job.capture_error = ""
+                    self._broadcast("job_updated", job.to_dict())
+
+                    def _run_capture_worker(
+                        url: str,
+                        dest_dir: str,
+                        title: str,
+                        _job=job,
+                    ) -> None:
+                        cap_ok = False
+                        cap_err = ""
+                        try:
+                            out_path = capture_full_page_screenshot(url, dest_dir, title)
+                            cap_ok = bool(out_path)
+                            if not cap_ok:
+                                cap_err = "원본 페이지 캡처 실패 또는 생략됨"
+                        except Exception as e:
+                            cap_err = str(e)
+                        with self._lock:
+                            _job.capture_status = "done" if cap_ok else "failed"
+                            _job.capture_error = "" if cap_ok else cap_err
+                            self._save_jobs()
+                        self._broadcast("job_updated", _job.to_dict())
+
                     threading.Thread(
-                        target=capture_full_page_screenshot,
-                        args=(capture_target_url, job.download_dir, capture_title),
+                        target=_run_capture_worker,
+                        args=(capture_target_url, dest_dir_for_capture, capture_title),
                         name=f"PageCapture-{job.id[:8]}",
                         daemon=True,
                     ).start()

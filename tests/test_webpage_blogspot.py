@@ -228,6 +228,76 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
         self.assertEqual(shortcut_args[0][1]["source_page_url"], "https://kone.gg/s/retrogame/post123")
         self.assertEqual(shortcut_args[0][1]["title_hint"], "코네 원본 게시글 제목")
 
+    def test_capture_status_transitions_and_broadcasts(self):
+        import tempfile
+        from pathlib import Path
+        from downloader.manager import DownloadJob, DownloadManager
+
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        settings = {
+            "download_dir": td.name,
+            "capture_source_page": True,
+            "save_source_url_link": False,
+            "auto_subfolder": False,
+        }
+        dm = DownloadManager(lambda: settings, jobs_file=Path(td.name) / "jobs.json")
+        self.addCleanup(dm.stop)
+
+        broadcasts = []
+        orig_broadcast = dm._broadcast
+
+        def record_broadcast(event_type, data):
+            if event_type == "job_updated":
+                broadcasts.append((data.get("id"), data.get("capture_status"), data.get("capture_error")))
+            return orig_broadcast(event_type, data)
+
+        dm._broadcast = record_broadcast
+
+        # 1) 성공 케이스: capturing -> done
+        job_ok = DownloadJob(
+            url="https://example.com/file.zip",
+            download_dir=td.name,
+            options={"source_url": "https://kone.gg/s/retrogame/ok1", "source_title": "성공 글"},
+        )
+        with (
+            patch("downloader.browser_solver.capture_full_page_screenshot", return_value=str(Path(td.name) / "ok.png")),
+            patch("downloader.manager.threading.Thread") as mock_thread,
+        ):
+            mock_thread.side_effect = lambda target, args=(), **kw: MagicMock(start=lambda: target(*args))
+            dm._apply_subfolder_and_capture(job_ok, {"filename": "file.zip"}, settings)
+
+        self.assertEqual(job_ok.capture_status, "done")
+        self.assertEqual(job_ok.capture_error, "")
+        ok_events = [st for jid, st, _ in broadcasts if jid == job_ok.id]
+        self.assertEqual(ok_events, ["capturing", "done"])
+        restored_ok = DownloadJob.from_storage_dict(job_ok.to_storage_dict())
+        self.assertEqual(restored_ok.capture_status, "done")
+
+        # 2) 실패 케이스: capturing -> failed
+        job_fail = DownloadJob(
+            url="https://example.com/file2.zip",
+            download_dir=td.name,
+            options={"source_url": "https://kone.gg/s/retrogame/fail1", "source_title": "실패 글"},
+        )
+        with (
+            patch("downloader.browser_solver.capture_full_page_screenshot", side_effect=RuntimeError("chrome timeout")),
+            patch("downloader.manager.threading.Thread") as mock_thread,
+        ):
+            mock_thread.side_effect = lambda target, args=(), **kw: MagicMock(start=lambda: target(*args))
+            dm._apply_subfolder_and_capture(job_fail, {"filename": "file2.zip"}, settings)
+
+        self.assertEqual(job_fail.capture_status, "failed")
+        self.assertIn("chrome timeout", job_fail.capture_error)
+        fail_events = [st for jid, st, _ in broadcasts if jid == job_fail.id]
+        self.assertEqual(fail_events, ["capturing", "failed"])
+
+        # 3) 중단된 capturing 상태 복원 시 초기화
+        raw_mid = job_ok.to_storage_dict()
+        raw_mid["capture_status"] = "capturing"
+        restored_mid = DownloadJob.from_storage_dict(raw_mid)
+        self.assertEqual(restored_mid.capture_status, "")
+
 
 if __name__ == "__main__":
     unittest.main()

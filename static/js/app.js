@@ -941,6 +941,7 @@ function createJobCard(job) {
     <div class="job-meta">
       <div class="job-meta-left">
         <span class="job-status-badge ${statusBadge.className}" id="status-badge-${jobIdAttr}">${statusBadge.text}</span>
+        ${renderCaptureBadgeHtml(job.capture_status, job.capture_error)}
         <span class="job-bytes" id="bytes-${jobIdAttr}">${bytesDisplay}</span>
       </div>
       <div class="job-meta-right">
@@ -1139,6 +1140,7 @@ function createGroupJobCard(group) {
           <div class="job-group-child-meta">
             <div class="job-group-child-meta-left">
               <span class="job-status-badge compact ${cBadge.className}" id="status-badge-${child.id}">${cBadge.text}</span>
+              ${renderCaptureBadgeHtml(child.capture_status, child.capture_error, true)}
               <span class="job-bytes compact" id="bytes-${child.id}">${escapeHtml(cBytes)}</span>
             </div>
             <div class="job-group-child-meta-right">
@@ -1192,6 +1194,7 @@ function createGroupJobCard(group) {
     <div class="job-meta">
       <div class="job-meta-left">
         <span class="job-status-badge ${statusBadge.className}" id="group-status-badge-${group.id}">${escapeHtml(statusText)}</span>
+        ${renderGroupCaptureBadgeHtml(group.jobs)}
         <span class="job-bytes" id="group-bytes-${group.id}">${escapeHtml(bytesText)}</span>
       </div>
       <div class="job-meta-right">
@@ -1213,6 +1216,42 @@ function createGroupJobCard(group) {
   `;
 
   return card;
+}
+
+function renderCaptureBadgeHtml(captureStatus, captureError, compact = false) {
+  const st = String(captureStatus || '').trim().toLowerCase();
+  if (!st) return '';
+  const cls = compact ? 'capture-status-badge compact' : 'capture-status-badge';
+  if (st === 'capturing') {
+    return `<span class="${cls} capturing" title="원본 웹페이지 전체 캡처를 백그라운드에서 진행 중입니다">📸 캡처 중...</span>`;
+  }
+  if (st === 'done') {
+    return `<span class="${cls} done" title="원본 웹페이지 전체 캡처가 저장되었습니다">📸 캡처 완료</span>`;
+  }
+  if (st === 'failed') {
+    const errTip = captureError ? `원본 웹페이지 캡처 실패: ${captureError}` : '원본 웹페이지 캡처 실패';
+    return `<span class="${cls} failed" title="${escapeHtml(errTip)}">📸 캡처 실패</span>`;
+  }
+  return '';
+}
+
+function renderGroupCaptureBadgeHtml(jobs) {
+  if (!Array.isArray(jobs) || jobs.length === 0) return '';
+  let status = '';
+  let err = '';
+  for (const j of jobs) {
+    const st = String((j && j.capture_status) || '').trim().toLowerCase();
+    if (st === 'capturing') {
+      return renderCaptureBadgeHtml('capturing', '');
+    }
+    if (st === 'done' && !status) {
+      status = 'done';
+    } else if (st === 'failed' && !status) {
+      status = 'failed';
+      err = (j && j.capture_error) || '';
+    }
+  }
+  return status ? renderCaptureBadgeHtml(status, err) : '';
 }
 
 function renderTransferSplitHtml(status, transferInfo) {
