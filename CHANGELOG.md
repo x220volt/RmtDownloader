@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.4.10] - 2026-12-22
+- **📸 티스토리 등 외부 리소스 지연 페이지 캡처 실패 수정 (`downloader/browser_solver.py`)**:
+  - 페이지 전체 캡처 시 `load_mode.eager()`(`DOMContentLoaded` 기준) 및 `page_load=20` 타임아웃을 적용해, 외부 광고·트래커·위젯 지연으로 `window.onload`가 30초 타임아웃되며 캡처가 실패하던 문제 해결.
+  - 일부 외부 리소스 타임아웃으로 `page.get()`이 `False`를 반환하더라도 실제 본문이 로드된 경우에는 `stop_loading()` 후 스크롤·캡처를 이어서 완료하도록 보강.
+
+---
+
 ## [v0.4.9] - 2026-12-21
 - **📸 원본 페이지 캡처 진행 상태 실시간 표시 (`downloader/manager.py`, `static/js/app.js`, `static/css/style.css`, `desktop_gui.py`)**:
   - 빠른 다운로드가 먼저 완료된 뒤 백그라운드에서 실행되는 원본 웹페이지 전체 캡처 상태를 `capture_status`(`capturing` / `done` / `failed`)로 추적하고 SSE(`job_updated`)로 즉시 브로드캐스트.

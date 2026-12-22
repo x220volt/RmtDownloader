@@ -306,11 +306,15 @@ def capture_full_page_screenshot(
                 # 브라우저 기본 다운로드 폴더(Downloads)로 파일이 중복 다운로드되지 않도록 차단
                 _deny_browser_downloads(page)
 
+                # 광고/트래커/외부 위젯 리소스 지연으로 window.onload가 30초 타임아웃되는 현상(티스토리 등)을 방지
+                try:
+                    page.set.load_mode.eager()
+                    page.set.timeouts(page_load=20)
+                except Exception:
+                    pass
+
                 # retry=0: 다운로드 응답 등으로 네비게이션이 중단되었을 때 DrissionPage의 4회 자동 재시도 방지
                 nav_ok = page.get(url, retry=0)
-                if nav_ok is False:
-                    logger.info("페이지 탐색이 중단되어 캡처를 생략합니다: %s", url)
-                    return None
 
                 current_url = getattr(page, "url", "")
                 if isinstance(current_url, str) and current_url.startswith(
@@ -322,6 +326,25 @@ def capture_full_page_screenshot(
                         url,
                     )
                     return None
+
+                if nav_ok is False:
+                    # 일부 외부 리소스 타임아웃으로 False를 반환했더라도 실제 페이지가 로드된 경우 캡처 계속 진행
+                    has_rendered_page = bool(
+                        isinstance(current_url, str)
+                        and current_url.lower().startswith(("http://", "https://"))
+                        and (getattr(page, "title", "") or getattr(page, "html", ""))
+                    )
+                    if not has_rendered_page:
+                        logger.info("페이지 탐색이 중단되어 캡처를 생략합니다: %s", url)
+                        return None
+                    logger.info(
+                        "일부 리소스 로딩 지연이 감지되었으나 본문이 로드되어 캡처를 계속 진행합니다: %s",
+                        url,
+                    )
+                    try:
+                        page.stop_loading()
+                    except Exception:
+                        pass
 
                 # Cloudflare / 로딩 대기 (최대 10초)
                 for _ in range(10):
