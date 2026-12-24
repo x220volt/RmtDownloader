@@ -25,6 +25,7 @@
     { service: "GoFile", regex: /gofile\.io\/d\//i },
     { service: "1fichier", regex: /1fichier\.com\/\?/i },
     { service: "Transfer.it", regex: /transfer\.it\/t\//i },
+    { service: "WeTransfer", regex: /(?:we\.tl\/t-[a-zA-Z0-9_-]+|wetransfer\.com\/downloads\/[a-zA-Z0-9]+)/i },
     { service: "Proton Drive", regex: /drive\.proton(?:mail)?\.(?:me|com)\/urls\//i },
     { service: "GigaFile", regex: /(?:gigafile\.nu|xgf\.nu)\//i },
     { service: "kio.ac", regex: /kio\.ac\/[cf]\//i },

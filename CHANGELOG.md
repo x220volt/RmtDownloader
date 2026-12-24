@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.4.11] - 2026-12-24
+- **☁️ WeTransfer (`we.tl` / `wetransfer.com`) 전용 리졸버 및 애드온 추가 (`downloader/resolvers/wetransfer.py`, `downloader/addons/services/wetransfer.py`, `downloader/url_helper.py`, `static/js/app.js`, `extension/*`)**:
+  - 단축 링크(`we.tl/t-...`), 일반 공유 링크(`wetransfer.com/downloads/...`), 이미 발급된 직링크(`download.wetransfer.com/...`)를 WeTransfer v4 API로 브라우저·캡차 없이 직링크 추출.
+  - 비밀번호 보호 링크의 수동/자동 비밀번호(`auto_passwords`) 순차 인증, 만료·삭제 링크 감지, 난독화 URL(`we?tl/t-...`) 복원, 자동 감시·웹 대시보드·크롬 확장 프로그램 감지 및 배지 연동 지원.
+
+---
+
 ## [v0.4.10] - 2026-12-22
 - **📸 티스토리 등 외부 리소스 지연 페이지 캡처 실패 수정 (`downloader/browser_solver.py`)**:
   - 페이지 전체 캡처 시 `load_mode.eager()`(`DOMContentLoaded` 기준) 및 `page_load=20` 타임아웃을 적용해, 외부 광고·트래커·위젯 지연으로 `window.onload`가 30초 타임아웃되며 캡처가 실패하던 문제 해결.

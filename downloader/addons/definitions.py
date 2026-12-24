@@ -15,6 +15,7 @@ from .services.megaup import MegaUpAddon
 from .services.terabox import TeraBoxAddon
 from .services.gigafile import GigaFileAddon
 from .services.transferit import TransferitAddon
+from .services.wetransfer import WeTransferAddon
 from .services.mega import MegaAddon
 from .services.protondrive import ProtonDriveAddon
 from .services.onefichier import OneFichierAddon
@@ -68,6 +69,7 @@ __all__ = [
     "TistoryAddon",
     "TorrentAddon",
     "TransferitAddon",
+    "WeTransferAddon",
     "VikingFileAddon",
     "VimmAddon",
     "WebPageAddon",
@@ -94,6 +96,7 @@ def register_default_addons(registry) -> None:
         TeraBoxAddon(),
         GigaFileAddon(),
         TransferitAddon(),
+        WeTransferAddon(),
         ProtonDriveAddon(),
         MegaAddon(),
         OneFichierAddon(),

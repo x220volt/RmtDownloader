@@ -40,6 +40,8 @@ def _compile_obfuscated_cloud_rules() -> list[tuple[re.Pattern[str], str, bool]]
         (("mediafire", "com"), r"/(?:file|folder)/", False),
         (("pixeldrain", "com"), r"/[ul]/", False),
         (("transfer", "it"), r"/t/", False),
+        (("we", "tl"), r"/t-", False),
+        (("wetransfer", "com"), r"/downloads/", False),
         (("kio", "ac"), r"/[cf]/", False),
         (("akirabox", "to"), r"/", False),
         (("buzzheavier", "com"), r"/", False),

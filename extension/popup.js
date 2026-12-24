@@ -1984,6 +1984,7 @@ function getServiceTagClass(serviceName, isCloud = false) {
   if (lower.includes("terabox") || lower.includes("테라박스")) return "tag-terabox";
   if (lower.includes("gigafile") || lower.includes("기가파일")) return "tag-gigafile";
   if (lower.includes("transfer.it") || lower.includes("transferit")) return "tag-transferit";
+  if (lower.includes("wetransfer") || lower.includes("we.tl")) return "tag-wetransfer";
   if (lower.includes("proton")) return "tag-protondrive";
   if (lower.includes("1fichier") || lower.includes("onefichier")) return "tag-onefichier";
   if (lower.includes("kio")) return "tag-kio";
@@ -2037,6 +2038,7 @@ const CLIPBOARD_HOSTING_PATTERNS = [
   /gofile\.io\/d\//i,
   /1fichier\.com\/\?/i,
   /transfer\.it\/t\//i,
+  /(?:we\.tl\/t-[a-zA-Z0-9_-]+|wetransfer\.com\/downloads\/[a-zA-Z0-9]+)/i,
   /(?:gigafile\.nu|xgf\.nu)\//i,
   /kio\.ac\/[cf]\//i,
   /mybox\.naver\.com\/share\//i,
@@ -2663,7 +2665,7 @@ async function sendBatchJobs(items, subfolder = "", referer = "", sourceTitle = 
 // ==========================================
 
 const DIRECT_HOST_TAB_REGEX =
-  /(?:mega\.(?:nz|co\.nz|io)\/|gofile\.io\/d\/|(?:1024terabox|terabox|teraboxapp|1024tera|freeterabox)\.(?:com|app)\/|drive\.google\.com\/|1fichier\.com\/\?|transfer\.it\/t\/|drive\.proton(?:mail)?\.(?:me|com)\/urls\/|(?:gigafile\.nu|xgf\.nu)\/|kio\.ac\/[cf]\/|mybox\.naver\.com\/share\/|pixeldrain\.(?:com|net)\/|pixeldra\.in\/|mediafire\.com\/|akirabox\.(?:to|com|net)\/|buzzheavier\.com\/|bzzhr\.to\/|datanodes\.to\/|vik[i1]ngf[i1]le\.|megaup\.net\/|filekeeper\.net\/|rootz\.so\/d\/|storage\.to\/|cdn\.filehosting\.io\/|vimm\.net\/vault\/|wowroms\.com\/|github\.com\/[^/]+\/[^/]+\/(?:releases|archive|blob|raw)\/|\.(?:zip|7z|rar|tar|gz|xz|iso|chd|nsp|xci|cia|apk|exe|msi|dmg|torrent)(?:$|\?|#))/i;
+  /(?:mega\.(?:nz|co\.nz|io)\/|gofile\.io\/d\/|(?:1024terabox|terabox|teraboxapp|1024tera|freeterabox)\.(?:com|app)\/|drive\.google\.com\/|1fichier\.com\/\?|transfer\.it\/t\/|we\.tl\/t-|wetransfer\.com\/downloads\/|drive\.proton(?:mail)?\.(?:me|com)\/urls\/|(?:gigafile\.nu|xgf\.nu)\/|kio\.ac\/[cf]\/|mybox\.naver\.com\/share\/|pixeldrain\.(?:com|net)\/|pixeldra\.in\/|mediafire\.com\/|akirabox\.(?:to|com|net)\/|buzzheavier\.com\/|bzzhr\.to\/|datanodes\.to\/|vik[i1]ngf[i1]le\.|megaup\.net\/|filekeeper\.net\/|rootz\.so\/d\/|storage\.to\/|cdn\.filehosting\.io\/|vimm\.net\/vault\/|wowroms\.com\/|github\.com\/[^/]+\/[^/]+\/(?:releases|archive|blob|raw)\/|\.(?:zip|7z|rar|tar|gz|xz|iso|chd|nsp|xci|cia|apk|exe|msi|dmg|torrent)(?:$|\?|#))/i;
 
 async function smartDownloadCurrentPage() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -2736,6 +2738,7 @@ async function extractPageDownloadLinksInPage() {
     { service: "GoFile", regex: /gofile\.io\/d\//i },
     { service: "1fichier", regex: /1fichier\.com\/\?/i },
     { service: "Transfer.it", regex: /transfer\.it\/t\//i },
+    { service: "WeTransfer", regex: /(?:we\.tl\/t-[a-zA-Z0-9_-]+|wetransfer\.com\/downloads\/[a-zA-Z0-9]+)/i },
     { service: "Proton Drive", regex: /drive\.proton(?:mail)?\.(?:me|com)\/urls\//i },
     { service: "GigaFile", regex: /(?:gigafile\.nu|xgf\.nu)/i },
     { service: "kio.ac", regex: /kio\.ac\/[cf]\//i },

@@ -13,6 +13,7 @@ const CLIPBOARD_HOSTING_PATTERNS = [
   { service: "GoFile", regex: /gofile\.io\/d\//i },
   { service: "1fichier", regex: /1fichier\.com\/\?/i },
   { service: "Transfer.it", regex: /transfer\.it\/t\//i },
+  { service: "WeTransfer", regex: /(?:we\.tl\/t-[a-zA-Z0-9_-]+|wetransfer\.com\/downloads\/[a-zA-Z0-9]+)/i },
   { service: "Proton Drive", regex: /drive\.proton(?:mail)?\.(?:me|com)\/urls\//i },
   { service: "GigaFile", regex: /(?:gigafile\.nu|xgf\.nu)\//i },
   { service: "kio.ac", regex: /kio\.ac\/[cf]\//i },
@@ -838,7 +839,7 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
 
 // 7. 브라우저 다운로드 자동 가로채기 (storage.to 등 Turnstile/브라우저 확인 후 발급된 직링크를 원격 서버로 즉시 전송)
 const INTERCEPT_HOST_REGEX =
-  /(?:cdn\.filehosting\.io|storage\.to|(?:1024terabox|terabox|teraboxapp|1024tera|freeterabox)\.(?:com|app)|gofile\.io|mega\.(?:nz|co\.nz)|mediafire\.com|pixeldrain\.(?:com|net)|pixeldra\.in|1fichier\.com|akirabox\.(?:to|com|net)|gigafile\.nu|xgf\.nu|transfer\.it|drive\.proton(?:mail)?\.(?:me|com)|drive\.usercontent\.google\.com|googleusercontent\.com|kio\.ac|buzzheavier\.com|bzzhr\.to|datanodes\.to|vikingfile\.|megaup\.net|filekeeper\.net|rootz\.so|x-share\.net|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com|codeload\.github\.com|downapi\.cafe\.naver\.com)/i;
+  /(?:cdn\.filehosting\.io|storage\.to|(?:1024terabox|terabox|teraboxapp|1024tera|freeterabox)\.(?:com|app)|gofile\.io|mega\.(?:nz|co\.nz)|mediafire\.com|pixeldrain\.(?:com|net)|pixeldra\.in|1fichier\.com|akirabox\.(?:to|com|net)|gigafile\.nu|xgf\.nu|transfer\.it|we\.tl|wetransfer\.com|drive\.proton(?:mail)?\.(?:me|com)|drive\.usercontent\.google\.com|googleusercontent\.com|kio\.ac|buzzheavier\.com|bzzhr\.to|datanodes\.to|vikingfile\.|megaup\.net|filekeeper\.net|rootz\.so|x-share\.net|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com|codeload\.github\.com|downapi\.cafe\.naver\.com)/i;
 const INTERCEPT_MIN_BYTES_FALLBACK = 50 * 1024 * 1024; // 50 MB 이상 일반 파일도 자동 가로채기 대상
 const interceptedDownloadIds = new Set();
 const pendingInterceptPrompts = new Map();
