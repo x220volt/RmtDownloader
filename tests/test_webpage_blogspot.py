@@ -298,6 +298,29 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
         restored_mid = DownloadJob.from_storage_dict(raw_mid)
         self.assertEqual(restored_mid.capture_status, "")
 
+    def test_naver_blog_apostfiles_attachment_extraction(self):
+        html = (
+            "<html><head><title>슈퍼로봇대전컴팩트 한글패치 : 네이버 블로그</title></head>"
+            "<body><div class='se-main-container'>본문 내용</div>"
+            "<script>"
+            "aPostFiles = [];\n"
+            r"""aPostFiles[1] = JSON.parse('[{\"encodedAttachFileName\": \"srw_compact__k-tuttle59.ips\",\"encodedAttachFileUrl\": \"https:\/\/download.blog.naver.com\/open\/abc\/def\/srw_compact__k-tuttle59.ips\",\"attachFileSize\": \"80,967\",\"encodedAttachFileNameByUTF8\": \"srw_compact__k-tuttle59.ips\"}]'.replace(/\\\\\\'/g, ''));"""
+            "</script></body></html>"
+        )
+        resolver = WebPageResolver()
+        title, cands = resolver.extract_candidates_from_html(
+            html,
+            "https://blog.naver.com/PostView.naver?blogId=tuttle59&logNo=62195434",
+            {},
+        )
+        self.assertIn("슈퍼로봇대전컴팩트", title)
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(
+            cands[0]["url"],
+            "https://download.blog.naver.com/open/abc/def/srw_compact__k-tuttle59.ips",
+        )
+        self.assertEqual(cands[0]["name"], "srw_compact__k-tuttle59.ips")
+
 
 if __name__ == "__main__":
     unittest.main()

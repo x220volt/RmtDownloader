@@ -1087,8 +1087,14 @@ class WebPageResolver(BaseResolver):
             if q_char == "'":
                 candidates_to_try.append(raw_json.replace("\\'", "'"))
                 candidates_to_try.append(raw_json.replace("\\'", ""))
+                candidates_to_try.append(
+                    raw_json.replace('\\"', '"').replace("\\/", "/").replace("\\'", "'")
+                )
+                candidates_to_try.append(
+                    raw_json.replace('\\"', '"').replace("\\/", "/").replace("\\'", "")
+                )
             else:
-                candidates_to_try.append(raw_json.replace('\\"', '"'))
+                candidates_to_try.append(raw_json.replace('\\"', '"').replace("\\/", "/"))
             for candidate_str in candidates_to_try:
                 try:
                     parsed_items = json.loads(candidate_str)

@@ -4,6 +4,12 @@
 
 ---
 
+## [v0.4.12] - 2026-12-24
+- **📎 네이버 블로그(`blog.naver.com`) `aPostFiles` 첨부파일 자동 추출 지원 (`downloader/resolvers/webpage.py`)**:
+  - 네이버 블로그 `PostView` HTML의 `<script>` 내부 `aPostFiles[...] = JSON.parse(...)` 변수에 저장된 첨부파일 직링크(`download.blog.naver.com/open/...`)와 원본 파일명을 자동으로 파싱해 다운로드하도록 보강.
+
+---
+
 ## [v0.4.11] - 2026-12-24
 - **☁️ WeTransfer (`we.tl` / `wetransfer.com`) 전용 리졸버 및 애드온 추가 (`downloader/resolvers/wetransfer.py`, `downloader/addons/services/wetransfer.py`, `downloader/url_helper.py`, `static/js/app.js`, `extension/*`)**:
   - 단축 링크(`we.tl/t-...`), 일반 공유 링크(`wetransfer.com/downloads/...`), 이미 발급된 직링크(`download.wetransfer.com/...`)를 WeTransfer v4 API로 브라우저·캡차 없이 직링크 추출.
