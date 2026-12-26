@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.4.13] - 2026-12-26
+- **🔧 네이버 카페(`cafe.naver.com`) PC 신형 `iframe_url_utf8` 주소 파싱 수정 (`downloader/resolvers/naver_cafe.py`, `extension/*`)**:
+  - `iframe_url` / `iframe_url_utf8` 파라미터 내부에 이중 URL 인코딩(`%253F`)이나 신형 경로(`/ca-fe/cafes/{club_id}/articles/{article_id}`)가 포함된 경우 `NaverCafeResolver`가 인식하지 못하던 문제를 수정.
+  - 크롬 확장 프로그램에서도 `cafe.naver.com/{카페명}?iframe_url...` 패턴을 네이버 카페 게시글 링크로 자동 감지하도록 보강.
+
+---
+
 ## [v0.4.12] - 2026-12-24
 - **📎 네이버 블로그(`blog.naver.com`) `aPostFiles` 첨부파일 자동 추출 지원 (`downloader/resolvers/webpage.py`)**:
   - 네이버 블로그 `PostView` HTML의 `<script>` 내부 `aPostFiles[...] = JSON.parse(...)` 변수에 저장된 첨부파일 직링크(`download.blog.naver.com/open/...`)와 원본 파일명을 자동으로 파싱해 다운로드하도록 보강.

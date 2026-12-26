@@ -18,7 +18,7 @@ const CLIPBOARD_HOSTING_PATTERNS = [
   { service: "GigaFile", regex: /(?:gigafile\.nu|xgf\.nu)\//i },
   { service: "kio.ac", regex: /kio\.ac\/[cf]\//i },
   { service: "Naver MYBOX", regex: /mybox\.naver\.com\/share\//i },
-  { service: "Naver Cafe", regex: /(?:downapi\.cafe\.naver\.com|cafe\.naver\.com\/(?:[A-Za-z0-9_-]+\/\d+|ArticleRead\.nhn\?|ca-fe\/))/i },
+  { service: "Naver Cafe", regex: /(?:downapi\.cafe\.naver\.com|cafe\.naver\.com\/(?:[A-Za-z0-9_-]+\/\d+|[A-Za-z0-9_-]+\?iframe_url|ArticleRead\.nhn\?|ca-fe\/))/i },
   { service: "Tistory", regex: /(?:\.tistory\.com\/(?:(?:m\/)?\d+|entry\/|attachment)|kakaocdn\.net\/dn|daumcdn\.net)/i },
   { service: "Rootz", regex: /rootz\.so\/d\//i },
   { service: "GitHub", regex: /^https?:\/\/(?:(?:www\.)?github\.com\/(?!(?:settings|notifications|explore|trending|topics|marketplace|sponsors|login|signup|join|orgs|organizations|users|search|features|pricing|enterprise|about|security|customer-stories|readme|collections|events|codespaces|copilot|pulls|issues|site|solutions|resources|account|apps|dashboard)(?:\/|$|\?|#))[^\/\s?#]+\/[^\/\s?#]+(?:\/(?:releases|archive|zipball|tarball|raw|blob|tree)(?:\/|$|\?|#)|\/?(?:$|\?|#))|(?:raw|objects|release-assets|gist)\.githubusercontent\.com\/[^\/\s]+\/|codeload\.github\.com\/[^\/\s]+\/)/i },

@@ -274,6 +274,21 @@ class TestNaverCafeResolver(unittest.TestCase):
         self.assertEqual(res["url"], attach_url)
         self.assertEqual(res.get("extra_jobs") or [], [])
 
+    def test_parse_iframe_url_utf8_ca_fe_double_encoded(self):
+        from downloader.resolvers.naver_cafe import parse_naver_cafe_url
+
+        url = (
+            "https://cafe.naver.com/hansicgu?iframe_url_utf8="
+            "%2Fca-fe%2Fcafes%2F16259867%2Farticles%2F39604%253Fmenuid%3D22%2526menuid%3D22"
+            "%2526oldPath%3D%252Fca-fe%252Fca-fe%252FArticleRead.nhn%253Fclubid%253D16259867%2526articleid%3D39604"
+        )
+        parsed = parse_naver_cafe_url(url)
+        self.assertEqual(
+            parsed,
+            {"club_id": "16259867", "article_id": "39604", "cafe_name": "hansicgu"},
+        )
+        self.assertTrue(self.resolver.can_handle(url))
+
 
 if __name__ == "__main__":
     unittest.main()

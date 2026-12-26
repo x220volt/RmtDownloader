@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
@@ -47,13 +47,35 @@ def parse_naver_cafe_url(url: str):
         if iframe_key in qs:
             try:
                 iframe_u = qs[iframe_key][0]
+                # 이중 URL 인코딩(%253F 등)이 포함된 경우 최대 2회 언인코딩
+                for _ in range(2):
+                    decoded_u = unquote(iframe_u)
+                    if decoded_u == iframe_u:
+                        break
+                    iframe_u = decoded_u
+
+                path_parts = [seg for seg in p.path.strip("/").split("/") if seg]
+                cafe_name = path_parts[0] if path_parts else ""
+
                 parsed_iframe = urlparse(iframe_u)
                 qs_iframe = parse_qs(parsed_iframe.query)
                 c_id = qs_iframe.get("clubid", [""])[0] or qs_iframe.get("clubId", [""])[0]
                 a_id = qs_iframe.get("articleid", [""])[0] or qs_iframe.get("articleId", [""])[0]
-                if c_id and a_id:
-                    path_parts = [seg for seg in p.path.strip("/").split("/") if seg]
-                    cafe_name = path_parts[0] if path_parts else ""
+
+                # 신형 PC 프레임 경로: /ca-fe/cafes/{club_id}/articles/{article_id}
+                m_iframe_cafe = re.search(
+                    r"/cafes/([A-Za-z0-9_-]+)/articles/(\d+)",
+                    parsed_iframe.path or iframe_u,
+                )
+                if m_iframe_cafe:
+                    target = m_iframe_cafe.group(1)
+                    art_id = m_iframe_cafe.group(2)
+                    c_id = c_id or (target if target.isdigit() else "")
+                    a_id = a_id or art_id
+                    if not target.isdigit() and not cafe_name:
+                        cafe_name = target
+
+                if a_id and (c_id or cafe_name):
                     return {"club_id": c_id, "article_id": a_id, "cafe_name": cafe_name}
             except Exception:
                 pass
