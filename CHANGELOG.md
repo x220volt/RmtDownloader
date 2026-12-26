@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.4.14] - 2026-12-26
+- **🔧 Romsfun (`romsfun.com`) 2단계 티켓 교환 다운로드 방식 대응 (`downloader/resolvers/romsfun.py`)**:
+  - Romsfun 사이트 변경(v2.9.149+)으로 초기 `#download-link`가 `"#"` 플레이스홀더로 바뀌고 `action=k_get_download`가 2단계 티켓 교환 방식으로 전환됨에 따라, 1단계 티켓 발급 → `data-countdown`초 대기 → 2단계 티켓 교환(`too_early` 시 `wait_left`초 추가 대기 재시도) 흐름을 구현.
+  - `"#"` 등 비정상 플레이스홀더 `href`가 직링크로 반환되지 않도록 `http(s)://` URL 검증 보강.
+
+---
+
 ## [v0.4.13] - 2026-12-26
 - **🔧 네이버 카페(`cafe.naver.com`) PC 신형 `iframe_url_utf8` 주소 파싱 수정 (`downloader/resolvers/naver_cafe.py`, `extension/*`)**:
   - `iframe_url` / `iframe_url_utf8` 파라미터 내부에 이중 URL 인코딩(`%253F`)이나 신형 경로(`/ca-fe/cafes/{club_id}/articles/{article_id}`)가 포함된 경우 `NaverCafeResolver`가 인식하지 못하던 문제를 수정.

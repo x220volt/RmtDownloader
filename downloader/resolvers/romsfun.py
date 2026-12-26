@@ -3,6 +3,7 @@
 import html
 import logging
 import re
+import time
 from urllib.parse import unquote, urljoin, urlparse
 
 import requests
@@ -153,11 +154,29 @@ class RomsfunResolver(BaseResolver):
 
         container = soup.find(id="download-container")
         ajax_url = "https://romsfun.com/wp-admin/admin-ajax.php"
-        if container and container.get("data-ajax-url"):
-            ajax_url = urljoin(url, str(container["data-ajax-url"]))
+        countdown_sec = 7
+        if container:
+            if container.get("data-ajax-url"):
+                ajax_url = urljoin(url, str(container["data-ajax-url"]))
+            raw_cd = container.get("data-countdown")
+            if raw_cd is not None:
+                try:
+                    countdown_sec = max(0, min(30, int(str(raw_cd).strip())))
+                except ValueError:
+                    countdown_sec = 7
+
+        def _extract_valid_href(raw_html: str) -> str:
+            if not raw_html:
+                return ""
+            dl_soup = BeautifulSoup(raw_html, "html.parser")
+            for a_tag in dl_soup.find_all("a", href=True):
+                cand = html.unescape(str(a_tag["href"])).strip()
+                if cand.lower().startswith(("http://", "https://")):
+                    return cand
+            return ""
 
         fresh_url = ""
-        # Romsfun은 페이지 로드 후 AJAX (action=k_get_download)를 통해 만료되지 않은 서명된 직링크를 동적으로 발급합니다.
+        # Romsfun은 AJAX (action=k_get_download)로 1단계 티켓 발급 -> 카운트다운 대기 -> 2단계 티켓 교환으로 직링크를 발급합니다.
         try:
             ajax_headers = dict(headers)
             ajax_headers["Content-Type"] = (
@@ -174,22 +193,73 @@ class RomsfunResolver(BaseResolver):
             )
             if ajax_resp.ok:
                 data = ajax_resp.json()
-                if data.get("success") and data.get("data", {}).get("html"):
-                    dl_soup = BeautifulSoup(data["data"]["html"], "html.parser")
-                    a_tag = dl_soup.find("a", href=True)
-                    if a_tag and a_tag.get("href"):
-                        fresh_url = html.unescape(str(a_tag["href"])).strip()
-                        logger.info("[Romsfun] AJAX를 통한 동적 직링크 발급 성공")
+                payload = data.get("data") if isinstance(data, dict) else None
+                if data.get("success") and isinstance(payload, dict):
+                    if payload.get("html"):
+                        fresh_url = _extract_valid_href(str(payload["html"]))
+                        if fresh_url:
+                            logger.info("[Romsfun] AJAX를 통한 동적 직링크 발급 성공")
+                    elif payload.get("ticket"):
+                        ticket = str(payload["ticket"]).strip()
+                        wait_s = max(0, countdown_sec)
+                        if wait_s > 0:
+                            logger.info(
+                                "[Romsfun] 2단계 다운로드 티켓 발급 완료 -> %d초 카운트다운 대기 중...",
+                                wait_s,
+                            )
+                            time.sleep(wait_s)
+                        for attempt in range(4):
+                            step2_resp = session.post(
+                                ajax_url,
+                                data={"action": "k_get_download", "ticket": ticket},
+                                headers=ajax_headers,
+                                timeout=REQUEST_TIMEOUT,
+                            )
+                            if not step2_resp.ok:
+                                break
+                            step2_data = step2_resp.json()
+                            step2_payload = (
+                                step2_data.get("data")
+                                if isinstance(step2_data, dict)
+                                else None
+                            )
+                            if (
+                                step2_data.get("success")
+                                and isinstance(step2_payload, dict)
+                                and step2_payload.get("html")
+                            ):
+                                fresh_url = _extract_valid_href(str(step2_payload["html"]))
+                                if fresh_url:
+                                    logger.info("[Romsfun] 2단계 티켓 교환으로 직링크 발급 성공")
+                                    break
+                            if (
+                                isinstance(step2_payload, dict)
+                                and step2_payload.get("code") == "too_early"
+                                and attempt < 3
+                            ):
+                                extra_wait = max(
+                                    1, min(10, int(step2_payload.get("wait_left") or 1))
+                                )
+                                logger.info(
+                                    "[Romsfun] 서버 대기 시간 미충족(too_early) -> %d초 추가 대기 후 재시도 (%d/3)",
+                                    extra_wait,
+                                    attempt + 1,
+                                )
+                                time.sleep(extra_wait)
+                                continue
+                            break
         except Exception as e:
             logger.warning(
                 f"[Romsfun] AJAX 직링크 발급 예외 (초기 HTML 링크로 대체 시도): {e}"
             )
 
-        # AJAX 발급 실패 시 초기 HTML에 렌더링된 링크로 대체
+        # AJAX 발급 실패 시 초기 HTML에 렌더링된 유효한 http(s) 링크로 대체 ('#' 플레이스홀더 제외)
         if not fresh_url:
             dl_link_tag = soup.find(id="download-link")
             if dl_link_tag and dl_link_tag.get("href"):
-                fresh_url = html.unescape(str(dl_link_tag["href"])).strip()
+                cand = html.unescape(str(dl_link_tag["href"])).strip()
+                if cand.lower().startswith(("http://", "https://")):
+                    fresh_url = cand
 
         if not fresh_url:
             raise ValueError(f"Romsfun 다운로드 직링크를 추출할 수 없습니다: {url}")
