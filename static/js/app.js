@@ -3159,6 +3159,23 @@ function _renderWatcherPluginCard(item) {
         { key: 'exclude_keywords', label: '글 제목/말머리 제외 키워드 (블랙리스트)', type: 'text', default: '' },
       ];
   const existingKeys = new Set(baseSchema.map((f) => f && f.key));
+  if (!existingKeys.has('max_posts_per_check')) {
+    const intIdx = baseSchema.findIndex((f) => f && f.key === 'interval_sec');
+    const maxPostsField = {
+      key: 'max_posts_per_check',
+      label: '1회 최대 처리 글 수 (0=무제한, 예: 1)',
+      type: 'number',
+      min: 0,
+      max: 100,
+      default: 0,
+    };
+    if (intIdx >= 0) {
+      baseSchema.splice(intIdx + 1, 0, maxPostsField);
+    } else {
+      baseSchema.push(maxPostsField);
+    }
+    existingKeys.add('max_posts_per_check');
+  }
   if (!existingKeys.has('base_subfolder')) {
     const insertIdx = baseSchema.findIndex((f) => f && f.key === 'subfolder');
     const baseSubField = {

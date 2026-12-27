@@ -40,7 +40,7 @@ logger = logging.getLogger("remote_downloader.watcher_plugins")
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
 TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 VALID_LIST_PARSERS = {"html", "json_api", "rss", "regex"}
-VALID_DETAIL_PARSERS = {"html", "rsc_tlv", "json_api", "regex", "none"}
+VALID_DETAIL_PARSERS = {"html", "rsc_tlv", "json_api", "regex", "browser", "none"}
 MAX_SEEN_CACHE = 1000
 MAX_RECENT_LOGS = 50
 
@@ -185,6 +185,7 @@ def _default_config_from_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
         "enabled": False,
         "board_url": "",
         "interval_sec": 180,
+        "max_posts_per_check": 0,
         "base_subfolder": default_base,
         "subfolder": True,
         "include_keywords": "",
@@ -295,20 +296,21 @@ def _extract_links_from_text_blob(
         if u in seen_urls:
             continue
 
-        if only_downloadable:
-            u_lower = u.lower()
-            host = (urlparse(u).hostname or "").lower()
-            # 게시글 자체 도메인(네비게이션/사이드바/카테고리/페이지네이션 링크)은 다운로드 대상에서 제외
-            if source_host and (host == source_host or host.endswith("." + source_host)):
-                if not (_has_downloadable_extension and _has_downloadable_extension(u)):
-                    continue
-            if any(
-                host == ig
-                or host.endswith("." + ig)
-                or (ig in ("turnstile", "cloudflare") and ig in u_lower)
-                for ig in IGNORED_LINK_DOMAINS
-            ):
+        u_lower = u.lower()
+        host = (urlparse(u).hostname or "").lower()
+        # 게시글 자체 도메인(네비게이션/사이드바/카테고리/페이지네이션 링크)은 다운로드 대상에서 제외
+        if source_host and (host == source_host or host.endswith("." + source_host)):
+            if not (_has_downloadable_extension and _has_downloadable_extension(u)):
                 continue
+        if any(
+            host == ig
+            or host.endswith("." + ig)
+            or (ig in ("turnstile", "cloudflare") and ig in u_lower)
+            for ig in IGNORED_LINK_DOMAINS
+        ):
+            continue
+
+        if only_downloadable:
             if _is_image_url_or_name and _is_image_url_or_name(u):
                 continue
             is_supported_cloud = u_lower.startswith("magnet:") or any(
@@ -643,7 +645,6 @@ class PluginWatcherInstance:
                 post_id = full_url
             if post_id in seen_in_page:
                 continue
-            seen_in_page.add(post_id)
 
             title = ""
             if title_selector:
@@ -661,7 +662,11 @@ class PluginWatcherInstance:
                     title = str(link_el.get(title_attr)).strip()
             if not title:
                 title = link_el.get_text(separator=" ", strip=True)
-            title = fix_mojibake(title) or f"{self.plugin_id}_{post_id}"
+            title = fix_mojibake(title)
+            if not title and bool(list_cfg.get("skip_empty_title", False)):
+                continue
+            seen_in_page.add(post_id)
+            title = title or f"{self.plugin_id}_{post_id}"
 
             category = ""
             if category_selector:
@@ -886,9 +891,35 @@ class PluginWatcherInstance:
             extra=detail_cfg.get("headers") if isinstance(detail_cfg.get("headers"), dict) else None,
         )
         headers.setdefault("Referer", str(cfg.get("board_url") or post_url))
-        status_code, text, _raw = self._http_get_text(fetch_url, headers, timeout=15)
-        if status_code != 200 or not text:
-            return []
+
+        if detail_parser == "browser" or bool(detail_cfg.get("use_browser", False)):
+            from .browser_solver import StealthBrowserSolver
+
+            wait_sel = str(
+                detail_cfg.get("wait_selector")
+                or detail_cfg.get("content_selector")
+                or "body"
+            )
+            try:
+                wait_sec = max(0.5, min(15.0, float(detail_cfg.get("wait_sec") or 3.0)))
+            except (TypeError, ValueError):
+                wait_sec = 3.0
+            text = StealthBrowserSolver.fetch_html(
+                fetch_url,
+                wait_selector=wait_sel,
+                extra_wait_sec=wait_sec,
+                headless=True,
+            )
+            if not text:
+                raise RuntimeError(f"브라우저 페이지 로드 실패: {fetch_url}")
+        else:
+            status_code, text, _raw = self._http_get_text(fetch_url, headers, timeout=15)
+            if status_code == 429:
+                raise RuntimeError(
+                    f"서버 요청 제한(HTTP 429): 다음 주기에 자동으로 다시 시도합니다 ({fetch_url})"
+                )
+            if status_code != 200 or not text:
+                return []
 
         if detail_parser == "regex":
             pat = re.compile(str(detail_cfg.get("pattern") or ""))
@@ -942,13 +973,16 @@ class PluginWatcherInstance:
                 collected_texts.append("\n".join(hrefs))
             collected_texts.append(target_node.get_text(separator="\n", strip=True))
 
-        return _extract_links_from_text_blob(
+        extracted = _extract_links_from_text_blob(
             "\n".join(collected_texts),
             source_url=post_url,
             decode_base64=decode_b64,
             unshorten_urls=unshorten,
             only_downloadable=bool(detail_cfg.get("only_downloadable", True)),
         )
+        if bool(detail_cfg.get("first_link_only", False)) and len(extracted) > 1:
+            return extracted[:1]
+        return extracted
 
     def _check_keyword_filter(
         self, title: str, cfg: dict[str, Any], category: str = ""
@@ -1090,8 +1124,19 @@ class PluginWatcherInstance:
             )
 
             # 오래된 새 글부터 순서대로 처리하여 기준점이 최신 글에 정확히 멈추도록 함
-            total_new = len(new_posts)
-            for idx_post, post in enumerate(reversed(new_posts), start=1):
+            try:
+                max_per_check = max(0, int(cfg.get("max_posts_per_check") or 0))
+            except (TypeError, ValueError):
+                max_per_check = 0
+
+            posts_to_process = list(reversed(new_posts))
+            deferred_count = 0
+            if not dry_run and max_per_check > 0 and len(posts_to_process) > max_per_check:
+                deferred_count = len(posts_to_process) - max_per_check
+                posts_to_process = posts_to_process[:max_per_check]
+
+            total_new = len(posts_to_process)
+            for idx_post, post in enumerate(posts_to_process, start=1):
                 post_id = post["id"]
                 post_title = post["title"]
                 post_url = post["url"]
@@ -1271,15 +1316,16 @@ class PluginWatcherInstance:
                         else "🧪 드라이런 완료: 새 글 없음 (최신 상태)"
                     )
                 else:
-                    summary_msg = (
-                        f"새 글 {len(new_posts)}개 확인 · 다운로드 {total_added}개 추가"
-                        if new_posts
-                        else "새 글 없음 (최신 상태)"
-                    )
+                    if posts_to_process:
+                        defer_txt = f" (남은 새 글 {deferred_count}건 다음 주기 처리)" if deferred_count > 0 else ""
+                        summary_msg = f"새 글 {len(posts_to_process)}개 처리 · 다운로드 {total_added}개 추가{defer_txt}"
+                    else:
+                        summary_msg = "새 글 없음 (최신 상태)"
                 self._last_status = {
                     "status": "ok",
                     "last_check_time": self._last_check_time,
-                    "new_posts_count": len(new_posts),
+                    "new_posts_count": len(posts_to_process),
+                    "deferred_posts_count": deferred_count,
                     "downloads_added": total_added,
                     "dry_run": dry_run,
                     "dry_run_candidates": dry_run_candidates_total,
@@ -1846,6 +1892,11 @@ class WatcherPluginManager:
                         cfg[k] = max(30, min(86400, int(v)))
                     except (TypeError, ValueError):
                         cfg[k] = 180
+                elif k == "max_posts_per_check":
+                    try:
+                        cfg[k] = max(0, min(100, int(v)))
+                    except (TypeError, ValueError):
+                        cfg[k] = 0
                 elif k in ("enabled", "subfolder"):
                     cfg[k] = bool(v)
                 else:

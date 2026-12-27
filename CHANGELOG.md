@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.4.15] - 2026-12-27
+- **⏱️ 자동화 감시 플러그인 처리 속도 제한 및 동적 페이지 파서 지원 (`downloader/watcher_plugins.py`, `static/js/app.js`, `desktop_gui.py`)**:
+  - 모든 감시 플러그인에 **`1회 최대 처리 글 수(max_posts_per_check)`** 설정을 추가해(웹 대시보드·데스크톱 GUI 공통), 새 글이 한꺼번에 올라와도 지정한 건수(예: 주기당 1건)씩 순차 처리하고 남은 글은 다음 주기에 이어서 처리하도록 개선.
+  - 자바스크립트로 본문 링크가 동적 로딩되는 페이지를 위한 **`detail.parser: "browser"`** 파서, 최신 링크 1건만 추출하는 **`first_link_only`**, 빈 썸네일 앵커를 건너뛰는 **`skip_empty_title`** 옵션 및 **`HTTP 429`** 응답 시 자동 재시도(미처리 유지) 지원 추가.
+
+---
+
 ## [v0.4.14] - 2026-12-26
 - **🔧 Romsfun (`romsfun.com`) 2단계 티켓 교환 다운로드 방식 대응 (`downloader/resolvers/romsfun.py`)**:
   - Romsfun 사이트 변경(v2.9.149+)으로 초기 `#download-link`가 `"#"` 플레이스홀더로 바뀌고 `action=k_get_download`가 2단계 티켓 교환 방식으로 전환됨에 따라, 1단계 티켓 발급 → `data-countdown`초 대기 → 2단계 티켓 교환(`too_early` 시 `wait_left`초 추가 대기 재시도) 흐름을 구현.

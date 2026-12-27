@@ -1256,7 +1256,8 @@ class SettingsDialog(QDialog):
         existing_keys = {f.get("key") for f in schema if isinstance(f, dict)}
         for default_f in (
             {"key": "board_url", "label": "감시할 게시판/피드 주소 (URL)", "type": "url", "default": ""},
-            {"key": "interval_sec", "label": "새 글 확인 주기 (초)", "type": "number", "min": 60, "max": 86400, "default": 180},
+            {"key": "interval_sec", "label": "새 글 확인 주기 (초)", "type": "number", "min": 30, "max": 86400, "default": 180},
+            {"key": "max_posts_per_check", "label": "1회 최대 처리 글 수 (0=무제한, 예: 1)", "type": "number", "min": 0, "max": 100, "default": 0},
             {"key": "base_subfolder", "label": "전용 저장 폴더 (비우면 다운로드 루트)", "type": "text", "default": m.get("name", pid)},
             {"key": "subfolder", "label": "글 제목으로 하위폴더 분리", "type": "checkbox", "default": True},
             {"key": "include_keywords", "label": "글 제목/말머리 포함 키워드 (화이트리스트, 쉼표 구분)", "type": "text", "default": ""},
@@ -1267,7 +1268,7 @@ class SettingsDialog(QDialog):
             if default_f["key"] not in existing_keys:
                 schema.append(default_f)
 
-        basic_keys = {"board_url", "interval_sec", "base_subfolder", "subfolder"}
+        basic_keys = {"board_url", "interval_sec", "max_posts_per_check", "base_subfolder", "subfolder"}
         filter_keys = {
             "include_keywords",
             "exclude_keywords",

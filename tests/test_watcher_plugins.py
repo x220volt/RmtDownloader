@@ -445,6 +445,125 @@ class WatcherPluginTests(unittest.TestCase):
         logs = inst.get_status()["recent_logs"]
         self.assertTrue(any(lg.get("status") == "dry_run" for lg in logs))
 
+    def test_max_posts_per_check_paces_one_post_per_cycle_and_browser_detail(self):
+        from downloader.watcher_plugins import validate_plugin_manifest
+
+        # max_posts_per_check=1 + skip_empty_title + browser detail + first_link_only 동작 검증
+        manifest = {
+            "id": "paced_browser_board",
+            "name": "Paced Browser Board",
+            "version": "1.0.0",
+            "fetch": {"url": "{{board_url}}"},
+            "list": {
+                "parser": "html",
+                "item_selector": "a[href*='/posts/']",
+                "id_regex": r"/posts/(\d+)/",
+                "skip_empty_title": True,
+            },
+            "detail": {
+                "parser": "browser",
+                "content_selector": "#version-links",
+                "wait_selector": "#version-links a[href]",
+                "wait_sec": 1.0,
+                "decode_base64": False,
+                "unshorten_urls": False,
+                "only_downloadable": False,
+                "first_link_only": True,
+            },
+            "settings_schema": [
+                {"key": "board_url", "type": "url", "default": "https://board.example.com/posts?sort=added"},
+                {"key": "interval_sec", "type": "number", "default": 60},
+                {"key": "max_posts_per_check", "type": "number", "default": 1},
+            ],
+        }
+        ok, err = validate_plugin_manifest(manifest)
+        self.assertTrue(ok, err)
+
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        dm = MagicMock()
+        dm.add_urls.return_value = [{"id": "job1"}]
+        dm.get_all_jobs.return_value = []
+        dm.get_history.return_value = []
+
+        mgr = WatcherPluginManager(
+            settings_getter=lambda: {},
+            download_manager=dm,
+            plugins_dir=root / "plugins",
+            state_dir=root / "state",
+            config_file=root / "cfg.json",
+        )
+        self.assertTrue(mgr.install_plugin(manifest)["success"])
+
+        list_html = """
+        <div>
+          <a href="https://board.example.com/posts/200/item-new"></a>
+          <a href="https://board.example.com/posts/200/item-new">새 자료 게시물 v1.0</a>
+          <a href="https://board.example.com/posts/100/item-old"></a>
+          <a href="https://board.example.com/posts/100/item-old">이전 자료 게시물 v1.2</a>
+        </div>
+        """
+        detail_htmls = {
+            "https://board.example.com/posts/100/item-old": (
+                '<div id="version-links">'
+                '<a href="https://board.example.com/posts/100/item-old">내부링크</a>'
+                '<a href="https://blog.naver.com/tester/111">v1.2 배포처</a>'
+                '<a href="https://blog.naver.com/tester/110">v1.1 구버전</a>'
+                "</div>"
+            ),
+            "https://board.example.com/posts/200/item-new": (
+                '<div id="version-links">'
+                '<a href="https://github.com/tester/patch-repo/releases/tag/v1.0">v1.0 배포처</a>'
+                "</div>"
+            ),
+        }
+
+        def fake_get(url, **kwargs):
+            resp = MagicMock(status_code=200, text=list_html)
+            resp.raise_for_status = lambda: None
+            return resp
+
+        browser_calls = []
+
+        def fake_browser_fetch(url, **kwargs):
+            browser_calls.append(url)
+            return detail_htmls[url]
+
+        with (
+            patch("downloader.watcher_plugins.requests.get", side_effect=fake_get),
+            patch(
+                "downloader.browser_solver.StealthBrowserSolver.fetch_html",
+                side_effect=fake_browser_fetch,
+            ),
+        ):
+            # 1회차: 오래된 새 글(100) 1건만 처리, 200은 다음 주기로 보류
+            res1 = mgr.check_now("paced_browser_board", dry_run=False)
+            self.assertTrue(res1["success"])
+            self.assertEqual(res1["downloads_added"], 1)
+            self.assertEqual(browser_calls, ["https://board.example.com/posts/100/item-old"])
+            added_cands1 = dm.add_urls.call_args_list[0].args[0]
+            self.assertEqual(len(added_cands1), 1)
+            self.assertEqual(added_cands1[0]["url"], "https://blog.naver.com/tester/111")
+            self.assertIn("다음 주기 처리", res1["message"])
+
+            # 2회차: 남은 새 글(200) 1건 처리
+            res2 = mgr.check_now("paced_browser_board", dry_run=False)
+            self.assertTrue(res2["success"])
+            self.assertEqual(res2["downloads_added"], 1)
+            self.assertEqual(
+                browser_calls,
+                [
+                    "https://board.example.com/posts/100/item-old",
+                    "https://board.example.com/posts/200/item-new",
+                ],
+            )
+            added_cands2 = dm.add_urls.call_args_list[1].args[0]
+            self.assertEqual(
+                added_cands2[0]["url"],
+                "https://github.com/tester/patch-repo/releases/tag/v1.0",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
