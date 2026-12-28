@@ -840,6 +840,7 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
       sourceTitle: request.sourceTitle || "",
       sourceUrl: request.sourceUrl || "",
       rawClipboardText: request.rawClipboardText || "",
+      pageHtml: request.pageHtml || "",
     })
       .then((result) => sendResponse(Object.assign({ status: "done" }, result || {})))
       .catch((err) => sendResponse({ ok: false, error: err ? err.message : "unknown" }));

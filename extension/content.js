@@ -981,6 +981,24 @@
       dlBtn.textContent = "⏳ 서버로 전송 중...";
 
       try {
+        let activePageHtml = "";
+        try {
+          const title = document.title || "";
+          const bodyClone = document.body ? document.body.cloneNode(true) : null;
+          if (bodyClone) {
+            bodyClone.querySelectorAll("style, svg, noscript, iframe, #rd-toast-container").forEach((el) => el.remove());
+            let bodyHtml = bodyClone.innerHTML || "";
+            if (bodyHtml.length > 450000) {
+              bodyClone.querySelectorAll("script").forEach((el) => el.remove());
+              bodyHtml = bodyClone.innerHTML || "";
+            }
+            if (bodyHtml.length > 500000) {
+              bodyHtml = bodyHtml.slice(0, 500000);
+            }
+            activePageHtml = `<!doctype html><html><head><title>${title.replace(/</g, "&lt;")}</title></head><body>${bodyHtml}</body></html>`;
+          }
+        } catch (e) {}
+
         chrome.runtime.sendMessage(
           {
             action: "sendUrl",
@@ -989,6 +1007,7 @@
             referer: location.href,
             sourceTitle: ctx.subfolder,
             sourceUrl: location.href,
+            pageHtml: activePageHtml,
           },
           (response) => {
             clearRetroDbContext();
