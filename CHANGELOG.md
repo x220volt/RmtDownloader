@@ -4,6 +4,12 @@
 
 ---
 
+## [v0.4.17] - 2026-12-28
+- **🧩 크롬 확장 우클릭 메뉴(`현재 페이지 보내기`)에도 `page_html` 전달 추가 (`extension/background.js`)**:
+  - 팝업 버튼뿐 아니라 페이지 빈 곳 우클릭 **`📥 현재 페이지를 원격 다운로더로 보내기`** 실행 시에도 현재 열려 있는 탭의 본문 HTML(`page_html`)과 제목·출처를 함께 전달하도록 보강(전송 타임아웃 6초 확장).
+
+---
+
 ## [v0.4.16] - 2026-12-28
 - **🧩 크롬 확장 현재 탭 HTML(`page_html`) 직접 전달 지원 (`extension/popup.js`, `app.py`, `downloader/resolvers/webpage.py`, `downloader/manager.py`)**:
   - 크롬 확장에서 **`현재 페이지 전송`** 실행 시 이미 브라우저에 렌더링된 본문 HTML을 서버로 함께 전달해, 디시인사이드 등 서버 재접속 시 Cloudflare 보안 확인에 막히는 페이지도 재요청 없이 즉시 본문의 다운로드 링크·Base64·첨부파일을 추출하도록 개선. (`jobs.json` 저장 시 `page_html` 자동 제외)

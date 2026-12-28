@@ -518,7 +518,41 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 
   const referer = /^https?:\/\//i.test(pageUrl) ? pageUrl : "";
-  await sendToServer(targetUrl, referer);
+  const extraOpts = {};
+  if (info.menuItemId === "send-page" && tab && tab.id && chrome.scripting && chrome.scripting.executeScript) {
+    extraOpts.sourceTitle = tab.title || "";
+    extraOpts.sourceUrl = pageUrl;
+    try {
+      const htmlRes = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => {
+          try {
+            const title = document.title || "";
+            const bodyClone = document.body ? document.body.cloneNode(true) : null;
+            if (!bodyClone) return "";
+            bodyClone.querySelectorAll("style, svg, noscript, iframe").forEach((el) => el.remove());
+            let bodyHtml = bodyClone.innerHTML || "";
+            if (bodyHtml.length > 450000) {
+              bodyClone.querySelectorAll("script").forEach((el) => el.remove());
+              bodyHtml = bodyClone.innerHTML || "";
+            }
+            if (bodyHtml.length > 500000) {
+              bodyHtml = bodyHtml.slice(0, 500000);
+            }
+            return `<!doctype html><html><head><title>${title.replace(/</g, "&lt;")}</title></head><body>${bodyHtml}</body></html>`;
+          } catch (e) {
+            return "";
+          }
+        },
+      });
+      if (htmlRes && htmlRes[0] && typeof htmlRes[0].result === "string" && htmlRes[0].result) {
+        extraOpts.pageHtml = htmlRes[0].result;
+      }
+    } catch (e) {
+      // ignore script injection errors on restricted pages
+    }
+  }
+  await sendToServer(targetUrl, referer, extraOpts);
 });
 
 // 2-1. 클립보드 감지 시스템 알림 버튼 클릭 핸들러
@@ -689,10 +723,14 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
   if (extraOptions.sourceUrl) {
     payload.source_url = extraOptions.sourceUrl;
   }
+  if (extraOptions.pageHtml && typeof extraOptions.pageHtml === "string") {
+    payload.page_html = extraOptions.pageHtml.slice(0, 520000);
+  }
   if (config && typeof config.capturePage === "boolean" && config.capturePage) {
     payload.capture_page = true;
   }
 
+  const reqTimeoutMs = payload.page_html ? 6000 : 2500;
   for (const targetUrl of urlsToTry) {
     try {
       const res = await fetch(`${targetUrl}/api/jobs`, {
@@ -703,7 +741,7 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
           "X-Auth-Password": config.password || "",
         },
         body: JSON.stringify(payload),
-        signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(2500) : undefined,
+        signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(reqTimeoutMs) : undefined,
       });
 
       const data = await res.json().catch(() => ({}));
