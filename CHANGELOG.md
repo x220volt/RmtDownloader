@@ -4,6 +4,16 @@
 
 ---
 
+## [v0.4.16] - 2026-12-28
+- **🧩 크롬 확장 현재 탭 HTML(`page_html`) 직접 전달 지원 (`extension/popup.js`, `app.py`, `downloader/resolvers/webpage.py`, `downloader/manager.py`)**:
+  - 크롬 확장에서 **`현재 페이지 전송`** 실행 시 이미 브라우저에 렌더링된 본문 HTML을 서버로 함께 전달해, 디시인사이드 등 서버 재접속 시 Cloudflare 보안 확인에 막히는 페이지도 재요청 없이 즉시 본문의 다운로드 링크·Base64·첨부파일을 추출하도록 개선. (`jobs.json` 저장 시 `page_html` 자동 제외)
+- **🛡️ Cloudflare 차단 페이지 안내 메시지 개선 (`downloader/resolvers/webpage.py`)**:
+  - 서버 측 요청에서 Cloudflare 봇 차단 페이지(`Just a moment...`)가 반환될 때 *"본문에서 링크를 찾을 수 없습니다"* 대신 정확한 Cloudflare 차단 사유와 브라우저 확장 전송 안내를 표시하도록 개선.
+- **🔧 자동화 감시 최근 글 목록의 실제 실패/취소 상태 실시간 동기화 (`downloader/watcher_plugins.py`)**:
+  - 큐 등록 직후 `받음`으로 표시되었던 게시글의 실제 다운로드가 `DownloadManager`에서 실패하거나 취소될 경우, 감시 현황 목록과 요약 카운트에 즉시 **`실패`**로 반영되도록 수정.
+
+---
+
 ## [v0.4.15] - 2026-12-27
 - **⏱️ 자동화 감시 플러그인 처리 속도 제한 및 동적 페이지 파서 지원 (`downloader/watcher_plugins.py`, `static/js/app.js`, `desktop_gui.py`)**:
   - 모든 감시 플러그인에 **`1회 최대 처리 글 수(max_posts_per_check)`** 설정을 추가해(웹 대시보드·데스크톱 GUI 공통), 새 글이 한꺼번에 올라와도 지정한 건수(예: 주기당 1건)씩 순차 처리하고 남은 글은 다음 주기에 이어서 처리하도록 개선.

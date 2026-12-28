@@ -293,7 +293,7 @@ class DownloadJob:
         if self.options and isinstance(self.options, dict):
             sanitized_opts = _strip_legacy_settings_snapshot(self.options)
             for k, v in sanitized_opts.items():
-                if str(k).startswith("_"):
+                if str(k).startswith("_") or k == "page_html":
                     continue
                 if hasattr(v, "_mock_return_value") or hasattr(v, "mock_calls"):
                     continue

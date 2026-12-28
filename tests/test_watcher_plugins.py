@@ -564,6 +564,54 @@ class WatcherPluginTests(unittest.TestCase):
                 "https://github.com/tester/patch-repo/releases/tag/v1.0",
             )
 
+    def test_recent_logs_reflect_failed_download_job_instead_of_downloaded(self):
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+
+        fake_job = MagicMock()
+        fake_job.source_url = "https://board.example.com/posts/999"
+        fake_job.original_url = "https://board.example.com/posts/999"
+        fake_job.options = {"source_url": "https://board.example.com/posts/999"}
+        fake_job.status = "failed"
+        fake_job.error_message = "링크 분석 실패: 다운로드 링크 없음"
+
+        dm = MagicMock()
+        dm.jobs = {"j1": fake_job}
+        dm.add_urls.return_value = [{"id": "j1"}]
+
+        mgr = WatcherPluginManager(
+            settings_getter=lambda: {},
+            download_manager=dm,
+            plugins_dir=root / "plugins",
+            state_dir=root / "state",
+            config_file=root / "cfg.json",
+        )
+        manifest = {
+            "id": "status_sync_board",
+            "name": "Status Sync Board",
+            "version": "1.0.0",
+            "fetch": {"url": "https://board.example.com/list"},
+            "list": {"parser": "html", "item_selector": "a"},
+            "detail": {"parser": "none"},
+        }
+        self.assertTrue(mgr.install_plugin(manifest)["success"])
+        res = mgr.download_post(
+            "status_sync_board",
+            "https://board.example.com/posts/999",
+            post_title="테스트 글",
+            post_id="999",
+        )
+        self.assertTrue(res["success"])
+
+        inst = mgr.get_instance("status_sync_board")
+        assert inst is not None
+        st = inst.get_status()
+        self.assertEqual(st["summary_counts"]["downloaded"], 0)
+        self.assertEqual(st["summary_counts"]["failed"], 1)
+        self.assertEqual(st["recent_logs"][0]["status"], "failed")
+        self.assertIn("다운로드 실패", st["recent_logs"][0]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

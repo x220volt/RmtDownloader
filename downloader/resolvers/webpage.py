@@ -1190,6 +1190,19 @@ class WebPageResolver(BaseResolver):
             html_text, page_url, options=options
         )
         if not all_candidates:
+            low_html = (html_text or "").lower()
+            is_cf_challenge = (
+                "<title>just a moment...</title>" in low_html
+                or "challenges.cloudflare.com" in low_html
+                or "cf-browser-verification" in low_html
+                or "_cf_chl_opt" in low_html
+            )
+            if is_cf_challenge:
+                host_label = (urlparse(page_url).hostname or post_title or "대상 사이트")
+                raise PermissionError(
+                    f"Cloudflare 보안 확인(봇 차단)으로 인해 서버에서 '{host_label}' 본문을 읽을 수 없습니다. "
+                    "브라우저에서 게시글을 직접 연 뒤 크롬 확장 프로그램으로 전송하거나, 본문의 다운로드 링크를 직접 입력해 주세요."
+                )
             raise FileNotFoundError(
                 f"게시글 '{post_title}' 본문에서 다운로드 가능한 클라우드 링크나 첨부파일을 찾을 수 없습니다."
             )
@@ -1319,6 +1332,19 @@ class WebPageResolver(BaseResolver):
         )
 
     def resolve(self, url: str, options: dict | None = None) -> dict:
+        preloaded_html = (
+            options.get("page_html")
+            if isinstance(options, dict) and isinstance(options.get("page_html"), str)
+            else ""
+        )
+        if preloaded_html.strip():
+            logger.info(
+                "[WebPageResolver] 브라우저 전달 page_html(%d bytes)을 사용해 서버 재요청 없이 본문 파싱: %s",
+                len(preloaded_html),
+                url,
+            )
+            return self.resolve_from_html(preloaded_html, url, options=options)
+
         try:
             html_text, final_url = self._fetch_html(
                 url, options=options, detect_direct_file=True

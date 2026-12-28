@@ -630,6 +630,12 @@ def add_jobs():
     capture_page = bool(data.get("capture_page")) if "capture_page" in data else None
     save_url_link = bool(data.get("save_url_link")) if "save_url_link" in data else None
     is_auto = bool(data.get("is_auto", False))
+    raw_page_html = data.get("page_html")
+    page_html = (
+        raw_page_html[:600000]
+        if isinstance(raw_page_html, str) and raw_page_html.strip()
+        else ""
+    )
 
     candidates = parse_download_candidates(
         raw_text=raw_text,
@@ -664,6 +670,8 @@ def add_jobs():
         if save_url_link is not None:
             for c in candidates:
                 c.setdefault("options", {})["save_url_link"] = save_url_link
+        if page_html and len(candidates) == 1:
+            candidates[0].setdefault("options", {})["page_html"] = page_html
         added_jobs = download_manager.add_urls(
             candidates,
             subfolder=subfolder,

@@ -2397,7 +2397,40 @@ async function sendCurrentTab() {
       }
     }
 
-    const resData = await sendUrl(tab.url, subfolder, "", "", tab.url, tab.title || "", tab.url);
+    let activePageHtml = "";
+    if (tab.id && !DIRECT_HOST_TAB_REGEX.test(tab.url) && chrome.scripting && chrome.scripting.executeScript) {
+      try {
+        const htmlRes = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: () => {
+            try {
+              const title = document.title || "";
+              const bodyClone = document.body ? document.body.cloneNode(true) : null;
+              if (!bodyClone) return "";
+              bodyClone.querySelectorAll("style, svg, noscript, iframe").forEach((el) => el.remove());
+              let bodyHtml = bodyClone.innerHTML || "";
+              if (bodyHtml.length > 450000) {
+                bodyClone.querySelectorAll("script").forEach((el) => el.remove());
+                bodyHtml = bodyClone.innerHTML || "";
+              }
+              if (bodyHtml.length > 500000) {
+                bodyHtml = bodyHtml.slice(0, 500000);
+              }
+              return `<!doctype html><html><head><title>${title.replace(/</g, "&lt;")}</title></head><body>${bodyHtml}</body></html>`;
+            } catch (e) {
+              return "";
+            }
+          },
+        });
+        if (htmlRes && htmlRes[0] && typeof htmlRes[0].result === "string") {
+          activePageHtml = htmlRes[0].result;
+        }
+      } catch (htmlErr) {
+        console.warn("현재 탭 HTML 수집 건너뜀:", htmlErr);
+      }
+    }
+
+    const resData = await sendUrl(tab.url, subfolder, "", "", tab.url, tab.title || "", tab.url, "", "", activePageHtml);
     clearSubfolderInputsAndContext();
     sendCurrentTabBtn.innerHTML = `<span>✓ 전송 완료!</span>`;
     const addedCount = resData.added_count || 1;
@@ -2549,7 +2582,7 @@ function switchToActiveTab() {
   popupCurrentPage = 1;
 }
 
-async function sendUrl(targetUrl, subfolder = "", password = "", teraboxMode = "", referer = "", sourceTitle = "", sourceUrl = "", filename = "", cookies = "") {
+async function sendUrl(targetUrl, subfolder = "", password = "", teraboxMode = "", referer = "", sourceTitle = "", sourceUrl = "", filename = "", cookies = "", pageHtml = "") {
   const serverUrl = normalizeServerUrl(serverUrlInput.value);
   if (!serverUrl) {
     throw new Error("서버 주소를 먼저 설정해 주세요.");
@@ -2580,6 +2613,9 @@ async function sendUrl(targetUrl, subfolder = "", password = "", teraboxMode = "
   }
   if (cookies) {
     payload.cookies = cookies;
+  }
+  if (pageHtml && typeof pageHtml === "string") {
+    payload.page_html = pageHtml.slice(0, 520000);
   }
 
   let res;

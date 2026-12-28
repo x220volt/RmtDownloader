@@ -1427,6 +1427,8 @@ class PluginWatcherInstance:
                 completed = 0
                 active = 0
                 failed = 0
+                cancelled = 0
+                last_err = ""
                 for j in list(jobs.values()):
                     s_url = getattr(j, "source_url", "") or (
                         j.options.get("source_url", "") if isinstance(getattr(j, "options", None), dict) else ""
@@ -1440,12 +1442,22 @@ class PluginWatcherInstance:
                             active += 1
                         elif st == "failed":
                             failed += 1
-                if completed > 0:
-                    return "success", f"다운로드 완료 ({completed}건)"
+                            err_txt = str(getattr(j, "error_message", "") or "").strip()
+                            if err_txt:
+                                last_err = err_txt
+                        elif st == "cancelled":
+                            cancelled += 1
                 if active > 0:
                     return "success", f"진행/대기 중 ({active}건)"
+                if completed > 0 and failed == 0:
+                    return "success", f"다운로드 완료 ({completed}건)"
+                if completed > 0 and failed > 0:
+                    return "failed", f"일부 실패 (완료 {completed} / 실패 {failed})"
                 if failed > 0:
-                    return "failed", f"다운로드 실패 이력 ({failed}건)"
+                    err_short = f": {last_err[:60]}" if last_err else ""
+                    return "failed", f"다운로드 실패 ({failed}건){err_short}"
+                if cancelled > 0:
+                    return "unprocessed", "다운로드 취소됨"
         except Exception:
             pass
         return "unprocessed", "미다운로드"
@@ -1554,7 +1566,7 @@ class PluginWatcherInstance:
         enabled = bool(cfg.get("enabled", False))
         interval_sec = max(30, min(86400, int(cfg.get("interval_sec") or 180)))
         with self._lock:
-            recent = list(reversed(self._recent_logs[-25:]))
+            raw_recent = list(reversed(self._recent_logs[-25:]))
             last_st = copy.deepcopy(self._last_status)
             if self._is_checking:
                 health = "checking"
@@ -1564,6 +1576,28 @@ class PluginWatcherInstance:
                 health = "active"
             else:
                 health = "paused"
+
+        # DownloadManager의 실제 작업 상태와 최근 글 상태를 동기화
+        # (큐 등록 직후 success로 기록되었으나 실제 다운로드가 실패/취소된 경우 즉시 반영)
+        recent: list[dict[str, Any]] = []
+        for lg in raw_recent:
+            entry = dict(lg)
+            p_url = str(entry.get("url") or "").strip()
+            cur_st = str(entry.get("status") or "")
+            if p_url and cur_st in ("success", "failed", "unprocessed", "seeded", ""):
+                dm_st, dm_msg = self._lookup_dm_history_for_post(p_url)
+                if dm_st == "failed":
+                    entry["status"] = "failed"
+                    entry["message"] = dm_msg
+                elif dm_st == "success" and cur_st in ("failed", "unprocessed", "seeded", ""):
+                    entry["status"] = "success"
+                    entry["message"] = dm_msg
+                elif dm_st == "unprocessed" and dm_msg == "다운로드 취소됨" and cur_st == "success":
+                    entry["status"] = "unprocessed"
+                    entry["message"] = dm_msg
+            recent.append(entry)
+
+        with self._lock:
             summary_counts = {
                 "total": len(recent),
                 "downloaded": sum(1 for lg in recent if lg.get("status") in ("success", "duplicate")),

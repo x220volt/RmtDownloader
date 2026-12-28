@@ -321,6 +321,52 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
         )
         self.assertEqual(cands[0]["name"], "srw_compact__k-tuttle59.ips")
 
+    def test_webpage_resolver_uses_preloaded_page_html_without_refetch_and_strips_on_save(self):
+        from downloader.manager import DownloadJob
+
+        dc_url = "https://gall.dcinside.com/mgallery/board/view/?id=retrogame&no=277740"
+        dc_html = (
+            "<html><head><title>[FC] 쉐도우 오브 더 닌자 v0.9 - 레트로게임기 갤러리</title></head>"
+            "<body><div class='write_div'>"
+            "<p>한글패치 배포합니다</p>"
+            "<a href='https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view'>다운로드</a>"
+            "</div></body></html>"
+        )
+        resolver = WebPageResolver()
+        fake_gd = MagicMock()
+        fake_gd.name = "Google Drive"
+        fake_gd.can_handle.side_effect = lambda u: "drive.google.com" in u
+        fake_gd.resolve.return_value = {
+            "url": "https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMnOpQrStUvWxYz",
+            "filename": "ShadowOfTheNinja_KR.zip",
+            "source_service": "Google Drive",
+        }
+        with (
+            patch.object(resolver, "_fetch_html", side_effect=AssertionError("should not refetch")) as mock_fetch,
+            patch("downloader.resolvers.dispatcher.default_dispatcher.resolvers", [fake_gd, resolver]),
+        ):
+            res = resolver.resolve(dc_url, options={"page_html": dc_html})
+
+        mock_fetch.assert_not_called()
+        self.assertEqual(res["filename"], "ShadowOfTheNinja_KR.zip")
+        self.assertIn("쉐도우 오브 더 닌자", res["article_title"])
+
+        # jobs.json 저장 시 page_html은 제외되어야 함
+        job = DownloadJob(dc_url, "/tmp", options={"page_html": dc_html, "subfolder": "test"})
+        stored = job.to_storage_dict()
+        self.assertNotIn("page_html", stored["options"])
+        self.assertEqual(stored["options"].get("subfolder"), "test")
+
+    def test_cloudflare_challenge_html_raises_clear_permission_error(self):
+        cf_html = "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>cf-browser-verification</body></html>"
+        resolver = WebPageResolver()
+        with self.assertRaises(PermissionError) as ctx:
+            resolver.resolve_from_html(
+                cf_html,
+                "https://gall.dcinside.com/mgallery/board/view/?id=retrogame&no=277740",
+            )
+        self.assertIn("Cloudflare", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
