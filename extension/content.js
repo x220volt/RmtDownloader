@@ -983,8 +983,15 @@
       try {
         let activePageHtml = "";
         try {
-          const title = document.title || "";
-          const bodyClone = document.body ? document.body.cloneNode(true) : null;
+          let targetDoc = document;
+          try {
+            const mf = document.getElementById("mainFrame");
+            if (mf && mf.contentDocument && mf.contentDocument.body) {
+              targetDoc = mf.contentDocument;
+            }
+          } catch (e) {}
+          const title = targetDoc.title || document.title || "";
+          const bodyClone = targetDoc.body ? targetDoc.body.cloneNode(true) : null;
           if (bodyClone) {
             bodyClone.querySelectorAll("style, svg, noscript, iframe, #rd-toast-container").forEach((el) => el.remove());
             let bodyHtml = bodyClone.innerHTML || "";

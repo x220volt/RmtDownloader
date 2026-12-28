@@ -1343,7 +1343,14 @@ class WebPageResolver(BaseResolver):
                 len(preloaded_html),
                 url,
             )
-            return self.resolve_from_html(preloaded_html, url, options=options)
+            try:
+                return self.resolve_from_html(preloaded_html, url, options=options)
+            except FileNotFoundError:
+                # 네이버 블로그/카페 등 외곽 iframe 껍데기 HTML이 전달된 경우 서버 측 언래핑 요청으로 자동 폴백
+                logger.info(
+                    "[WebPageResolver] 전달된 page_html에서 링크 미발견 -> 서버 측 페이지 조회(iframe 언래핑 포함)로 폴백: %s",
+                    url,
+                )
 
         try:
             html_text, final_url = self._fetch_html(

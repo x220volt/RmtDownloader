@@ -367,6 +367,21 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
             )
         self.assertIn("Cloudflare", str(ctx.exception))
 
+    def test_empty_iframe_shell_page_html_falls_back_to_server_fetch(self):
+        nb_url = "https://blog.naver.com/jsyhmju/224494466904"
+        empty_shell = "<html><head><title>[XBOX360] 레고 마블 어벤져스 한글패치</title></head><body></body></html>"
+        inner_html = (
+            "<html><head><title>[XBOX360] 레고 마블 어벤져스 한글패치 배포</title></head>"
+            "<body><div class='se-main-container'>"
+            "<a href='https://download.blog.naver.com/open/abc/def/patch.xkreg'>patch.xkreg</a>"
+            "</div></body></html>"
+        )
+        resolver = WebPageResolver()
+        with patch.object(resolver, "_fetch_html", return_value=(inner_html, nb_url)) as mock_fetch:
+            res = resolver.resolve(nb_url, options={"page_html": empty_shell})
+        mock_fetch.assert_called_once()
+        self.assertEqual(res["url"], "https://download.blog.naver.com/open/abc/def/patch.xkreg")
+
 
 if __name__ == "__main__":
     unittest.main()

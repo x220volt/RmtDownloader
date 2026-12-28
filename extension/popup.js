@@ -2404,8 +2404,15 @@ async function sendCurrentTab() {
           target: { tabId: tab.id },
           func: () => {
             try {
-              const title = document.title || "";
-              const bodyClone = document.body ? document.body.cloneNode(true) : null;
+              let targetDoc = document;
+              try {
+                const mf = document.querySelector("#mainFrame");
+                if (mf && mf.contentDocument && mf.contentDocument.body) {
+                  targetDoc = mf.contentDocument;
+                }
+              } catch (e) {}
+              const title = targetDoc.title || document.title || "";
+              const bodyClone = targetDoc.body ? targetDoc.body.cloneNode(true) : null;
               if (!bodyClone) return "";
               bodyClone.querySelectorAll("style, svg, noscript, iframe").forEach((el) => el.remove());
               let bodyHtml = bodyClone.innerHTML || "";

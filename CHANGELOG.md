@@ -4,6 +4,13 @@
 
 ---
 
+## [v0.4.19] - 2026-12-28
+- **🔧 네이버 블로그·카페 `#mainFrame` `page_html` 추출 및 서버 자동 폴백 수정 (`extension/*`, `downloader/resolvers/webpage.py`)**:
+  - 크롬 확장이 `page_html`을 수집할 때 `#mainFrame` 내부 프레임이 존재하면 겉 껍데기 대신 실제 내부 본문(`mainFrame.contentDocument.body`)을 추출하도록 수정.
+  - 서버 `WebPageResolver`에서도 전달받은 `page_html`에서 다운로드 링크를 찾지 못하면 서버 측 페이지 조회(`iframe` 언래핑 포함)로 자동 폴백하도록 보강.
+
+---
+
 ## [v0.4.18] - 2026-12-28
 - **🧩 크롬 확장 도착 토스트 버튼(`이 폴더로 현재 페이지 다운로드`)에도 `page_html` 전달 추가 (`extension/content.js`, `extension/background.js`)**:
   - 페이지 도착 토스트의 원클릭 다운로드 버튼과 `background.js`의 `sendUrl` 핸들러에도 현재 열린 탭의 본문 HTML(`page_html`) 전달을 연결해, 팝업·우클릭·토스트 3개 경로 모두 서버 재접속 없이 본문을 파싱하도록 완성.
