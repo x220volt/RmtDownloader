@@ -51,6 +51,8 @@ const usernameInput = document.getElementById("usernameInput");
 const passwordInput = document.getElementById("passwordInput");
 const clipboardAutoFillCheck = document.getElementById("clipboardAutoFillCheck");
 const clipboardCopyPromptCheck = document.getElementById("clipboardCopyPromptCheck");
+const autoSendOnArrivalCheck = document.getElementById("autoSendOnArrivalCheck");
+const autoCloseTabOnSuccessCheck = document.getElementById("autoCloseTabOnSuccessCheck");
 const interceptDownloadsCheck = document.getElementById("interceptDownloadsCheck");
 const interceptDownloadsMode = document.getElementById("interceptDownloadsMode");
 const interceptDownloadsScope = document.getElementById("interceptDownloadsScope");
@@ -450,6 +452,16 @@ function setupEventListeners() {
       setStorageConfig({ clipboardCopyPrompt: clipboardCopyPromptCheck.checked });
     });
   }
+  if (autoSendOnArrivalCheck) {
+    autoSendOnArrivalCheck.addEventListener("change", () => {
+      setStorageConfig({ autoSendOnArrival: autoSendOnArrivalCheck.checked });
+    });
+  }
+  if (autoCloseTabOnSuccessCheck) {
+    autoCloseTabOnSuccessCheck.addEventListener("change", () => {
+      setStorageConfig({ autoCloseTabOnSuccess: autoCloseTabOnSuccessCheck.checked });
+    });
+  }
   if (interceptDownloadsCheck) {
     interceptDownloadsCheck.addEventListener("change", () => {
       if (interceptScopeGroup) {
@@ -580,6 +592,8 @@ async function getStorageConfig() {
     "capturePage",
     "clipboardAutoFill",
     "clipboardCopyPrompt",
+    "autoSendOnArrival",
+    "autoCloseTabOnSuccess",
     "interceptDownloads",
     "interceptDownloadsMode",
     "interceptDownloadsScope",
@@ -636,6 +650,12 @@ async function loadSettings() {
   if (clipboardCopyPromptCheck) {
     clipboardCopyPromptCheck.checked = config.clipboardCopyPrompt !== false;
   }
+  if (autoSendOnArrivalCheck) {
+    autoSendOnArrivalCheck.checked = config.autoSendOnArrival === true;
+  }
+  if (autoCloseTabOnSuccessCheck) {
+    autoCloseTabOnSuccessCheck.checked = config.autoCloseTabOnSuccess === true;
+  }
   if (interceptDownloadsCheck) {
     interceptDownloadsCheck.checked = config.interceptDownloads !== false;
   }
@@ -672,6 +692,8 @@ async function saveSettings() {
       password: password,
       clipboardAutoFill: clipboardAutoFillCheck ? clipboardAutoFillCheck.checked : true,
       clipboardCopyPrompt: clipboardCopyPromptCheck ? clipboardCopyPromptCheck.checked : true,
+      autoSendOnArrival: autoSendOnArrivalCheck ? autoSendOnArrivalCheck.checked : false,
+      autoCloseTabOnSuccess: autoCloseTabOnSuccessCheck ? autoCloseTabOnSuccessCheck.checked : false,
       interceptDownloads: interceptDownloadsCheck ? interceptDownloadsCheck.checked : true,
       interceptDownloadsMode: interceptDownloadsMode ? (interceptDownloadsMode.value || "confirm") : "confirm",
       interceptDownloadsScope: interceptDownloadsScope ? (interceptDownloadsScope.value || "hosting") : "hosting",
@@ -873,6 +895,8 @@ async function runConnectionTest() {
             password: password,
             clipboardAutoFill: clipboardAutoFillCheck ? clipboardAutoFillCheck.checked : true,
             clipboardCopyPrompt: clipboardCopyPromptCheck ? clipboardCopyPromptCheck.checked : true,
+      autoSendOnArrival: autoSendOnArrivalCheck ? autoSendOnArrivalCheck.checked : false,
+      autoCloseTabOnSuccess: autoCloseTabOnSuccessCheck ? autoCloseTabOnSuccessCheck.checked : false,
           });
 
           isServerConnected = true;
@@ -2438,6 +2462,17 @@ async function sendCurrentTab() {
     }
 
     const resData = await sendUrl(tab.url, subfolder, "", "", tab.url, tab.title || "", tab.url, "", "", activePageHtml);
+    if (tab.id && resData && Array.isArray(resData.jobs) && resData.jobs.length > 0) {
+      const jobIds = resData.jobs.map((j) => j && j.id).filter(Boolean);
+      if (jobIds.length > 0 && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({
+          action: "watchJobsForAutoClose",
+          tabId: tab.id,
+          jobIds,
+          subfolder: subfolder || "",
+        }, () => { void chrome.runtime.lastError; });
+      }
+    }
     clearSubfolderInputsAndContext();
     sendCurrentTabBtn.innerHTML = `<span>✓ 전송 완료!</span>`;
     const addedCount = resData.added_count || 1;

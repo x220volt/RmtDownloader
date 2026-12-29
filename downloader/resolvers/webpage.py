@@ -496,6 +496,101 @@ class _DirectFileResponse(Exception):
         self.resolved = resolved
 
 
+_SECONDARY_DIST_HOST_PATTERNS = (
+    re.compile(r"^[a-z0-9-]+\.tistory\.com/(?:m/)?\d+", re.I),
+    re.compile(r"^[a-z0-9-]+\.blogspot\.com/\d{4}/\d{2}/", re.I),
+    re.compile(r"^(?:m\.)?blog\.naver\.com/[A-Za-z0-9_-]+/\d+", re.I),
+    re.compile(r"^(?:m\.)?cafe\.naver\.com/(?:[A-Za-z0-9_-]+/\d+|ca-fe/cafes/\d+/articles/\d+)", re.I),
+    re.compile(r"^(?:www\.)?kone\.gg/s/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", re.I),
+    re.compile(r"^(?:www\.)?postype\.com/post/\d+", re.I),
+    re.compile(r"^gall\.dcinside\.com/(?:m?gallery/)?board/view/", re.I),
+)
+_SECONDARY_DIST_KEYWORDS_RE = re.compile(
+    r"(?:다운|패치|배포|받기|자료|링크|download|patch|release)",
+    re.I,
+)
+_SECONDARY_REF_SKIP_RE = re.compile(
+    r"(?:참고\s*(?:했|하였|하고|하셔|용|링크|문서|자료|페이지)|원본\s*출처|레퍼런스|리뷰|공략|\breference\b)",
+    re.I,
+)
+_SECONDARY_IGNORED_HOSTS = (
+    "youtube.com",
+    "youtu.be",
+    "twitter.com",
+    "x.com",
+    "namu.wiki",
+    "wikipedia.org",
+    "discord.gg",
+    "discord.com",
+    "store.steampowered.com",
+    "steamcommunity.com",
+    "twitch.tv",
+    "chzzk.naver.com",
+    "instagram.com",
+    "facebook.com",
+    "retrodb.info",
+    "redb.me",
+)
+
+
+def _extract_secondary_distribution_links(html_text: str, page_url: str) -> list[str]:
+    """1차 게시글 본문에 직접 클라우드/첨부 링크가 없을 때 2차 배포처 게시글 링크(블로그/카페/티스토리 등)를 지능적으로 탐색합니다."""
+    if not html_text:
+        return []
+    soup = BeautifulSoup(html_text, "html.parser")
+    containers = _find_content_containers(soup)
+    page_clean = (page_url or "").split("#")[0].rstrip("/")
+    page_host = (urlparse(page_url).hostname or "").lower()
+
+    scored: list[tuple[int, str]] = []
+    seen: set[str] = set()
+
+    for container in containers:
+        for a in container.find_all("a", href=True):
+            raw_href = str(a.get("href") or "").strip()
+            if not raw_href or raw_href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                continue
+            full_u = urljoin(page_url, raw_href).split("#")[0].strip()
+            if not full_u.lower().startswith(("http://", "https://")):
+                continue
+            if full_u.rstrip("/") == page_clean or full_u in seen:
+                continue
+            parsed = urlparse(full_u)
+            host = (parsed.hostname or "").lower()
+            if not host or any(host == ig or host.endswith("." + ig) for ig in _SECONDARY_IGNORED_HOSTS):
+                continue
+            if _is_image_url_or_name(full_u):
+                continue
+
+            host_and_path = f"{host}{parsed.path or ''}"
+            is_known_post = any(pat.search(host_and_path) for pat in _SECONDARY_DIST_HOST_PATTERNS)
+
+            anchor_txt = a.get_text(" ", strip=True)
+            parent_el = a.find_parent(["p", "div", "li", "td"]) or a
+            ctx_txt = parent_el.get_text(" ", strip=True)[:200]
+            if _SECONDARY_REF_SKIP_RE.search(ctx_txt) and not _SECONDARY_DIST_KEYWORDS_RE.search(anchor_txt):
+                continue
+
+            score = 0
+            if is_known_post:
+                score += 3
+            if _SECONDARY_DIST_KEYWORDS_RE.search(anchor_txt):
+                score += 3
+            elif _SECONDARY_DIST_KEYWORDS_RE.search(ctx_txt):
+                score += 2
+            if host != page_host:
+                score += 1
+
+            # 같은 도메인이면서 배포/다운로드 키워드도 없고 알려진 배포처 패턴도 아니면 제외
+            if score < 4:
+                continue
+            seen.add(full_u)
+            scored.append((score, full_u))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [u for _, u in scored[:2]]
+
+
 class WebPageResolver(BaseResolver):
     """커뮤니티 게시글이나 일반 웹페이지 내부에 포함된 다운로드 링크를 검출하여 해석하는 리졸버."""
 
@@ -1203,6 +1298,37 @@ class WebPageResolver(BaseResolver):
                     f"Cloudflare 보안 확인(봇 차단)으로 인해 서버에서 '{host_label}' 본문을 읽을 수 없습니다. "
                     "브라우저에서 게시글을 직접 연 뒤 크롬 확장 프로그램으로 전송하거나, 본문의 다운로드 링크를 직접 입력해 주세요."
                 )
+
+            # 2차 배포처 링크 자동 추적 (최대 1홉): 본문에 클라우드/첨부 없이 다른 블로그·카페 배포글 링크만 있는 경우
+            hop_depth = int((options or {}).get("_hop_depth") or 0)
+            if hop_depth < 1:
+                secondary_links = _extract_secondary_distribution_links(html_text, page_url)
+                for sec_url in secondary_links:
+                    logger.info(
+                        "[WebPageResolver] 1차 게시글 '%s'에서 2차 배포처 링크 감지 -> 자동 추적: %s",
+                        post_title,
+                        sec_url,
+                    )
+                    sec_opts = dict(options or {})
+                    sec_opts.pop("page_html", None)
+                    sec_opts["_hop_depth"] = hop_depth + 1
+                    sec_opts["referer"] = page_url
+                    try:
+                        sec_res = default_dispatcher.resolve(sec_url, options=sec_opts)
+                        if isinstance(sec_res, dict) and sec_res.get("url"):
+                            if options and options.get("subfolder"):
+                                sec_res["subfolder"] = options["subfolder"]
+                            elif post_title and post_title != "Web_Post" and not sec_res.get("subfolder"):
+                                sec_res["subfolder"] = post_title
+                            sec_res.setdefault("source_page_url", sec_url)
+                            return sec_res
+                    except Exception as sec_err:
+                        logger.warning(
+                            "[WebPageResolver] 2차 배포처 링크 추적 실패 (%s): %s",
+                            sec_url,
+                            sec_err,
+                        )
+
             raise FileNotFoundError(
                 f"게시글 '{post_title}' 본문에서 다운로드 가능한 클라우드 링크나 첨부파일을 찾을 수 없습니다."
             )

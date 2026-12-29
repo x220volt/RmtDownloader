@@ -382,6 +382,32 @@ class TestWebPageAndHtmlDownloadRejection(unittest.TestCase):
         mock_fetch.assert_called_once()
         self.assertEqual(res["url"], "https://download.blog.naver.com/open/abc/def/patch.xkreg")
 
+    def test_secondary_distribution_post_2hop_resolution(self):
+        first_url = "https://blog.naver.com/hop1/100"
+        first_html = (
+            "<html><head><title>1차 안내글</title></head>"
+            "<body><div class='se-main-container'>"
+            "<p>패치 다운로드는 아래 티스토리 배포글에서 받으세요.</p>"
+            "<a href='https://patchmaker.tistory.com/42'>한글패치 다운로드 바로가기</a>"
+            "<p>참고 영상: <a href='https://youtu.be/abc123'>유튜브</a></p>"
+            "</div></body></html>"
+        )
+        resolver = WebPageResolver()
+        fake_second = {
+            "url": "https://cdn.example.com/game_kr_v1.zip",
+            "filename": "game_kr_v1.zip",
+            "source_service": "Tistory",
+        }
+        with patch("downloader.resolvers.dispatcher.default_dispatcher.resolve", return_value=fake_second) as mock_disp:
+            res = resolver.resolve_from_html(
+                first_html, first_url, options={"subfolder": "[SFC] 테스트 게임"}
+            )
+        mock_disp.assert_called_once()
+        self.assertEqual(mock_disp.call_args.args[0], "https://patchmaker.tistory.com/42")
+        self.assertEqual(mock_disp.call_args.kwargs["options"]["_hop_depth"], 1)
+        self.assertEqual(res["filename"], "game_kr_v1.zip")
+        self.assertEqual(res["subfolder"], "[SFC] 테스트 게임")
+
 
 if __name__ == "__main__":
     unittest.main()

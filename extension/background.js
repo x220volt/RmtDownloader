@@ -519,6 +519,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
   const referer = /^https?:\/\//i.test(pageUrl) ? pageUrl : "";
   const extraOpts = {};
+  if (info.menuItemId === "send-page" && tab && tab.id) {
+    extraOpts.sourceTabId = tab.id;
+  }
   if (info.menuItemId === "send-page" && tab && tab.id && chrome.scripting && chrome.scripting.executeScript) {
     extraOpts.sourceTitle = tab.title || "";
     extraOpts.sourceUrl = pageUrl;
@@ -667,7 +670,7 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
   try {
     if (chrome.storage && chrome.storage.local) {
       config = await new Promise((res) =>
-        chrome.storage.local.get(["serverUrl", "username", "password", "capturePage"], (items) => {
+        chrome.storage.local.get(["serverUrl", "username", "password", "capturePage", "autoCloseTabOnSuccess"], (items) => {
           void chrome.runtime.lastError;
           res(items || {});
         })
@@ -785,7 +788,19 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
         }
         flashActionBadge("✓", "#10b981");
         showNotification("다운로드 추가 완료", `${count}개의 다운로드 작업이 원격 PC로 전송되었습니다!`);
-        return { ok: true, count: count };
+        const createdJobIds = Array.isArray(data.jobs)
+          ? data.jobs.map((j) => j && j.id).filter(Boolean)
+          : [];
+        if (extraOptions.sourceTabId && createdJobIds.length > 0) {
+          watchJobsAndAutoCloseTab(
+            extraOptions.sourceTabId,
+            createdJobIds,
+            targetUrl,
+            config,
+            targetSubfolder || ""
+          );
+        }
+        return { ok: true, count: count, jobIds: createdJobIds };
       } else {
         const errMsg = data.error || "서버에서 오류를 반환했습니다.";
         flashActionBadge("!", "#ef4444");
@@ -804,6 +819,85 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
   );
   await openSettingsPopupWindow();
   return { ok: false, error: "서버 연결 실패" };
+}
+
+// 3-1. 다운로드 시작/완료 확인 후 전송 탭 자동 닫기 (실패 시 탭 유지 + 경고 알림)
+async function watchJobsAndAutoCloseTab(tabId, jobIds, serverUrl, configOverride = null, fallbackSubfolder = "") {
+  if (!tabId || !Array.isArray(jobIds) || jobIds.length === 0) return;
+  let cfg = configOverride;
+  if (!cfg || typeof cfg.autoCloseTabOnSuccess !== "boolean") {
+    try {
+      cfg = await new Promise((resolve) => {
+        if (chrome.storage && chrome.storage.local) {
+          chrome.storage.local.get(
+            ["serverUrl", "username", "password", "autoCloseTabOnSuccess"],
+            (items) => resolve(items || {})
+          );
+        } else {
+          resolve({});
+        }
+      });
+    } catch (e) {
+      cfg = {};
+    }
+  }
+  if (!cfg || cfg.autoCloseTabOnSuccess !== true) return;
+
+  let baseUrl = (serverUrl || cfg.serverUrl || "http://127.0.0.1:7971").trim();
+  if (!/^https?:\/\//i.test(baseUrl)) baseUrl = "http://" + baseUrl;
+  baseUrl = baseUrl.replace(/\/+$/, "");
+
+  const idSet = new Set(jobIds.map(String));
+  const maxAttempts = 12; // 약 18초간 확인
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      const res = await fetch(`${baseUrl}/api/jobs`, {
+        method: "GET",
+        headers: {
+          "X-Auth-User": cfg.username || "admin",
+          "X-Auth-Password": cfg.password || "",
+        },
+        signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined,
+      });
+      if (!res.ok) continue;
+      const data = await res.json().catch(() => null);
+      const jobs = data && Array.isArray(data.jobs) ? data.jobs : [];
+      const matched = jobs.filter((j) => j && idSet.has(String(j.id)));
+      if (matched.length === 0) continue;
+
+      const hasSuccess = matched.some((j) => j.status === "downloading" || j.status === "completed");
+      if (hasSuccess) {
+        try {
+          if (chrome.tabs && chrome.tabs.remove) {
+            chrome.tabs.remove(tabId, () => { void chrome.runtime.lastError; });
+          }
+        } catch (e) {}
+        return;
+      }
+
+      const allFailed = matched.every((j) => j.status === "failed" || j.status === "cancelled");
+      if (allFailed) {
+        const errMsg = (matched[0] && matched[0].error_message) || "다운로드 링크를 찾지 못했습니다.";
+        // 실패 시 사용자가 페이지 내 2차 링크를 눌러도 폴더명이 유지되도록 컨텍스트 복원
+        if (fallbackSubfolder) {
+          saveRetroDbContext({ subfolder: fallbackSubfolder, clickedAt: Date.now() }).catch(() => {});
+        }
+        try {
+          if (chrome.tabs && chrome.tabs.sendMessage) {
+            chrome.tabs.sendMessage(
+              tabId,
+              { action: "rdAutoSendFailed", error: errMsg },
+              () => { void chrome.runtime.lastError; }
+            );
+          }
+        } catch (e) {}
+        return;
+      }
+    } catch (e) {
+      // 일시적 통신 오류는 다음 폴링에서 재시도
+    }
+  }
 }
 
 // 4. 확장 아이콘 배지 피드백
@@ -837,10 +931,11 @@ function showNotification(title, message) {
 }
 
 // 6. 팝업 및 콘텐츠/오프스크린 스크립트 메시지 수신 리스너
-chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (!request) return false;
 
   if (request.action === "sendUrl") {
+    const senderTabId = sender && sender.tab && sender.tab.id ? sender.tab.id : null;
     sendToServer(request.url, request.referer || "", {
       password: request.password || "",
       subfolder: request.subfolder || "",
@@ -848,10 +943,19 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
       sourceUrl: request.sourceUrl || "",
       rawClipboardText: request.rawClipboardText || "",
       pageHtml: request.pageHtml || "",
+      sourceTabId: senderTabId,
     })
       .then((result) => sendResponse(Object.assign({ status: "done" }, result || {})))
       .catch((err) => sendResponse({ ok: false, error: err ? err.message : "unknown" }));
     return true;
+  }
+
+  if (request.action === "watchJobsForAutoClose") {
+    if (request.tabId && Array.isArray(request.jobIds) && request.jobIds.length > 0) {
+      watchJobsAndAutoCloseTab(request.tabId, request.jobIds, "", null, request.subfolder || "");
+    }
+    sendResponse({ ok: true });
+    return false;
   }
 
   if (request.action === "checkClipboardNow") {

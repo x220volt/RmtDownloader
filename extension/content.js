@@ -87,21 +87,22 @@
     const t = sanitizeFolderPart(title);
     const vRaw = sanitizeFolderPart(version);
     const a = sanitizeFolderPart(author);
-    const parts = [];
-    if (p) {
-      parts.push(`[${p}]`);
-    }
+    const leafParts = [];
     if (t) {
-      parts.push(t);
+      leafParts.push(t);
     }
     if (vRaw && vRaw !== "-") {
       const vNorm = /^v/i.test(vRaw) ? vRaw : `v${vRaw}`;
-      parts.push(vNorm);
+      leafParts.push(vNorm);
     }
     if (a && a !== "-") {
-      parts.push(`(${a})`);
+      leafParts.push(`(${a})`);
     }
-    return parts.join(" ").trim();
+    const leaf = leafParts.join(" ").trim();
+    if (p && leaf) {
+      return `${p}/${leaf}`;
+    }
+    return p || leaf;
   }
 
   function readElementText(root, selector) {
@@ -1068,6 +1069,25 @@
     shadow.appendChild(card);
     container.appendChild(host);
     scheduleRetroDbAutoHide(RETRODB_TOAST_AUTO_HIDE_MS);
+
+    // 설정에서 "배포처 페이지 도착 시 자동 전송"이 켜져 있으면 0.6초 후 자동 전송
+    try {
+      if (chrome.storage && chrome.storage.local) {
+        chrome.storage.local.get(["autoSendOnArrival"], (items) => {
+          if (!chrome.runtime.lastError && items && items.autoSendOnArrival === true) {
+            if (!dlBtn.disabled && host.isConnected) {
+              dlBtn.textContent = "⚡ 자동 전송 준비 중...";
+              setTimeout(() => {
+                if (!dlBtn.disabled && host.isConnected) {
+                  dlBtn.click();
+                }
+              }, 600);
+            }
+          }
+        });
+      }
+    } catch (e) {}
+
     return true;
   }
 
@@ -1194,6 +1214,40 @@
   document.addEventListener("auxclick", onAuxClickEvent, true);
 
   checkPendingRetroDbArrival();
+
+  // 백그라운드에서 자동 전송된 작업이 실패해 탭이 유지된 경우 경고 토스트 표시
+  try {
+    if (chrome.runtime && chrome.runtime.onMessage) {
+      chrome.runtime.onMessage.addListener((msg) => {
+        if (!msg || msg.action !== "rdAutoSendFailed") return;
+        const container = getToastContainer();
+        if (!container) return;
+        const warnHost = document.createElement("div");
+        const shadow = warnHost.attachShadow({ mode: "open" });
+        const box = document.createElement("div");
+        box.style.cssText =
+          "pointer-events:auto;background:#1e1b18;color:#fde68a;border:1px solid #f59e0b;border-radius:10px;padding:12px 14px;font-family:sans-serif;font-size:12.5px;box-shadow:0 8px 24px rgba(0,0,0,0.45);max-width:340px;line-height:1.45;";
+        const titleEl = document.createElement("div");
+        titleEl.style.cssText = "font-weight:700;margin-bottom:4px;color:#fbbf24;";
+        titleEl.textContent = "⚠️ 자동 다운로드 실패 (탭 유지됨)";
+        const msgEl = document.createElement("div");
+        msgEl.style.cssText = "color:#e5e7eb;font-size:12px;margin-bottom:8px;word-break:break-word;";
+        msgEl.textContent = (msg.error || "페이지에서 직접 다운로드 링크를 확인해 주세요.").slice(0, 140);
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.textContent = "확인";
+        closeBtn.style.cssText =
+          "background:#374151;color:#fff;border:none;border-radius:6px;padding:4px 10px;font-size:11.5px;cursor:pointer;";
+        closeBtn.addEventListener("click", () => warnHost.remove());
+        box.appendChild(titleEl);
+        box.appendChild(msgEl);
+        box.appendChild(closeBtn);
+        shadow.appendChild(box);
+        container.appendChild(warnHost);
+        setTimeout(() => { if (warnHost.isConnected) warnHost.remove(); }, 15000);
+      });
+    }
+  } catch (e) {}
 
   try {
     if (chrome.runtime && chrome.runtime.onMessage) {

@@ -308,7 +308,7 @@ def desktop_local_login():
     remote_ip = (request.remote_addr or "").strip()
     if remote_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
         return jsonify({"success": False, "error": "Local desktop access only"}), 403
-    token = str(request.args.get("token") or "").strip()
+    token = (request.args.get("token") or "").strip()
     if not token or not hmac.compare_digest(token, _DESKTOP_LOCAL_TOKEN):
         return jsonify({"success": False, "error": "Invalid desktop token"}), 403
     settings = load_settings()
