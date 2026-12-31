@@ -879,9 +879,14 @@ async function watchJobsAndAutoCloseTab(tabId, jobIds, serverUrl, configOverride
       const allFailed = matched.every((j) => j.status === "failed" || j.status === "cancelled");
       if (allFailed) {
         const errMsg = (matched[0] && matched[0].error_message) || "다운로드 링크를 찾지 못했습니다.";
-        // 실패 시 사용자가 페이지 내 2차 링크를 눌러도 폴더명이 유지되도록 컨텍스트 복원
+        // 실패 시 사용자가 페이지 내 2차 링크를 수동으로 눌러도 폴더명만 유지되도록 복원 (자동 전송은 절대 재실행 안 함)
         if (fallbackSubfolder) {
-          saveRetroDbContext({ subfolder: fallbackSubfolder, clickedAt: Date.now() }).catch(() => {});
+          saveRetroDbContext({
+            subfolder: fallbackSubfolder,
+            clickedAt: Date.now(),
+            sourceTabId: tabId,
+            manualOnly: true,
+          }).catch(() => {});
         }
         try {
           if (chrome.tabs && chrome.tabs.sendMessage) {
@@ -1142,9 +1147,47 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === "saveRetroDbContext") {
-    saveRetroDbContext(request.context)
+    const ctxToSave = Object.assign({}, request.context || {});
+    if (sender && sender.tab && typeof sender.tab.id === "number") {
+      ctxToSave.sourceTabId = sender.tab.id;
+    }
+    saveRetroDbContext(ctxToSave)
       .then((ok) => sendResponse({ ok: ok }))
       .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (request.action === "checkRetroDbArrivalTab") {
+    getValidRetroDbContext()
+      .then((ctx) => {
+        if (!ctx || !ctx.subfolder) {
+          sendResponse({ ok: true, valid: false });
+          return;
+        }
+        // 자동 도착 토스트/전송은 클릭 후 60초 이내 + 실제 출처 탭(openerTabId/동일 탭) 또는 retrodb referrer인 경우에만 허용
+        const ageMs = Date.now() - (ctx.clickedAt || 0);
+        if (ageMs < 0 || ageMs > 60 * 1000) {
+          sendResponse({ ok: true, valid: false });
+          return;
+        }
+        const ref = String(request.referrer || "").toLowerCase();
+        const isRetroRef = ref.includes("retrodb.info");
+        const tabId = sender && sender.tab ? sender.tab.id : null;
+        const openerTabId = sender && sender.tab ? sender.tab.openerTabId : null;
+        const hasSourceTab = typeof ctx.sourceTabId === "number";
+        const isFromSourceTab = hasSourceTab && (tabId === ctx.sourceTabId || openerTabId === ctx.sourceTabId);
+        if (!isRetroRef && !isFromSourceTab) {
+          sendResponse({ ok: true, valid: false });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          valid: true,
+          ctx,
+          allowAutoSend: !ctx.manualOnly,
+        });
+      })
+      .catch(() => sendResponse({ ok: false, valid: false }));
     return true;
   }
 

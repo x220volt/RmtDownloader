@@ -786,7 +786,7 @@
     return true;
   }
 
-  function showRetroDbArrivalToast(ctx) {
+  function showRetroDbArrivalToast(ctx, allowAutoSend = true) {
     if (!ctx || !ctx.subfolder) return false;
     const container = document.body || document.documentElement;
     if (!container) return false;
@@ -1070,23 +1070,25 @@
     container.appendChild(host);
     scheduleRetroDbAutoHide(RETRODB_TOAST_AUTO_HIDE_MS);
 
-    // 설정에서 "배포처 페이지 도착 시 자동 전송"이 켜져 있으면 0.6초 후 자동 전송
-    try {
-      if (chrome.storage && chrome.storage.local) {
-        chrome.storage.local.get(["autoSendOnArrival"], (items) => {
-          if (!chrome.runtime.lastError && items && items.autoSendOnArrival === true) {
-            if (!dlBtn.disabled && host.isConnected) {
-              dlBtn.textContent = "⚡ 자동 전송 준비 중...";
-              setTimeout(() => {
-                if (!dlBtn.disabled && host.isConnected) {
-                  dlBtn.click();
-                }
-              }, 600);
+    // 설정에서 "배포처 페이지 도착 시 자동 전송"이 켜져 있고, 실제 배포처 이동 탭인 경우에만 0.6초 후 자동 전송
+    if (allowAutoSend) {
+      try {
+        if (chrome.storage && chrome.storage.local) {
+          chrome.storage.local.get(["autoSendOnArrival"], (items) => {
+            if (!chrome.runtime.lastError && items && items.autoSendOnArrival === true) {
+              if (!dlBtn.disabled && host.isConnected) {
+                dlBtn.textContent = "⚡ 자동 전송 준비 중...";
+                setTimeout(() => {
+                  if (!dlBtn.disabled && host.isConnected) {
+                    dlBtn.click();
+                  }
+                }, 600);
+              }
             }
-          }
-        });
-      }
-    } catch (e) {}
+          });
+        }
+      } catch (e) {}
+    }
 
     return true;
   }
@@ -1098,16 +1100,32 @@
     if (!/^https?:\/\//i.test(location.href || "")) {
       return;
     }
-    const ctx = await getValidRetroDbContext();
-    if (!ctx || !ctx.subfolder) {
+    if (!chrome.runtime || !chrome.runtime.sendMessage) {
       return;
     }
+    const checkRes = await new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          { action: "checkRetroDbArrivalTab", referrer: document.referrer || "" },
+          (res) => {
+            void chrome.runtime.lastError;
+            resolve(res || null);
+          }
+        );
+      } catch (e) {
+        resolve(null);
+      }
+    });
+    if (!checkRes || !checkRes.valid || !checkRes.ctx || !checkRes.ctx.subfolder) {
+      return;
+    }
+    const ctx = checkRes.ctx;
     const dedupKey = `${ctx.clickedAt}|${location.href}`;
     if (dedupKey === lastShownRetroDbToastKey) {
       return;
     }
     lastShownRetroDbToastKey = dedupKey;
-    showRetroDbArrivalToast(ctx);
+    showRetroDbArrivalToast(ctx, checkRes.allowAutoSend === true);
   }
 
   async function triggerToastForClipboardText(rawText) {
