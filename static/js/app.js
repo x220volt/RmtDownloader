@@ -2840,7 +2840,9 @@ window.downloadKonePost = async function (url, title, id) {
 // ==========================================
 let _watcherTemplatesCache = [];
 let _watcherPluginsBound = false;
-const _expandedWatcherPluginIds = new Set();
+let _watcherInstalledCache = [];
+let _selectedWatcherPluginId = '';
+let _selectedWatcherSubTab = 'posts'; // 'posts' | 'settings'
 
 function _escapeAttr(str) {
   return String(str == null ? '' : str)
@@ -3126,23 +3128,70 @@ async function loadWatcherPluginsUI() {
       }
     }
 
+    _watcherInstalledCache = installed;
     if (installed.length === 0) {
+      _selectedWatcherPluginId = '';
       listEl.innerHTML = `
-        <div style="text-align: center; padding: 22px 14px; color: var(--text-muted); font-size: 0.84rem; background: rgba(0,0,0,0.2); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); line-height: 1.6;">
+        <div style="text-align: center; padding: 24px 14px; color: var(--text-muted); font-size: 0.84rem; background: rgba(0,0,0,0.2); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); line-height: 1.6;">
           설치된 자동 감시 플러그인이 없습니다.<br>
-          상단의 <strong>📂 JSON 파일 업로드</strong> 또는 <strong>✏️ JSON 직접 작성 / 테스트</strong>로 원하는 사이트 감시 플러그인을 추가하세요.
+          상단의 <strong>📂 JSON 업로드</strong> 또는 <strong>✏️ JSON 작성</strong>으로 원하는 사이트 감시 플러그인을 추가하세요.
         </div>`;
       return;
     }
 
-    listEl.innerHTML = installed.map((item) => _renderWatcherPluginCard(item)).join('');
-    _bindWatcherPluginCardEvents(listEl, installed);
+    if (!_selectedWatcherPluginId || !installed.some((x) => x.id === _selectedWatcherPluginId)) {
+      const firstEnabled = installed.find((x) => x.config && x.config.enabled);
+      _selectedWatcherPluginId = (firstEnabled || installed[0]).id;
+    }
+
+    _renderWatcherWorkspace(listEl, installed);
   } catch (err) {
     listEl.innerHTML = `<div style="color:#f87171; font-size:0.82rem;">플러그인 목록 로드 실패: ${_escapeAttr(err.message)}</div>`;
   }
 }
 
-function _renderWatcherPluginCard(item) {
+function _renderWatcherWorkspace(listEl, installed) {
+  const selectedItem = installed.find((x) => x.id === _selectedWatcherPluginId) || installed[0];
+  if (!selectedItem) return;
+  _selectedWatcherPluginId = selectedItem.id;
+
+  const stripHtml = installed
+    .map((item) => {
+      const pid = item.id;
+      const m = item.manifest || {};
+      const cfg = item.config || {};
+      const st = item.status || {};
+      const enabled = Boolean(cfg.enabled);
+      const health = st.health || (st.is_checking ? 'checking' : enabled ? 'active' : 'paused');
+      const dotColor =
+        health === 'checking'
+          ? '#38bdf8'
+          : health === 'error'
+            ? '#ef4444'
+            : health === 'active'
+              ? '#10b981'
+              : '#64748b';
+      const isSelected = pid === _selectedWatcherPluginId;
+      return `
+        <div class="wp-selector-pill ${isSelected ? 'selected' : ''}" data-wp-select="${_escapeAttr(pid)}" title="${_escapeAttr(m.description || m.name || pid)}">
+          <span class="wp-dot" style="background:${dotColor};"></span>
+          <span class="wp-pill-name">${_escapeAttr(m.name || pid)}</span>
+          <label class="wp-switch" title="${enabled ? '감시 켜짐 (클릭하여 끄기)' : '감시 꺼짐 (클릭하여 켜기)'}">
+            <input type="checkbox" data-wp-pill-toggle="${_escapeAttr(pid)}" ${enabled ? 'checked' : ''}>
+            <span class="wp-switch-slider"></span>
+          </label>
+        </div>`;
+    })
+    .join('');
+
+  listEl.innerHTML = `
+    <div class="wp-selector-strip">${stripHtml}</div>
+    ${_renderWatcherPluginDetail(selectedItem)}
+  `;
+  _bindWatcherWorkspaceEvents(listEl, installed);
+}
+
+function _renderWatcherPluginDetail(item) {
   const pid = item.id;
   const m = item.manifest || {};
   const cfg = item.config || {};
@@ -3163,38 +3212,32 @@ function _renderWatcherPluginCard(item) {
     const intIdx = baseSchema.findIndex((f) => f && f.key === 'interval_sec');
     const maxPostsField = {
       key: 'max_posts_per_check',
-      label: '1회 최대 처리 글 수 (0=무제한, 예: 1)',
+      label: '1회 최대 처리 글 수 (0=무제한)',
       type: 'number',
       min: 0,
       max: 100,
       default: 0,
     };
-    if (intIdx >= 0) {
-      baseSchema.splice(intIdx + 1, 0, maxPostsField);
-    } else {
-      baseSchema.push(maxPostsField);
-    }
+    if (intIdx >= 0) baseSchema.splice(intIdx + 1, 0, maxPostsField);
+    else baseSchema.push(maxPostsField);
     existingKeys.add('max_posts_per_check');
   }
   if (!existingKeys.has('base_subfolder')) {
     const insertIdx = baseSchema.findIndex((f) => f && f.key === 'subfolder');
     const baseSubField = {
       key: 'base_subfolder',
-      label: '플러그인 전용 저장 폴더 (비우면 다운로드 루트)',
+      label: '플러그인 전용 저장 폴더 (비우면 루트)',
       type: 'text',
       placeholder: '예: Kone, DC_레트로게임기',
       default: m.name || pid,
     };
-    if (insertIdx >= 0) {
-      baseSchema.splice(insertIdx, 0, baseSubField);
-    } else {
-      baseSchema.push(baseSubField);
-    }
+    if (insertIdx >= 0) baseSchema.splice(insertIdx, 0, baseSubField);
+    else baseSchema.push(baseSubField);
   }
   if (!existingKeys.has('file_include_keywords')) {
     baseSchema.push({
       key: 'file_include_keywords',
-      label: '파일명 포함 키워드 (화이트리스트, 쉼표 구분)',
+      label: '파일명 포함 키워드 (쉼표 구분)',
       type: 'text',
       placeholder: '예: zip, 7z (비우면 전체)',
       default: '',
@@ -3203,16 +3246,44 @@ function _renderWatcherPluginCard(item) {
   if (!existingKeys.has('file_exclude_keywords')) {
     baseSchema.push({
       key: 'file_exclude_keywords',
-      label: '파일명 제외 키워드 (블랙리스트, 쉼표 구분)',
+      label: '파일명 제외 키워드 (쉼표 구분)',
       type: 'text',
       placeholder: '예: apk, exe',
       default: '',
     });
   }
-  const schema = baseSchema;
 
-  const listParser = (m.list && m.list.parser) || 'html';
-  const detailParser = (m.detail && m.detail.parser) || 'html';
+  const filterKeys = new Set(['include_keywords', 'exclude_keywords', 'file_include_keywords', 'file_exclude_keywords']);
+  const basicFields = baseSchema.filter((f) => !filterKeys.has(f.key));
+  const filterFields = baseSchema.filter((f) => filterKeys.has(f.key));
+
+  const renderFields = (fields) =>
+    fields
+      .map((f) => {
+        const val = cfg[f.key] !== undefined ? cfg[f.key] : (f.default !== undefined ? f.default : '');
+        const ftype = f.type || 'text';
+        const isFullWidth = f.key === 'board_url' || f.key === 'cookie' || ftype === 'url' || ftype === 'password';
+        const spanStyle = isFullWidth ? 'grid-column: 1 / -1;' : '';
+        if (ftype === 'checkbox') {
+          return `
+            <label class="form-label" style="${spanStyle} display:flex; align-items:center; gap:7px; cursor:pointer; margin:2px 0; align-self:end; padding:6px 0;">
+              <input type="checkbox" data-wp-field="${_escapeAttr(f.key)}" ${val ? 'checked' : ''} style="accent-color: var(--accent-primary); width: 15px; height: 15px;">
+              <span style="color:#e2e8f0; font-size:0.8rem;">${_escapeAttr(f.label || f.key)}</span>
+            </label>`;
+        }
+        return `
+          <div class="form-group" style="${spanStyle} margin-bottom:0;">
+            <label class="form-label" style="font-size:0.74rem; margin-bottom:3px; color:#cbd5e1;">${_escapeAttr(f.label || f.key)}</label>
+            <input type="${_escapeAttr(ftype)}" class="form-input" data-wp-field="${_escapeAttr(f.key)}"
+              style="font-size:0.8rem; padding:6px 9px;"
+              value="${_escapeAttr(val)}"
+              placeholder="${_escapeAttr(f.placeholder || '')}"
+              ${f.min !== undefined ? `min="${_escapeAttr(f.min)}"` : ''}
+              ${f.max !== undefined ? `max="${_escapeAttr(f.max)}"` : ''}>
+          </div>`;
+      })
+      .join('');
+
   const health = st.health || (st.is_checking ? 'checking' : enabled ? 'active' : 'paused');
   const badgeColor =
     health === 'checking'
@@ -3228,161 +3299,137 @@ function _renderWatcherPluginCard(item) {
       ? `🔄 ${progMsg || '게시판 확인 중...'}`
       : lastSt.message || (enabled ? '감시 활성화됨' : '감시 꺼짐');
   const nextTs = st.next_check_time ? Number(st.next_check_time) : 0;
-  const cdInitial =
-    health === 'active' && nextTs > 0 ? _formatWatcherCountdown(nextTs) : '';
+  const cdInitial = health === 'active' && nextTs > 0 ? _formatWatcherCountdown(nextTs) : '';
   const sc = st.summary_counts || {};
-  const isExpanded = _expandedWatcherPluginIds.has(pid);
-
-  const fieldsHtml = schema
-    .map((f) => {
-      const val = cfg[f.key] !== undefined ? cfg[f.key] : (f.default !== undefined ? f.default : '');
-      const ftype = f.type || 'text';
-      const isFullWidth = f.key === 'board_url' || f.key === 'cookie' || ftype === 'url' || ftype === 'password';
-      const spanStyle = isFullWidth ? 'grid-column: 1 / -1;' : '';
-      if (ftype === 'checkbox') {
-        return `
-          <label class="form-label" style="${spanStyle} display:flex; align-items:center; gap:7px; cursor:pointer; margin:2px 0; align-self:end; padding:6px 0;">
-            <input type="checkbox" data-wp-field="${_escapeAttr(f.key)}" ${val ? 'checked' : ''} style="accent-color: var(--accent-primary); width: 15px; height: 15px;">
-            <span style="color:#e2e8f0; font-size:0.8rem;">${_escapeAttr(f.label || f.key)}</span>
-          </label>`;
-      }
-      return `
-        <div class="form-group" style="${spanStyle} margin-bottom:0;">
-          <label class="form-label" style="font-size:0.75rem; margin-bottom:3px;">${_escapeAttr(f.label || f.key)}</label>
-          <input type="${_escapeAttr(ftype)}" class="form-input" data-wp-field="${_escapeAttr(f.key)}"
-            style="font-size:0.8rem; padding:6px 9px;"
-            value="${_escapeAttr(val)}"
-            placeholder="${_escapeAttr(f.placeholder || '')}"
-            ${f.min !== undefined ? `min="${_escapeAttr(f.min)}"` : ''}
-            ${f.max !== undefined ? `max="${_escapeAttr(f.max)}"` : ''}>
-        </div>`;
-    })
-    .join('');
-
+  const boardUrl = String(cfg.board_url || '').trim();
   const wm = st.last_checked_post;
-  const wmSummaryText = wm
-    ? `${wm.title}${wm.checked_at ? ` (${wm.checked_at})` : ''}`
-    : '기준점 미설정';
-  const baseFolderLabel = cfg.base_subfolder ? `📁 ${cfg.base_subfolder}` : '📁 루트';
+  const logs = Array.isArray(st.recent_logs) ? st.recent_logs : [];
+  const isPostsTab = _selectedWatcherSubTab !== 'settings';
 
   const wmHtml = wm
-    ? `<a href="${_escapeAttr(wm.url)}" target="_blank" rel="noopener noreferrer" style="color:#e2e8f0; font-weight:600; text-decoration:none;">${_escapeAttr(wm.title)}</a>` +
-      `<div style="font-size:0.73rem; color:#94a3b8; margin-top:2px;">확인 시각: ${_escapeAttr(wm.checked_at || '-')} · ${_escapeAttr(wm.message || '')}</div>`
-    : '아직 확인된 게시글 기준점이 없습니다. <strong>⚡ 확인</strong> 또는 <strong>📌 기준점 재설정</strong>을 눌러주세요.';
+    ? `<a href="${_escapeAttr(wm.url)}" target="_blank" rel="noopener noreferrer" style="color:#f1f5f9; font-weight:600; text-decoration:none;">${_escapeAttr(wm.title)}</a>` +
+      `<span style="color:#94a3b8; font-size:0.74rem; margin-left:6px;">(${_escapeAttr(wm.checked_at || '-')})</span>`
+    : '<span style="color:#94a3b8;">기준점 미설정 · <strong>⚡ 확인</strong> 또는 <strong>📌 기준점 재설정</strong>을 눌러주세요.</span>';
 
-  const logs = Array.isArray(st.recent_logs) ? st.recent_logs : [];
-  const logsHtml = logs.length
-    ? `<div style="margin-top:10px;">
-         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:5px;">
-           <span style="font-size:0.75rem; font-weight:700; color:#cbd5e1;">📋 최근 감시 게시글 (${logs.length}건 · ✅${sc.downloaded || 0} · 🚫${sc.filtered || 0} · 📄${sc.no_links || 0} · ❌${sc.failed || 0})</span>
-           <div style="display:inline-flex; gap:4px;" data-wp-log-filter="${_escapeAttr(pid)}">
-             <button type="button" class="btn btn-secondary active" data-log-mode="all" style="font-size:0.68rem; padding:2px 6px;">전체</button>
-             <button type="button" class="btn btn-secondary" data-log-mode="downloaded" style="font-size:0.68rem; padding:2px 6px;">✅ 받음</button>
-             <button type="button" class="btn btn-secondary" data-log-mode="filtered" style="font-size:0.68rem; padding:2px 6px;">🚫 필터</button>
-             <button type="button" class="btn btn-secondary" data-log-mode="not_downloaded" style="font-size:0.68rem; padding:2px 6px;">📄 미받음</button>
-           </div>
-         </div>
-         <div class="wp-recent-logs-list" style="max-height:220px; overflow-y:auto; font-size:0.75rem; background:rgba(0,0,0,0.32); border-radius:var(--radius-sm); border:1px solid rgba(255,255,255,0.07); padding:4px 8px;">
-           ${logs
-             .map((lg) => {
-               const isDone = lg.status === 'success' || lg.status === 'duplicate';
-               const badge =
-                 lg.status === 'success'
-                   ? '<span style="color:#34d399; font-weight:600;">✅ 받음</span>'
-                   : lg.status === 'duplicate'
-                     ? '<span style="color:#38bdf8; font-weight:600;">🔁 중복</span>'
-                     : lg.status === 'dry_run'
-                       ? '<span style="color:#fcd34d; font-weight:600;">🧪 미리보기</span>'
-                       : lg.status === 'failed'
-                         ? '<span style="color:#f87171; font-weight:600;">❌ 실패</span>'
-                         : lg.status === 'filtered'
-                           ? '<span style="color:#f59e0b; font-weight:600;">🚫 필터</span>'
-                           : '<span style="color:#94a3b8;">📄 미받음</span>';
-               const catTag = lg.category
-                 ? `<span style="font-size:0.68rem; padding:1px 4px; border-radius:3px; background:rgba(148,163,184,0.16); color:#cbd5e1; margin-right:4px;">${_escapeAttr(lg.category)}</span>`
-                 : '';
-               return `<div class="wp-log-row" data-log-downloaded="${isDone ? '1' : '0'}" data-log-status="${_escapeAttr(lg.status || '')}" style="padding:5px 0; border-bottom:1px solid rgba(255,255,255,0.05); display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                 <div style="min-width:0; flex:1;">
-                   <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                     ${badge} ${catTag}<a href="${_escapeAttr(lg.url)}" target="_blank" rel="noopener noreferrer" style="color:#f1f5f9; text-decoration:none;">${_escapeAttr(lg.title)}</a>
-                   </div>
-                   <div style="font-size:0.69rem; color:#94a3b8; margin-top:1px;">${_escapeAttr(lg.message || '')} · ${_escapeAttr(lg.post_time || lg.time || '')}</div>
-                 </div>
-                 <button type="button" class="btn btn-secondary" data-wp-dl-post="${_escapeAttr(pid)}" data-post-url="${_escapeAttr(lg.url)}" data-post-title="${_escapeAttr(lg.title)}" data-post-id="${_escapeAttr(lg.id || '')}" style="font-size:0.68rem; padding:2px 7px; white-space:nowrap; flex-shrink:0;" title="이 게시글에서 다운로드 링크 추출 후 즉시 받기">⬇️ 받기</button>
-               </div>`;
-             })
-             .join('')}
-         </div>
-       </div>`
-    : '';
+  const logsBodyHtml = logs.length
+    ? logs
+        .map((lg) => {
+          const isDone = lg.status === 'success' || lg.status === 'duplicate';
+          const badge =
+            lg.status === 'success'
+              ? '<span style="color:#34d399; font-weight:600;">✅ 받음</span>'
+              : lg.status === 'duplicate'
+                ? '<span style="color:#38bdf8; font-weight:600;">🔁 중복</span>'
+                : lg.status === 'dry_run'
+                  ? '<span style="color:#fcd34d; font-weight:600;">🧪 미리보기</span>'
+                  : lg.status === 'failed'
+                    ? '<span style="color:#f87171; font-weight:600;">❌ 실패</span>'
+                    : lg.status === 'filtered'
+                      ? '<span style="color:#f59e0b; font-weight:600;">🚫 필터</span>'
+                      : '<span style="color:#94a3b8;">📄 미받음</span>';
+          const catTag = lg.category
+            ? `<span style="font-size:0.68rem; padding:1px 5px; border-radius:4px; background:rgba(148,163,184,0.16); color:#cbd5e1; margin-right:5px;">${_escapeAttr(lg.category)}</span>`
+            : '';
+          return `
+            <div class="wp-log-row" data-log-downloaded="${isDone ? '1' : '0'}" data-log-status="${_escapeAttr(lg.status || '')}">
+              <div style="min-width:0; flex:1;">
+                <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:0.8rem;">
+                  ${badge} ${catTag}<a href="${_escapeAttr(lg.url)}" target="_blank" rel="noopener noreferrer" style="color:#f1f5f9; text-decoration:none;">${_escapeAttr(lg.title)}</a>
+                </div>
+                <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">${_escapeAttr(lg.message || '')} · ${_escapeAttr(lg.post_time || lg.time || '')}</div>
+              </div>
+              <button type="button" class="btn btn-secondary" data-wp-dl-post="${_escapeAttr(pid)}" data-post-url="${_escapeAttr(lg.url)}" data-post-title="${_escapeAttr(lg.title)}" data-post-id="${_escapeAttr(lg.id || '')}" style="font-size:0.71rem; padding:3px 9px; white-space:nowrap; flex-shrink:0;" title="이 게시글에서 다운로드 링크 추출 후 즉시 받기">⬇️ 받기</button>
+            </div>`;
+        })
+        .join('')
+    : '<div style="text-align:center; padding:26px 12px; color:#94a3b8; font-size:0.8rem;">아직 감시된 게시글이 없습니다. 상단의 <strong>⚡ 확인</strong>을 누르거나 해당 게시판을 브라우저에서 열어 스캔해 보세요.</div>';
 
   return `
-    <div class="watcher-plugin-card" data-plugin-id="${_escapeAttr(pid)}"
-      style="background: rgba(0,0,0,0.25); border: 1px solid ${enabled ? 'rgba(16,185,129,0.35)' : 'var(--border-color)'}; border-radius: var(--radius-sm); overflow: hidden;">
-      <!-- 컴팩트 요약 헤더 (항상 표시) -->
-      <div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 5px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; min-width:0;">
-            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; margin:0;">
-              <input type="checkbox" data-wp-toggle="${_escapeAttr(pid)}" ${enabled ? 'checked' : ''} style="accent-color: var(--accent-primary); width: 15px; height: 15px;">
-              <strong style="color:#fff; font-size:0.88rem;">${_escapeAttr(m.name || pid)}</strong>
-            </label>
+    <div class="wp-detail-panel watcher-plugin-card" data-plugin-id="${_escapeAttr(pid)}">
+      <div class="wp-detail-header">
+        <div style="min-width:0; flex:1;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="color:#fff; font-size:0.94rem;">${_escapeAttr(m.name || pid)}</strong>
             <span style="font-size:0.68rem; padding:1px 6px; border-radius:999px; background:rgba(56,189,248,0.15); color:#38bdf8;">v${_escapeAttr(m.version || '1.0.0')}</span>
-            <span style="font-size:0.72rem; color:${health === 'checking' ? '#7dd3fc' : health === 'error' ? '#fca5a5' : 'var(--text-muted)'}; display:inline-flex; align-items:center; gap:5px;">
-              <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${badgeColor};"></span>
-              <span data-wp-live-msg="${_escapeAttr(pid)}">${_escapeAttr(statusMsg)}</span>
-              ${cdInitial ? `<span data-wp-countdown="${_escapeAttr(pid)}" data-next-ts="${nextTs}" style="color:#34d399; font-weight:600; margin-left:4px;">⏱ ${cdInitial}</span>` : `<span data-wp-countdown="${_escapeAttr(pid)}" data-next-ts="0" style="display:none; color:#34d399; font-weight:600; margin-left:4px;"></span>`}
-            </span>
+            <span style="font-size:0.74rem; color:#94a3b8;">📁 ${_escapeAttr(cfg.base_subfolder || '루트')}</span>
           </div>
-          <div style="display:flex; gap:5px; align-items:center; flex-shrink:0;">
-            <label style="display:inline-flex; align-items:center; gap:3px; font-size:0.71rem; color:#fcd34d; cursor:pointer; margin:0; padding:2px 6px; border-radius:4px; background:rgba(252,211,77,0.08); border:1px solid rgba(252,211,77,0.25);" title="체크하면 실제 다운로드 없이 새 글·링크 후보만 미리 확인합니다 (비활성 플러그인은 기본 체크)">
-              <input type="checkbox" data-wp-dryrun="${_escapeAttr(pid)}" ${enabled ? '' : 'checked'} style="accent-color:#f59e0b; width:13px; height:13px; margin:0;">
-              <span>🧪 드라이런</span>
-            </label>
-            <button type="button" class="btn btn-secondary" data-wp-check="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 8px;" title="지금 즉시 새 글 확인">⚡ 확인</button>
-            <button type="button" class="btn btn-secondary" data-wp-expand="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 9px;">${isExpanded ? '접기 ▲' : '⚙ 설정 ▼'}</button>
-            <a href="/api/watcher-plugins/${encodeURIComponent(pid)}/export" class="btn btn-secondary" style="font-size:0.72rem; padding:3px 7px; text-decoration:none;" title="JSON 내보내기">⬇</a>
-            <button type="button" class="btn btn-secondary" data-wp-delete="${_escapeAttr(pid)}" style="font-size:0.72rem; padding:3px 7px; color:#fca5a5;" title="플러그인 삭제">🗑</button>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:4px; font-size:0.74rem; color:${health === 'checking' ? '#7dd3fc' : health === 'error' ? '#fca5a5' : '#94a3b8'};">
+            <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${badgeColor};"></span>
+            <span data-wp-live-msg="${_escapeAttr(pid)}">${_escapeAttr(statusMsg)}</span>
+            ${cdInitial ? `<span data-wp-countdown="${_escapeAttr(pid)}" data-next-ts="${nextTs}" style="color:#34d399; font-weight:600;">⏱ ${cdInitial}</span>` : `<span data-wp-countdown="${_escapeAttr(pid)}" data-next-ts="0" style="display:none; color:#34d399; font-weight:600;"></span>`}
           </div>
         </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:0.73rem; color:#94a3b8; padding-left:21px;">
-          <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${_escapeAttr(wmSummaryText)}">📌 ${_escapeAttr(wmSummaryText)}</span>
-          <span style="white-space:nowrap; flex-shrink:0; color:#cbd5e1;">${_escapeAttr(baseFolderLabel)} · ${_escapeAttr(listParser)}</span>
+
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          ${boardUrl ? `<a href="${_escapeAttr(boardUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="font-size:0.74rem; padding:4px 9px; text-decoration:none;" title="감시 대상 게시판 열기">🌐 게시판</a>` : ''}
+          <label style="display:inline-flex; align-items:center; gap:3px; font-size:0.72rem; color:#fcd34d; cursor:pointer; margin:0; padding:3px 7px; border-radius:6px; background:rgba(252,211,77,0.08); border:1px solid rgba(252,211,77,0.22);" title="체크하면 실제 다운로드 없이 미리보기만 실행합니다">
+            <input type="checkbox" data-wp-dryrun="${_escapeAttr(pid)}" ${enabled ? '' : 'checked'} style="accent-color:#f59e0b; width:13px; height:13px; margin:0;">
+            <span>🧪</span>
+          </label>
+          <button type="button" class="btn btn-secondary" data-wp-check="${_escapeAttr(pid)}" style="font-size:0.74rem; padding:4px 9px;" title="지금 즉시 새 글 확인">⚡ 확인</button>
+          <div class="wp-subtabs">
+            <button type="button" class="wp-subtab-btn ${isPostsTab ? 'active' : ''}" data-wp-subtab="posts">📋 감시 목록 (${logs.length})</button>
+            <button type="button" class="wp-subtab-btn ${!isPostsTab ? 'active' : ''}" data-wp-subtab="settings">⚙️ 설정</button>
+          </div>
         </div>
       </div>
 
-      <!-- 상세 설정 및 로그 (아코디언 펼침 영역) -->
-      <div class="wp-card-body" style="display:${isExpanded ? 'block' : 'none'}; padding: 10px 12px 12px; border-top: 1px solid rgba(255,255,255,0.07); background: rgba(0,0,0,0.18);">
-        ${m.description ? `<div style="font-size:0.75rem; color:var(--text-muted); margin-bottom:8px;">${_escapeAttr(m.description)}</div>` : ''}
-
-        <div class="wp-fields-grid" style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px;">
-          ${fieldsHtml}
-        </div>
-
-        <div style="display:flex; justify-content:flex-end; gap:6px; flex-wrap:wrap; margin-top:10px;">
-          <button type="button" class="btn btn-primary" data-wp-save="${_escapeAttr(pid)}" style="font-size:0.78rem; padding:5px 12px;">💾 설정 저장</button>
-        </div>
-
-        <div style="margin-top:9px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:var(--radius-sm); padding:8px 10px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:3px;">
-            <span style="font-size:0.74rem; font-weight:700; color:#34d399;">📌 감시 기준점 (마지막 확인 글)</span>
-            <div style="display:flex; gap:5px;">
-              <button type="button" class="btn btn-secondary" data-wp-rescan="${_escapeAttr(pid)}" style="font-size:0.7rem; padding:2px 7px;">🔁 최신 글 다시 스캔</button>
-              <button type="button" class="btn btn-secondary" data-wp-reset="${_escapeAttr(pid)}" style="font-size:0.7rem; padding:2px 7px;">📌 기준점 재설정</button>
+      <div class="wp-detail-body">
+        <!-- 서브탭 1: 감시 목록 & 기준점 (기본 표시) -->
+        <div data-wp-pane="posts" style="display:${isPostsTab ? 'block' : 'none'};">
+          <div class="wp-watermark-bar">
+            <div style="min-width:0; flex:1; font-size:0.78rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+              <span style="color:#34d399; font-weight:700; margin-right:6px;">📌 기준점</span>${wmHtml}
+            </div>
+            <div style="display:flex; gap:5px; flex-shrink:0;">
+              <button type="button" class="btn btn-secondary" data-wp-rescan="${_escapeAttr(pid)}" style="font-size:0.71rem; padding:3px 8px;">🔁 재스캔</button>
+              <button type="button" class="btn btn-secondary" data-wp-reset="${_escapeAttr(pid)}" style="font-size:0.71rem; padding:3px 8px;">📌 기준점 재설정</button>
             </div>
           </div>
-          <div style="font-size:0.78rem; color:#e2e8f0; line-height:1.4;">${wmHtml}</div>
+
+          <div class="wp-logs-toolbar">
+            <div style="display:inline-flex; gap:5px; flex-wrap:wrap;" data-wp-log-filter="${_escapeAttr(pid)}">
+              <button type="button" class="btn btn-secondary active" data-log-mode="all" style="font-size:0.72rem; padding:3px 9px;">전체 (${logs.length})</button>
+              <button type="button" class="btn btn-secondary" data-log-mode="downloaded" style="font-size:0.72rem; padding:3px 9px;">✅ 받음 (${sc.downloaded || 0})</button>
+              <button type="button" class="btn btn-secondary" data-log-mode="filtered" style="font-size:0.72rem; padding:3px 9px;">🚫 필터 (${sc.filtered || 0})</button>
+              <button type="button" class="btn btn-secondary" data-log-mode="not_downloaded" style="font-size:0.72rem; padding:3px 9px;">📄 미받음 (${(sc.no_links || 0) + (sc.failed || 0)})</button>
+            </div>
+          </div>
+
+          <div class="wp-logs-list">
+            ${logsBodyHtml}
+          </div>
         </div>
 
-        ${logsHtml}
+        <!-- 서브탭 2: 감시 설정 -->
+        <div data-wp-pane="settings" style="display:${!isPostsTab ? 'block' : 'none'};">
+          ${m.description ? `<div style="font-size:0.76rem; color:var(--text-muted); margin-bottom:10px; line-height:1.45;">${_escapeAttr(m.description)}</div>` : ''}
+
+          <div class="wp-settings-section">
+            <div class="wp-settings-section-title">📌 기본 감시 &amp; 저장 설정</div>
+            <div class="wp-fields-grid">${renderFields(basicFields)}</div>
+          </div>
+
+          ${filterFields.length ? `
+          <div class="wp-settings-section">
+            <div class="wp-settings-section-title">🔍 키워드 · 파일명 필터</div>
+            <div class="wp-fields-grid">${renderFields(filterFields)}</div>
+          </div>` : ''}
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:12px;">
+            <div style="display:flex; gap:6px;">
+              <a href="/api/watcher-plugins/${encodeURIComponent(pid)}/export" class="btn btn-secondary" style="font-size:0.74rem; padding:5px 10px; text-decoration:none;">⬇ JSON 내보내기</a>
+              <button type="button" class="btn btn-secondary" data-wp-delete="${_escapeAttr(pid)}" style="font-size:0.74rem; padding:5px 10px; color:#fca5a5;">🗑 플러그인 삭제</button>
+            </div>
+            <button type="button" class="btn btn-primary" data-wp-save="${_escapeAttr(pid)}" style="font-size:0.8rem; padding:6px 16px;">💾 설정 저장</button>
+          </div>
+        </div>
       </div>
     </div>`;
 }
 
-function _collectCardConfig(cardEl) {
-  const payload = {};
-  const toggleEl = cardEl.querySelector('[data-wp-toggle]');
-  if (toggleEl) payload.enabled = toggleEl.checked;
+function _collectCardConfig(cardEl, existingEnabled = false) {
+  const payload = { enabled: existingEnabled };
   cardEl.querySelectorAll('[data-wp-field]').forEach((el) => {
     const key = el.getAttribute('data-wp-field');
     if (!key) return;
@@ -3397,13 +3444,26 @@ function _collectCardConfig(cardEl) {
   return payload;
 }
 
-function _bindWatcherPluginCardEvents(listEl) {
-  listEl.querySelectorAll('.watcher-plugin-card').forEach((cardEl) => {
-    const pid = cardEl.getAttribute('data-plugin-id');
-    if (!pid) return;
+function _bindWatcherWorkspaceEvents(listEl, installed) {
+  // 1. 상단 플러그인 선택 필 클릭
+  listEl.querySelectorAll('[data-wp-select]').forEach((pillEl) => {
+    pillEl.addEventListener('click', (e) => {
+      if (e.target && e.target.closest('.wp-switch')) return;
+      const targetId = pillEl.getAttribute('data-wp-select');
+      if (!targetId || targetId === _selectedWatcherPluginId) return;
+      _selectedWatcherPluginId = targetId;
+      _renderWatcherWorkspace(listEl, installed);
+    });
+  });
 
-    const saveConfig = async (toastMsg) => {
-      const payload = _collectCardConfig(cardEl);
+  // 2. 상단 플러그인 ON/OFF 스위치 토글
+  listEl.querySelectorAll('[data-wp-pill-toggle]').forEach((toggleEl) => {
+    toggleEl.addEventListener('change', async (e) => {
+      e.stopPropagation();
+      const pid = toggleEl.getAttribute('data-wp-pill-toggle');
+      const target = installed.find((x) => x.id === pid);
+      if (!pid || !target) return;
+      const payload = Object.assign({}, target.config || {}, { enabled: toggleEl.checked });
       const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3411,175 +3471,186 @@ function _bindWatcherPluginCardEvents(listEl) {
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        if (toastMsg) showToast(toastMsg);
+        showToast(toggleEl.checked ? `[${(target.manifest && target.manifest.name) || pid}] 자동 감시 켜짐` : `[${(target.manifest && target.manifest.name) || pid}] 자동 감시 꺼짐`);
+        await loadWatcherPluginsUI();
+      } else {
+        toggleEl.checked = !toggleEl.checked;
+        showToast(data.error || '감시 상태 변경 실패', true);
+      }
+    });
+  });
+
+  // 3. 선택된 플러그인 상세 패널 이벤트
+  const cardEl = listEl.querySelector('.watcher-plugin-card');
+  if (!cardEl) return;
+  const pid = cardEl.getAttribute('data-plugin-id');
+  const currentItem = installed.find((x) => x.id === pid);
+  if (!pid || !currentItem) return;
+
+  // 서브탭 전환 (감시 목록 <-> 설정)
+  cardEl.querySelectorAll('[data-wp-subtab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      const mode = tabBtn.getAttribute('data-wp-subtab') || 'posts';
+      _selectedWatcherSubTab = mode;
+      cardEl.querySelectorAll('[data-wp-subtab]').forEach((b) => b.classList.toggle('active', b === tabBtn));
+      cardEl.querySelectorAll('[data-wp-pane]').forEach((p) => {
+        p.style.display = p.getAttribute('data-wp-pane') === mode ? 'block' : 'none';
+      });
+    });
+  });
+
+  const saveBtn = cardEl.querySelector('[data-wp-save]');
+  if (saveBtn) {
+    saveBtn.addEventListener('click', async () => {
+      const payload = _collectCardConfig(cardEl, Boolean(currentItem.config && currentItem.config.enabled));
+      const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast(`[${(currentItem.manifest && currentItem.manifest.name) || pid}] 설정이 저장되었습니다.`);
         await loadWatcherPluginsUI();
       } else {
         showToast(data.error || '플러그인 설정 저장 실패', true);
       }
-    };
+    });
+  }
 
-    const toggleEl = cardEl.querySelector('[data-wp-toggle]');
-    if (toggleEl) {
-      toggleEl.addEventListener('change', () => {
-        saveConfig(toggleEl.checked ? `[${pid}] 자동 감시가 활성화되었습니다.` : `[${pid}] 자동 감시가 중지되었습니다.`);
-      });
-    }
-
-    const expandBtn = cardEl.querySelector('[data-wp-expand]');
-    const bodyEl = cardEl.querySelector('.wp-card-body');
-    if (expandBtn && bodyEl) {
-      expandBtn.addEventListener('click', () => {
-        const open = bodyEl.style.display !== 'none';
-        bodyEl.style.display = open ? 'none' : 'block';
-        expandBtn.textContent = open ? '⚙ 설정 ▼' : '접기 ▲';
-        if (open) {
-          _expandedWatcherPluginIds.delete(pid);
-        } else {
-          _expandedWatcherPluginIds.add(pid);
-        }
-      });
-    }
-
-    const saveBtn = cardEl.querySelector('[data-wp-save]');
-    if (saveBtn) {
-      saveBtn.addEventListener('click', () => saveConfig(`[${pid}] 설정이 저장되었습니다.`));
-    }
-
-    const checkBtn = cardEl.querySelector('[data-wp-check]');
-    if (checkBtn) {
-      checkBtn.addEventListener('click', async () => {
-        const dryRunEl = cardEl.querySelector('[data-wp-dryrun]');
-        const dryRun = Boolean(dryRunEl && dryRunEl.checked);
-        checkBtn.disabled = true;
-        checkBtn.textContent = dryRun ? '드라이런 중...' : '확인 중...';
-        try {
-          const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/check-now`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ dry_run: dryRun }),
-          });
-          const data = await res.json();
-          if (res.ok && data.success) {
-            showToast(data.message || '확인이 완료되었습니다.');
-          } else {
-            showToast(data.error || data.message || '확인 실패', true);
-          }
-          await loadWatcherPluginsUI();
-        } catch (err) {
-          showToast('통신 오류: ' + err.message, true);
-        } finally {
-          checkBtn.disabled = false;
-          checkBtn.textContent = '⚡ 확인';
-        }
-      });
-    }
-
-    const rescanBtn = cardEl.querySelector('[data-wp-rescan]');
-    if (rescanBtn) {
-      rescanBtn.addEventListener('click', async () => {
-        rescanBtn.disabled = true;
-        try {
-          const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/reset`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rescan_latest: true }),
-          });
-          const data = await res.json();
-          showToast(data.message || data.error || '최신 글 스캔 완료', !data.success);
-          await loadWatcherPluginsUI();
-        } finally {
-          rescanBtn.disabled = false;
-        }
-      });
-    }
-
-    const resetBtn = cardEl.querySelector('[data-wp-reset]');
-    if (resetBtn) {
-      resetBtn.addEventListener('click', async () => {
-        resetBtn.disabled = true;
-        try {
-          const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/reset`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rescan_latest: false }),
-          });
-          const data = await res.json();
-          showToast(data.message || data.error || '기준점 재설정 완료', !data.success);
-          await loadWatcherPluginsUI();
-        } finally {
-          resetBtn.disabled = false;
-        }
-      });
-    }
-
-    const deleteBtn = cardEl.querySelector('[data-wp-delete]');
-    if (deleteBtn) {
-      deleteBtn.addEventListener('click', async () => {
-        if (!confirm(`'${pid}' 자동 감시 플러그인을 삭제하시겠습니까?`)) return;
-        const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}`, { method: 'DELETE' });
+  const checkBtn = cardEl.querySelector('[data-wp-check]');
+  if (checkBtn) {
+    checkBtn.addEventListener('click', async () => {
+      const dryRunEl = cardEl.querySelector('[data-wp-dryrun]');
+      const dryRun = Boolean(dryRunEl && dryRunEl.checked);
+      checkBtn.disabled = true;
+      checkBtn.textContent = dryRun ? '드라이런...' : '확인 중...';
+      try {
+        const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/check-now`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dry_run: dryRun }),
+        });
         const data = await res.json();
         if (res.ok && data.success) {
-          showToast(data.message || '플러그인이 삭제되었습니다.');
-          await loadWatcherPluginsUI();
+          showToast(data.message || '확인이 완료되었습니다.');
         } else {
-          showToast(data.error || '플러그인 삭제 실패', true);
+          showToast(data.error || data.message || '확인 실패', true);
         }
-      });
-    }
+        await loadWatcherPluginsUI();
+      } catch (err) {
+        showToast('통신 오류: ' + err.message, true);
+      } finally {
+        checkBtn.disabled = false;
+        checkBtn.textContent = '⚡ 확인';
+      }
+    });
+  }
 
-    // 최근 감시 게시글 목록 필터 (전체 / 받음 / 미받음)
-    const logFilterGroup = cardEl.querySelector('[data-wp-log-filter]');
-    if (logFilterGroup) {
-      logFilterGroup.querySelectorAll('[data-log-mode]').forEach((fBtn) => {
-        fBtn.addEventListener('click', () => {
-          const mode = fBtn.getAttribute('data-log-mode') || 'all';
-          logFilterGroup.querySelectorAll('[data-log-mode]').forEach((b) => {
-            b.classList.toggle('active', b === fBtn);
-          });
-          cardEl.querySelectorAll('.wp-log-row').forEach((row) => {
-            const isDone = row.getAttribute('data-log-downloaded') === '1';
-            const stCode = row.getAttribute('data-log-status') || '';
-            const show =
-              mode === 'all' ||
-              (mode === 'downloaded'
-                ? isDone
-                : mode === 'filtered'
-                  ? stCode === 'filtered'
-                  : !isDone);
-            row.style.display = show ? 'flex' : 'none';
-          });
+  const rescanBtn = cardEl.querySelector('[data-wp-rescan]');
+  if (rescanBtn) {
+    rescanBtn.addEventListener('click', async () => {
+      rescanBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/reset`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rescan_latest: true }),
+        });
+        const data = await res.json();
+        showToast(data.message || data.error || '최신 글 스캔 완료', !data.success);
+        await loadWatcherPluginsUI();
+      } finally {
+        rescanBtn.disabled = false;
+      }
+    });
+  }
+
+  const resetBtn = cardEl.querySelector('[data-wp-reset]');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', async () => {
+      resetBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/reset`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rescan_latest: false }),
+        });
+        const data = await res.json();
+        showToast(data.message || data.error || '기준점 재설정 완료', !data.success);
+        await loadWatcherPluginsUI();
+      } finally {
+        resetBtn.disabled = false;
+      }
+    });
+  }
+
+  const deleteBtn = cardEl.querySelector('[data-wp-delete]');
+  if (deleteBtn) {
+    deleteBtn.addEventListener('click', async () => {
+      if (!confirm(`'${(currentItem.manifest && currentItem.manifest.name) || pid}' 자동 감시 플러그인을 삭제하시겠습니까?`)) return;
+      const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (_selectedWatcherPluginId === pid) _selectedWatcherPluginId = '';
+        showToast(data.message || '플러그인이 삭제되었습니다.');
+        await loadWatcherPluginsUI();
+      } else {
+        showToast(data.error || '플러그인 삭제 실패', true);
+      }
+    });
+  }
+
+  const logFilterGroup = cardEl.querySelector('[data-wp-log-filter]');
+  if (logFilterGroup) {
+    logFilterGroup.querySelectorAll('[data-log-mode]').forEach((fBtn) => {
+      fBtn.addEventListener('click', () => {
+        const mode = fBtn.getAttribute('data-log-mode') || 'all';
+        logFilterGroup.querySelectorAll('[data-log-mode]').forEach((b) => {
+          b.classList.toggle('active', b === fBtn);
+        });
+        cardEl.querySelectorAll('.wp-log-row').forEach((row) => {
+          const isDone = row.getAttribute('data-log-downloaded') === '1';
+          const stCode = row.getAttribute('data-log-status') || '';
+          const show =
+            mode === 'all' ||
+            (mode === 'downloaded'
+              ? isDone
+              : mode === 'filtered'
+                ? stCode === 'filtered'
+                : !isDone);
+          row.style.display = show ? 'flex' : 'none';
         });
       });
-    }
+    });
+  }
 
-    // 개별 게시글 즉시 수동 다운로드 버튼
-    cardEl.querySelectorAll('[data-wp-dl-post]').forEach((dlBtn) => {
-      dlBtn.addEventListener('click', async () => {
-        const postUrl = dlBtn.getAttribute('data-post-url') || '';
-        const postTitle = dlBtn.getAttribute('data-post-title') || '';
-        const postId = dlBtn.getAttribute('data-post-id') || '';
-        dlBtn.disabled = true;
-        dlBtn.textContent = '추출 중...';
-        try {
-          const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/download-post`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: postUrl, title: postTitle, id: postId }),
-          });
-          const data = await res.json();
-          if (res.ok && data.success) {
-            showToast(data.message || '다운로드가 추가되었습니다.');
-            await loadWatcherPluginsUI();
-          } else {
-            showToast(data.error || '다운로드 링크를 찾지 못했습니다.', true);
-          }
-        } catch (err) {
-          showToast('통신 오류: ' + err.message, true);
-        } finally {
-          dlBtn.disabled = false;
-          dlBtn.textContent = '⬇️ 받기';
+  cardEl.querySelectorAll('[data-wp-dl-post]').forEach((dlBtn) => {
+    dlBtn.addEventListener('click', async () => {
+      const postUrl = dlBtn.getAttribute('data-post-url') || '';
+      const postTitle = dlBtn.getAttribute('data-post-title') || '';
+      const postId = dlBtn.getAttribute('data-post-id') || '';
+      dlBtn.disabled = true;
+      dlBtn.textContent = '추출 중...';
+      try {
+        const res = await fetch(`/api/watcher-plugins/${encodeURIComponent(pid)}/download-post`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: postUrl, title: postTitle, id: postId }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          showToast(data.message || '다운로드가 추가되었습니다.');
+          await loadWatcherPluginsUI();
+        } else {
+          showToast(data.error || '다운로드 링크를 찾지 못했습니다.', true);
         }
-      });
+      } catch (err) {
+        showToast('통신 오류: ' + err.message, true);
+      } finally {
+        dlBtn.disabled = false;
+        dlBtn.textContent = '⬇️ 받기';
+      }
     });
   });
 }
