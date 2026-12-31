@@ -3488,19 +3488,44 @@ async function sendSelectedScannedLinks() {
       }
 
       const itemSubfolder = subfolder || item.subfolder || "";
-      await sendUrl(
-        item.url,
-        itemSubfolder,
-        password,
-        "",
-        referer,
-        item._fromWatcherBoard ? (item.title || sourceTitle) : (sourceTitle || item.title),
-        item._fromWatcherBoard ? item.url : referer,
-        item.filename || "",
-        "",
-        itemPageHtml
-      );
-      successCount++;
+      if (item._fromWatcherBoard && item._watcherPluginId && itemPageHtml) {
+        const procResp = await fetchWithTimeout(
+          `${serverUrl}/api/watcher-plugins/process-post`,
+          {
+            method: "POST",
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({
+              plugin_id: item._watcherPluginId,
+              url: item.url,
+              id: item._watcherPostId || "",
+              title: item.title || item.url,
+              category: item._watcherCategory || "",
+              post_time: item._watcherPostTime || "",
+              page_html: itemPageHtml,
+            }),
+          },
+          15000
+        );
+        const procData = await procResp.json().catch(() => ({}));
+        if (!procResp.ok || !procData.success) {
+          throw new Error(procData.error || `HTTP ${procResp.status}`);
+        }
+        successCount++;
+      } else {
+        await sendUrl(
+          item.url,
+          itemSubfolder,
+          password,
+          "",
+          referer,
+          item._fromWatcherBoard ? (item.title || sourceTitle) : (sourceTitle || item.title),
+          item._fromWatcherBoard ? item.url : referer,
+          item.filename || "",
+          "",
+          itemPageHtml
+        );
+        successCount++;
+      }
     } catch (e) {
       failCount++;
       lastError = e;
@@ -4472,6 +4497,10 @@ async function scanMatchedWatcherBoard() {
         password: "",
         subfolder: subParts.join("/"),
         _fromWatcherBoard: true,
+        _watcherPluginId: matchedWatcherPlugin ? matchedWatcherPlugin.id : "",
+        _watcherPostId: p.id || "",
+        _watcherCategory: p.category || "",
+        _watcherPostTime: p.post_time || "",
       };
     });
     renderScannedLinks();

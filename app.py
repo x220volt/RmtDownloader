@@ -2526,6 +2526,28 @@ def scan_watcher_plugin_page():
     return jsonify(res), (200 if res.get("success") else 400)
 
 
+@app.route("/api/watcher-plugins/process-post", methods=["POST"])
+@login_required
+def process_watcher_plugin_post():
+    """크롬 확장이 수집한 게시글 HTML을 감시 플러그인 규칙으로 분석·기록·자동 다운로드합니다."""
+    data = request.get_json(silent=True) or {}
+    plugin_id = str(data.get("plugin_id") or "").strip()
+    post_url = str(data.get("url") or "").strip()
+    page_html = data.get("page_html")
+    if not plugin_id or not post_url or not isinstance(page_html, str) or not page_html.strip():
+        return jsonify({"success": False, "error": "플러그인 ID, 게시글 URL, 페이지 HTML이 필요합니다."}), 400
+    res = watcher_plugin_manager.process_board_post_html(
+        plugin_id=plugin_id,
+        post_url=post_url,
+        page_html=page_html[:900000],
+        post_title=str(data.get("title") or "").strip(),
+        post_id=str(data.get("id") or "").strip(),
+        category=str(data.get("category") or "").strip(),
+        post_time=str(data.get("post_time") or "").strip(),
+    )
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
 @app.route("/api/watcher-plugins/test", methods=["POST"])
 @login_required
 def test_watcher_plugin():

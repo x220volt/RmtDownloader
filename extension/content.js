@@ -1215,6 +1215,20 @@
 
   checkPendingRetroDbArrival();
 
+  function getToastContainer() {
+    let container = document.getElementById("rd-toast-container");
+    if (!container) {
+      const root = document.body || document.documentElement;
+      if (!root) return null;
+      container = document.createElement("div");
+      container.id = "rd-toast-container";
+      container.style.cssText =
+        "all: initial; position: fixed; right: 20px; bottom: 20px; z-index: 2147483647; display: flex; flex-direction: column; gap: 10px; align-items: flex-end; pointer-events: none;";
+      root.appendChild(container);
+    }
+    return container;
+  }
+
   // 자동화 감시에 등록된 게시판 방문 시 자동으로 새 글 스캔 플로팅 팝업 표시
   async function checkAndShowWatcherBoardPopup() {
     if (isRemoteDownloaderDashboard() || !/^https?:\/\//i.test(location.href || "")) {
@@ -1340,19 +1354,30 @@
 
     const updateBtnLabel = () => {
       const cnt = checkboxes.filter((c) => c.checked).length;
-      dlBtn.textContent = `📥 선택한 ${cnt}건 다운로드`;
+      dlBtn.textContent = `📥 선택한 ${cnt}건 감시 스캔`;
       dlBtn.disabled = cnt === 0;
       dlBtn.style.opacity = cnt === 0 ? "0.5" : "1";
     };
     checkboxes.forEach((cb) => cb.addEventListener("change", updateBtnLabel));
     updateBtnLabel();
 
+    let isRunning = false;
+    let cancelRequested = false;
+
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.textContent = "닫기";
     closeBtn.style.cssText =
       "background:#334155;color:#e2e8f0;border:none;border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;";
-    closeBtn.addEventListener("click", () => host.remove());
+    closeBtn.addEventListener("click", () => {
+      if (isRunning) {
+        cancelRequested = true;
+        closeBtn.textContent = "중지 중...";
+        closeBtn.disabled = true;
+      } else {
+        host.remove();
+      }
+    });
 
     dlBtn.addEventListener("click", async () => {
       const selected = checkboxes
@@ -1361,41 +1386,48 @@
         .filter(Boolean);
       if (selected.length === 0) return;
 
+      isRunning = true;
+      cancelRequested = false;
       dlBtn.disabled = true;
-      closeBtn.disabled = true;
-      const baseSub = (scanRes.base_subfolder || "").trim();
-      const usePostSub = scanRes.subfolder !== false;
-      let okCount = 0;
+      closeBtn.textContent = "중지";
+      let processedCount = 0;
+      let addedDownloads = 0;
+      let noLinkCount = 0;
+      let dupCount = 0;
+      let errCount = 0;
 
       for (let i = 0; i < selected.length; i++) {
+        if (cancelRequested) break;
         const p = selected[i];
-        dlBtn.textContent = `⏳ 전송 중 (${i + 1}/${selected.length})...`;
+        dlBtn.textContent = `⏳ 스캔 중 (${i + 1}/${selected.length}) · 추가 ${addedDownloads}`;
         if (i > 0) {
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 450));
+          if (cancelRequested) break;
         }
         let postHtml = "";
         try {
           const resp = await fetch(p.url, { credentials: "include" });
           if (resp.ok) {
-            postHtml = (await resp.text()).slice(0, 500000);
+            postHtml = (await resp.text()).slice(0, 600000);
           }
         } catch (e) {}
 
-        const safeTitle = String(p.title || "").replace(/[\\/:*?"<>|]/g, "_").trim();
-        const subParts = [];
-        if (baseSub) subParts.push(baseSub);
-        if (usePostSub && safeTitle) subParts.push(safeTitle);
+        if (!postHtml) {
+          errCount++;
+          continue;
+        }
 
-        const sendRes = await new Promise((resolve) => {
+        const procRes = await new Promise((resolve) => {
           try {
             chrome.runtime.sendMessage(
               {
-                action: "sendUrl",
+                action: "processWatcherPost",
+                pluginId: plugin.id,
                 url: p.url,
-                referer: location.href,
-                subfolder: subParts.join("/"),
-                sourceTitle: p.title || p.url,
-                sourceUrl: p.url,
+                id: p.id || "",
+                title: p.title || p.url,
+                category: p.category || "",
+                post_time: p.post_time || "",
                 pageHtml: postHtml,
               },
               (r) => {
@@ -1407,12 +1439,28 @@
             resolve(null);
           }
         });
-        if (sendRes && sendRes.ok) okCount++;
+        if (procRes && procRes.ok) {
+          processedCount++;
+          if (procRes.status === "no_link") {
+            noLinkCount++;
+          } else if (procRes.status === "duplicate") {
+            dupCount++;
+          } else {
+            addedDownloads += Number(procRes.downloads_added || 0);
+          }
+        } else {
+          errCount++;
+        }
       }
 
-      dlBtn.style.background = "#059669";
-      dlBtn.textContent = `✓ ${okCount}/${selected.length}건 전송 완료!`;
-      setTimeout(() => { if (host.isConnected) host.remove(); }, 800);
+      isRunning = false;
+      closeBtn.disabled = false;
+      closeBtn.textContent = "닫기";
+      dlBtn.style.background = cancelRequested ? "#b45309" : "#059669";
+      const summaryParts = [`추가 ${addedDownloads}건`, `일반 ${noLinkCount}건`];
+      if (dupCount > 0) summaryParts.push(`중복 ${dupCount}건`);
+      if (errCount > 0) summaryParts.push(`오류 ${errCount}건`);
+      dlBtn.textContent = `${cancelRequested ? "⏹ 중지됨" : "✓ 완료"} (${processedCount}/${selected.length}) · ${summaryParts.join(" · ")}`;
     });
 
     actions.appendChild(dlBtn);

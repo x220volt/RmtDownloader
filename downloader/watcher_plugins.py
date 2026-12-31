@@ -858,6 +858,7 @@ class PluginWatcherInstance:
         self,
         post: dict[str, Any],
         config_override: dict[str, Any] | None = None,
+        page_html: str = "",
     ) -> list[dict[str, Any]]:
         """게시글 상세 페이지에서 다운로드 후보 링크 목록을 추출합니다."""
         cfg = dict(self.config_getter())
@@ -876,50 +877,53 @@ class PluginWatcherInstance:
         decode_b64 = bool(detail_cfg.get("decode_base64", True))
         unshorten = bool(detail_cfg.get("unshorten_urls", True))
 
-        detail_url_tpl = str(detail_cfg.get("url_template") or "")
-        fetch_url = (
-            render_template_str(
-                detail_url_tpl,
-                {**cfg, "post_url": post_url, "post_id": post.get("id", "")},
-            ).strip()
-            if detail_url_tpl
-            else post_url
-        )
-
-        headers = self._build_headers(
-            cfg,
-            extra=detail_cfg.get("headers") if isinstance(detail_cfg.get("headers"), dict) else None,
-        )
-        headers.setdefault("Referer", str(cfg.get("board_url") or post_url))
-
-        if detail_parser == "browser" or bool(detail_cfg.get("use_browser", False)):
-            from .browser_solver import StealthBrowserSolver
-
-            wait_sel = str(
-                detail_cfg.get("wait_selector")
-                or detail_cfg.get("content_selector")
-                or "body"
-            )
-            try:
-                wait_sec = max(0.5, min(15.0, float(detail_cfg.get("wait_sec") or 3.0)))
-            except (TypeError, ValueError):
-                wait_sec = 3.0
-            text = StealthBrowserSolver.fetch_html(
-                fetch_url,
-                wait_selector=wait_sel,
-                extra_wait_sec=wait_sec,
-                headless=True,
-            )
-            if not text:
-                raise RuntimeError(f"브라우저 페이지 로드 실패: {fetch_url}")
+        if page_html and isinstance(page_html, str) and page_html.strip():
+            text = page_html
         else:
-            status_code, text, _raw = self._http_get_text(fetch_url, headers, timeout=15)
-            if status_code == 429:
-                raise RuntimeError(
-                    f"서버 요청 제한(HTTP 429): 다음 주기에 자동으로 다시 시도합니다 ({fetch_url})"
+            detail_url_tpl = str(detail_cfg.get("url_template") or "")
+            fetch_url = (
+                render_template_str(
+                    detail_url_tpl,
+                    {**cfg, "post_url": post_url, "post_id": post.get("id", "")},
+                ).strip()
+                if detail_url_tpl
+                else post_url
+            )
+
+            headers = self._build_headers(
+                cfg,
+                extra=detail_cfg.get("headers") if isinstance(detail_cfg.get("headers"), dict) else None,
+            )
+            headers.setdefault("Referer", str(cfg.get("board_url") or post_url))
+
+            if detail_parser == "browser" or bool(detail_cfg.get("use_browser", False)):
+                from .browser_solver import StealthBrowserSolver
+
+                wait_sel = str(
+                    detail_cfg.get("wait_selector")
+                    or detail_cfg.get("content_selector")
+                    or "body"
                 )
-            if status_code != 200 or not text:
-                return []
+                try:
+                    wait_sec = max(0.5, min(15.0, float(detail_cfg.get("wait_sec") or 3.0)))
+                except (TypeError, ValueError):
+                    wait_sec = 3.0
+                text = StealthBrowserSolver.fetch_html(
+                    fetch_url,
+                    wait_selector=wait_sel,
+                    extra_wait_sec=wait_sec,
+                    headless=True,
+                )
+                if not text:
+                    raise RuntimeError(f"브라우저 페이지 로드 실패: {fetch_url}")
+            else:
+                status_code, text, _raw = self._http_get_text(fetch_url, headers, timeout=15)
+                if status_code == 429:
+                    raise RuntimeError(
+                        f"서버 요청 제한(HTTP 429): 다음 주기에 자동으로 다시 시도합니다 ({fetch_url})"
+                    )
+                if status_code != 200 or not text:
+                    return []
 
         if detail_parser == "regex":
             pat = re.compile(str(detail_cfg.get("pattern") or ""))
@@ -1521,6 +1525,115 @@ class PluginWatcherInstance:
             }
         except Exception as e:
             return {"success": False, "error": f"게시글 다운로드 처리 오류: {e}"}
+
+    def process_post_from_html(
+        self,
+        post_url: str,
+        page_html: str,
+        post_title: str = "",
+        post_id: str = "",
+        category: str = "",
+        post_time: str = "",
+    ) -> dict[str, Any]:
+        """브라우저에서 전달받은 게시글 HTML을 감시 플러그인 규칙으로 분석·기록·자동 다운로드합니다."""
+        post_url = (post_url or "").strip()
+        if not post_url or not page_html or not page_html.strip():
+            return {"success": False, "error": "게시글 주소와 본문 HTML이 필요합니다."}
+
+        cfg = self.config_getter()
+        clean_title = fix_mojibake(post_title.strip()) if post_title else post_url
+        target_id = str(post_id or post_url).strip()
+        post_obj = {
+            "id": target_id,
+            "url": post_url,
+            "title": clean_title,
+            "category": category or "",
+            "post_time": post_time or "",
+        }
+        now_str = time.strftime("%H:%M:%S")
+        try:
+            candidates = self.extract_links_from_post(post_obj, cfg, page_html=page_html)
+            if not candidates:
+                with self._lock:
+                    self._seen_posts[target_id] = None
+                    self._last_check_time = time.time()
+                    self._add_log(
+                        {
+                            "id": target_id,
+                            "title": clean_title,
+                            "url": post_url,
+                            "category": category or "",
+                            "post_time": post_time or "",
+                            "status": "no_link",
+                            "links_count": 0,
+                            "message": "다운로드 링크 미발견 (일반 게시글 · 브라우저 스캔)",
+                            "time": now_str,
+                        }
+                    )
+                    self._save_state()
+                return {
+                    "success": True,
+                    "status": "no_link",
+                    "links_count": 0,
+                    "downloads_added": 0,
+                    "message": "다운로드 링크 없음 (일반 게시글)",
+                }
+
+            file_inc = str(cfg.get("file_include_keywords") or "").strip()
+            file_exc = str(cfg.get("file_exclude_keywords") or "").strip()
+            for c in candidates:
+                if isinstance(c, dict):
+                    c_opts = c.setdefault("options", {})
+                    if clean_title:
+                        c_opts["source_title"] = clean_title
+                    c_opts["source_url"] = post_url
+                    c_opts["is_auto"] = True
+                    if file_inc:
+                        c_opts["file_include_keywords"] = file_inc
+                    if file_exc:
+                        c_opts["file_exclude_keywords"] = file_exc
+
+            use_subfolder = bool(cfg.get("subfolder", True))
+            base_subfolder = sanitize_folder_name(str(cfg.get("base_subfolder") or "").strip())
+            post_folder = sanitize_folder_name(clean_title) if (clean_title and use_subfolder) else ""
+            subfolder_name = "/".join([p for p in (base_subfolder, post_folder) if p])
+
+            added_jobs = self.download_manager.add_urls(
+                candidates, subfolder=subfolder_name, force=False, is_auto=True
+            )
+            added_count = len(added_jobs)
+            log_status = "success" if added_count > 0 else "duplicate"
+            log_msg = (
+                f"{added_count}개 다운로드 추가 (브라우저 스캔)"
+                if added_count > 0
+                else f"링크 {len(candidates)}개 감지 (이미 다운로드됨 · 브라우저 스캔)"
+            )
+            with self._lock:
+                self._seen_posts[target_id] = None
+                self._last_check_time = time.time()
+                self._add_log(
+                    {
+                        "id": target_id,
+                        "title": clean_title,
+                        "url": post_url,
+                        "category": category or "",
+                        "post_time": post_time or "",
+                        "status": log_status,
+                        "links_count": len(candidates),
+                        "message": log_msg,
+                        "time": now_str,
+                    }
+                )
+                self._save_state()
+            return {
+                "success": True,
+                "status": log_status,
+                "links_count": len(candidates),
+                "downloads_added": added_count,
+                "message": log_msg,
+            }
+        except Exception as e:
+            return {"success": False, "error": f"게시글 스캔 처리 오류: {e}"}
 
     def matches_board_url(self, url: str) -> bool:
         """현재 브라우저 탭 URL이 이 플러그인의 감시 대상 게시판(board_url)과 일치하는지 판별합니다."""
@@ -2141,6 +2254,29 @@ class WatcherPluginManager:
         if inst is None:
             return {"success": False, "error": "감시 플러그인 인스턴스를 찾을 수 없습니다."}
         return inst.scan_list_from_html(page_html=page_html, page_url=url)
+
+    def process_board_post_html(
+        self,
+        plugin_id: str,
+        post_url: str,
+        page_html: str,
+        post_title: str = "",
+        post_id: str = "",
+        category: str = "",
+        post_time: str = "",
+    ) -> dict[str, Any]:
+        """브라우저에서 전달받은 게시글 HTML을 해당 감시 플러그인으로 처리(필터·기록·자동 다운로드)합니다."""
+        inst = self.get_instance(plugin_id) if plugin_id else None
+        if inst is None:
+            return {"success": False, "error": "감시 플러그인 인스턴스를 찾을 수 없습니다."}
+        return inst.process_post_from_html(
+            post_url=post_url,
+            page_html=page_html,
+            post_title=post_title,
+            post_id=post_id,
+            category=category,
+            post_time=post_time,
+        )
 
     def mark_url_seen_across_plugins(self, url: str) -> None:
         if not url:

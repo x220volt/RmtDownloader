@@ -915,6 +915,15 @@ async function getServerConnectionConfig() {
         )
       );
     }
+    if ((!config || !config.serverUrl) && chrome.storage && chrome.storage.sync) {
+      const syncItems = await new Promise((res) =>
+        chrome.storage.sync.get(["serverUrl", "username"], (items) => {
+          void chrome.runtime.lastError;
+          res(items || {});
+        })
+      );
+      config = Object.assign({}, syncItems, config);
+    }
   } catch (e) {}
   let serverUrl = (config && config.serverUrl ? config.serverUrl : "").trim();
   if (!serverUrl) serverUrl = "http://127.0.0.1:7971";
@@ -973,6 +982,43 @@ async function handleScanWatcherBoardPage(url, pageHtml, pluginId) {
         plugin_id: pluginId || "",
       }),
       signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(8000) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    return Object.assign({ ok: true }, data);
+  } catch (e) {
+    return { ok: false, error: e ? e.message : "network error" };
+  }
+}
+
+async function handleProcessWatcherPost(payload) {
+  const pluginId = String((payload && payload.pluginId) || "").trim();
+  const url = String((payload && payload.url) || "").trim();
+  const pageHtml = String((payload && payload.pageHtml) || "");
+  if (!pluginId || !url || !pageHtml) {
+    return { ok: false, error: "missing pluginId, url, or html" };
+  }
+  const cfg = await getServerConnectionConfig();
+  try {
+    const res = await fetch(`${cfg.serverUrl}/api/watcher-plugins/process-post`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Auth-User": cfg.username,
+        "X-Auth-Password": cfg.password,
+      },
+      body: JSON.stringify({
+        plugin_id: pluginId,
+        url,
+        id: String((payload && payload.id) || ""),
+        title: String((payload && payload.title) || ""),
+        category: String((payload && payload.category) || ""),
+        post_time: String((payload && payload.post_time) || ""),
+        page_html: pageHtml.slice(0, 800000),
+      }),
+      signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(15000) : undefined,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
@@ -1071,6 +1117,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.action === "scanWatcherBoardPage") {
     handleScanWatcherBoardPage(request.url || "", request.pageHtml || "", request.pluginId || "")
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err ? err.message : "unknown" }));
+    return true;
+  }
+
+  if (request.action === "processWatcherPost") {
+    handleProcessWatcherPost(request)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err ? err.message : "unknown" }));
     return true;
