@@ -36,7 +36,7 @@ from .error_classifier import (
 from .storage import atomic_write_json
 from .transfer_policy import HttpTransferPolicy
 from .resolvers.dispatcher import default_dispatcher
-from .url_helper import canonical_url_key, clean_url
+from .url_helper import canonical_url_key, clean_url, is_ignored_url
 
 logger = logging.getLogger(__name__)
 
@@ -1709,6 +1709,13 @@ class DownloadManager:
         for extra in resolved.get("extra_jobs", []):
             extra_url = extra.get("url", "")
             extra_name = extra.get("filename", "")
+            if is_ignored_url(extra_url):
+                logger.info(
+                    "무시 목록에 등록된 후속 작업 자동 제외: %s (%s)",
+                    extra_name,
+                    extra_url,
+                )
+                continue
             if self._is_duplicate_in_group(
                 group_id,
                 extra_url,

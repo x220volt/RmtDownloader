@@ -378,7 +378,12 @@ class TistoryResolver(BaseResolver):
                     )
 
             if not file_items:
-                from ..url_helper import is_shortened_url, parse_download_candidates, unshorten_url
+                from ..url_helper import (
+                    is_ignored_url,
+                    is_shortened_url,
+                    parse_download_candidates,
+                    unshorten_url,
+                )
                 from .dispatcher import default_dispatcher
                 from .webpage import _has_downloadable_extension
 
@@ -464,6 +469,9 @@ class TistoryResolver(BaseResolver):
                 for cand in cand_items:
                     cand_url = cand.get("url", "")
                     if not cand_url:
+                        continue
+                    if is_ignored_url(cand_url):
+                        logger.info(f"[TistoryResolver] 무시 목록에 등록된 링크 제외: {cand_url}")
                         continue
                     if is_shortened_url(cand_url):
                         expanded = unshorten_url(cand_url)
