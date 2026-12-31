@@ -1551,9 +1551,20 @@ class PluginWatcherInstance:
             "post_time": post_time or "",
         }
         now_str = time.strftime("%H:%M:%S")
+
+        def _should_advance_watermark(new_id: str) -> bool:
+            prev = self._last_checked_post
+            if not isinstance(prev, dict) or not prev.get("id"):
+                return True
+            prev_id = str(prev.get("id") or "").strip()
+            if new_id.isdigit() and prev_id.isdigit():
+                return int(new_id) >= int(prev_id)
+            return True
+
         try:
             candidates = self.extract_links_from_post(post_obj, cfg, page_html=page_html)
             if not candidates:
+                msg = "다운로드 링크 미발견 (일반 게시글 · 브라우저 스캔)"
                 with self._lock:
                     self._seen_posts[target_id] = None
                     self._last_check_time = time.time()
@@ -1566,10 +1577,28 @@ class PluginWatcherInstance:
                             "post_time": post_time or "",
                             "status": "no_link",
                             "links_count": 0,
-                            "message": "다운로드 링크 미발견 (일반 게시글 · 브라우저 스캔)",
+                            "message": msg,
                             "time": now_str,
                         }
                     )
+                    if _should_advance_watermark(target_id):
+                        self._last_checked_post = {
+                            "id": target_id,
+                            "title": clean_title,
+                            "url": post_url,
+                            "category": category or "",
+                            "post_time": post_time or "",
+                            "checked_at": now_str,
+                            "status": "no_link",
+                            "message": msg,
+                        }
+                    self._last_status = {
+                        "status": "ok",
+                        "last_check_time": self._last_check_time,
+                        "new_posts_count": 1,
+                        "downloads_added": 0,
+                        "message": f"브라우저 스캔 완료 ({clean_title})",
+                    }
                     self._save_state()
                 return {
                     "success": True,
@@ -1624,6 +1653,24 @@ class PluginWatcherInstance:
                         "time": now_str,
                     }
                 )
+                if _should_advance_watermark(target_id):
+                    self._last_checked_post = {
+                        "id": target_id,
+                        "title": clean_title,
+                        "url": post_url,
+                        "category": category or "",
+                        "post_time": post_time or "",
+                        "checked_at": now_str,
+                        "status": log_status,
+                        "message": log_msg,
+                    }
+                self._last_status = {
+                    "status": "ok",
+                    "last_check_time": self._last_check_time,
+                    "new_posts_count": 1,
+                    "downloads_added": added_count,
+                    "message": f"브라우저 스캔 완료 ({clean_title})",
+                }
                 self._save_state()
             return {
                 "success": True,

@@ -1401,7 +1401,8 @@
       const selected = checkboxes
         .filter((c) => c.checked)
         .map((c) => posts[parseInt(c.dataset.idx, 10)])
-        .filter(Boolean);
+        .filter(Boolean)
+        .reverse();
       if (selected.length === 0) return;
 
       isRunning = true;
@@ -1479,6 +1480,11 @@
       if (dupCount > 0) summaryParts.push(`중복 ${dupCount}건`);
       if (errCount > 0) summaryParts.push(`오류 ${errCount}건`);
       dlBtn.textContent = `${cancelRequested ? "⏹ 중지됨" : "✓ 완료"} (${processedCount}/${selected.length}) · ${summaryParts.join(" · ")}`;
+      if (!cancelRequested) {
+        setTimeout(() => {
+          if (host.isConnected) host.remove();
+        }, 1500);
+      }
     });
 
     actions.appendChild(dlBtn);
