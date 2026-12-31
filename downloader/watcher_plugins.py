@@ -1575,7 +1575,7 @@ class PluginWatcherInstance:
                             "url": post_url,
                             "category": category or "",
                             "post_time": post_time or "",
-                            "status": "no_link",
+                            "status": "no_links",
                             "links_count": 0,
                             "message": msg,
                             "time": now_str,
@@ -1589,7 +1589,7 @@ class PluginWatcherInstance:
                             "category": category or "",
                             "post_time": post_time or "",
                             "checked_at": now_str,
-                            "status": "no_link",
+                            "status": "no_links",
                             "message": msg,
                         }
                     self._last_status = {
@@ -1602,7 +1602,7 @@ class PluginWatcherInstance:
                     self._save_state()
                 return {
                     "success": True,
-                    "status": "no_link",
+                    "status": "no_links",
                     "links_count": 0,
                     "downloads_added": 0,
                     "message": "다운로드 링크 없음 (일반 게시글)",
@@ -1750,6 +1750,18 @@ class PluginWatcherInstance:
                 filtered_count += 1
                 continue
             new_posts.append(p)
+
+        if not new_posts:
+            with self._lock:
+                self._last_check_time = time.time()
+                self._last_status = {
+                    "status": "ok",
+                    "last_check_time": self._last_check_time,
+                    "new_posts_count": 0,
+                    "downloads_added": 0,
+                    "message": f"브라우저 스캔 완료 · 새 글 없음 (기존 {seen_count}건)",
+                }
+                self._save_state()
 
         return {
             "success": True,
@@ -2259,7 +2271,7 @@ class WatcherPluginManager:
         """주어진 URL이 등록된 감시 플러그인의 게시판 목록(board_url)과 일치하는 목록을 반환합니다."""
         if not url:
             return []
-        matched: list[dict[str, Any]] = []
+        matched: list[tuple[int, dict[str, Any]]] = []
         with self._lock:
             instances = list(self._instances.values())
         for inst in instances:
@@ -2268,20 +2280,26 @@ class WatcherPluginManager:
                 if enabled_only and not bool(cfg.get("enabled", False)):
                     continue
                 if inst.matches_board_url(url):
+                    b_url = str(cfg.get("board_url") or "").strip()
+                    qs_count = len([k for k in parse_qs(urlparse(b_url).query) if k.lower() not in ("page", "p")])
                     matched.append(
-                        {
-                            "id": inst.plugin_id,
-                            "name": str(inst.manifest.get("name") or inst.plugin_id),
-                            "enabled": bool(cfg.get("enabled", False)),
-                            "base_subfolder": sanitize_folder_name(
-                                str(cfg.get("base_subfolder") or "").strip()
-                            ),
-                            "subfolder": bool(cfg.get("subfolder", True)),
-                        }
+                        (
+                            qs_count,
+                            {
+                                "id": inst.plugin_id,
+                                "name": str(inst.manifest.get("name") or inst.plugin_id),
+                                "enabled": bool(cfg.get("enabled", False)),
+                                "base_subfolder": sanitize_folder_name(
+                                    str(cfg.get("base_subfolder") or "").strip()
+                                ),
+                                "subfolder": bool(cfg.get("subfolder", True)),
+                            },
+                        )
                     )
             except Exception:
                 continue
-        return matched
+        matched.sort(key=lambda item: item[0], reverse=True)
+        return [item[1] for item in matched]
 
     def scan_board_page_html(
         self, url: str, page_html: str, plugin_id: str = ""

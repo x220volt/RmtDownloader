@@ -1460,7 +1460,7 @@
         });
         if (procRes && procRes.ok) {
           processedCount++;
-          if (procRes.status === "no_link") {
+          if (procRes.status === "no_links" || procRes.status === "no_link") {
             noLinkCount++;
           } else if (procRes.status === "duplicate") {
             dupCount++;

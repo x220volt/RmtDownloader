@@ -5498,5 +5498,158 @@ class RefactorHardeningRegressionTests(unittest.TestCase):
         self.assertEqual(res["size"], 1234)
 
 
+class WatcherBrowserScanTests(unittest.TestCase):
+    def test_browser_board_match_scan_and_process_post_end_to_end(self):
+        """브라우저 보조 게시판 매칭(활성/특이도), 목록 스캔, 게시글 처리(no_links/success), 기준점/상태 갱신 통합 검증."""
+        from downloader.watcher_plugins import WatcherPluginManager
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            plugins_dir = td_path / "plugins"
+            state_dir = td_path / "state"
+            templates_dir = td_path / "templates"
+            cfg_file = td_path / "plugins_config.json"
+            plugins_dir.mkdir()
+            state_dir.mkdir()
+            templates_dir.mkdir()
+
+            manifest_rec = {
+                "id": "dc_rec",
+                "name": "DC 개념글",
+                "version": "1.0.0",
+                "fetch": {"url": "{{board_url}}"},
+                "list": {
+                    "parser": "html",
+                    "item_selector": "tr.ub-content.us-post",
+                    "id_attr": "data-no",
+                    "link_selector": "td.gall_tit a",
+                    "title_selector": "td.gall_tit a",
+                    "category_selector": "td.gall_subject",
+                    "notice_categories": ["공지"],
+                },
+                "detail": {
+                    "parser": "html",
+                    "content_selector": ".writing_view_box",
+                    "decode_base64": True,
+                    "unshorten_urls": False,
+                },
+                "settings_schema": [
+                    {"key": "board_url", "type": "url", "default": "https://gall.dcinside.com/mgallery/board/lists/?id=retrogame&exception_mode=recommend"},
+                    {"key": "base_subfolder", "type": "text", "default": "DC"},
+                    {"key": "subfolder", "type": "checkbox", "default": True},
+                    {"key": "exclude_keywords", "type": "text", "default": "질문"},
+                ],
+            }
+            manifest_all = dict(manifest_rec, id="dc_all", name="DC 전체글")
+            manifest_all["settings_schema"] = [
+                {"key": "board_url", "type": "url", "default": "https://gall.dcinside.com/mgallery/board/lists/?id=retrogame"},
+            ]
+            (plugins_dir / "dc_rec.json").write_text(json.dumps(manifest_rec), encoding="utf-8")
+            (plugins_dir / "dc_all.json").write_text(json.dumps(manifest_all), encoding="utf-8")
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "_migrated_legacy_kone": True,
+                        "dc_rec": {
+                            "enabled": True,
+                            "board_url": "https://gall.dcinside.com/mgallery/board/lists/?id=retrogame&exception_mode=recommend",
+                            "base_subfolder": "DC",
+                            "subfolder": True,
+                            "exclude_keywords": "질문",
+                        },
+                        "dc_all": {
+                            "enabled": False,
+                            "board_url": "https://gall.dcinside.com/mgallery/board/lists/?id=retrogame",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            mock_dm = MagicMock()
+            mock_dm.jobs = {}
+            mock_dm.add_urls.return_value = [MagicMock(id="job-1")]
+
+            mgr = WatcherPluginManager(
+                download_manager=mock_dm,
+                settings_getter=lambda: {},
+                plugins_dir=plugins_dir,
+                state_dir=state_dir,
+                config_file=cfg_file,
+                templates_dir=templates_dir,
+            )
+
+            # 1. 활성화 여부 필터링: 비활성 dc_all은 전체글 URL에서도 매칭되지 않아야 함
+            self.assertEqual(
+                mgr.find_matching_board_plugins("https://gall.dcinside.com/mgallery/board/lists/?id=retrogame"),
+                [],
+            )
+            matched_rec = mgr.find_matching_board_plugins(
+                "https://gall.dcinside.com/mgallery/board/lists/?id=retrogame&exception_mode=recommend&page=2"
+            )
+            self.assertEqual([m["id"] for m in matched_rec], ["dc_rec"])
+
+            # 2. 게시판 목록 HTML 스캔: 공지/블랙리스트 제외
+            board_html = """
+            <table>
+              <tr class="ub-content us-post" data-no="999"><td class="gall_subject">공지</td><td class="gall_tit"><a href="/mgallery/board/view/?id=retrogame&no=999">공지글</a></td></tr>
+              <tr class="ub-content us-post" data-no="202"><td class="gall_subject">정보</td><td class="gall_tit"><a href="/mgallery/board/view/?id=retrogame&no=202">한글패치 배포</a></td></tr>
+              <tr class="ub-content us-post" data-no="201"><td class="gall_subject">질문</td><td class="gall_tit"><a href="/mgallery/board/view/?id=retrogame&no=201">질문 있어요</a></td></tr>
+              <tr class="ub-content us-post" data-no="200"><td class="gall_subject">일반</td><td class="gall_tit"><a href="/mgallery/board/view/?id=retrogame&no=200">잡담글</a></td></tr>
+            </table>
+            """
+            scan_res = mgr.scan_board_page_html(
+                url="https://gall.dcinside.com/mgallery/board/lists/?id=retrogame&exception_mode=recommend",
+                page_html=board_html,
+                plugin_id="dc_rec",
+            )
+            self.assertTrue(scan_res["success"])
+            self.assertEqual([p["id"] for p in scan_res["new_posts"]], ["202", "200"])
+            self.assertEqual(scan_res["filtered_count"], 1)
+
+            # 3. 일반 게시글(링크 없음) 처리: no_links 기록 + 기준점 갱신 + 다운로드 큐 미추가
+            res_200 = mgr.process_board_post_html(
+                plugin_id="dc_rec",
+                post_url="https://gall.dcinside.com/mgallery/board/view/?id=retrogame&no=200",
+                page_html='<div class="writing_view_box">그냥 잡담입니다</div>',
+                post_title="잡담글",
+                post_id="200",
+                category="일반",
+            )
+            self.assertTrue(res_200["success"])
+            self.assertEqual(res_200["status"], "no_links")
+            self.assertEqual(mock_dm.add_urls.call_count, 0)
+
+            # 4. 다운로드 링크 게시글 처리: is_auto=True 추가 + 기준점이 202로 전진
+            res_202 = mgr.process_board_post_html(
+                plugin_id="dc_rec",
+                post_url="https://gall.dcinside.com/mgallery/board/view/?id=retrogame&no=202",
+                page_html='<div class="writing_view_box">https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/view</div>',
+                post_title="한글패치 배포",
+                post_id="202",
+                category="정보",
+            )
+            self.assertTrue(res_202["success"])
+            self.assertEqual(res_202["status"], "success")
+            self.assertEqual(mock_dm.add_urls.call_count, 1)
+            self.assertTrue(mock_dm.add_urls.call_args.kwargs.get("is_auto"))
+
+            inst = mgr.get_instance("dc_rec")
+            st = inst.get_status()
+            self.assertEqual(st["last_checked_post"]["id"], "202")
+            self.assertEqual(st["last_status"]["status"], "ok")
+            self.assertEqual(st["summary_counts"]["downloaded"], 1)
+            self.assertEqual(st["summary_counts"]["no_links"], 1)
+
+            # 5. 같은 게시판 재스캔 시 새 글 0건
+            scan_res2 = mgr.scan_board_page_html(
+                url="https://gall.dcinside.com/mgallery/board/lists/?id=retrogame&exception_mode=recommend",
+                page_html=board_html,
+                plugin_id="dc_rec",
+            )
+            self.assertEqual(scan_res2["new_posts"], [])
+            self.assertEqual(scan_res2["seen_count"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
