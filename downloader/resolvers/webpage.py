@@ -883,6 +883,12 @@ class WebPageResolver(BaseResolver):
             # 현재 게시글 자기 자신 링크는 제외
             if u_clean.rstrip("/") == page_url.rstrip("/"):
                 return
+            # 사용자가 무시 목록(ignored_urls)에 등록한 주소/저장소는 자동 추출에서 제외
+            from ..url_helper import is_ignored_url
+
+            if is_ignored_url(u_clean):
+                logger.info(f"[WebPageResolver] 무시 목록에 등록된 링크 제외: {u_clean}")
+                return
             dedup_key = canonical_url_key(u_clean) or u_clean.split("#")[0]
             if dedup_key in seen_urls:
                 return

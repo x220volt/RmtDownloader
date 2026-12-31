@@ -1956,6 +1956,9 @@ def update_settings():
         if not data.get("auto_passwords"):
             data["auto_passwords"] = data["terabox_password"]
 
+    if "ignored_urls" in data:
+        data["ignored_urls"] = str(data.get("ignored_urls") or "").strip()
+
     # 4. 브라우저 세션 유지 기간 설정 검증 및 Flask 앱 반영
     if "session_lifetime_days" in data:
         try:

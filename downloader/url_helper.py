@@ -1326,3 +1326,63 @@ def is_github_release_asset_of_tag(asset_url: str, tag_url: str) -> bool:
     except Exception:
         pass
     return False
+
+
+def parse_ignored_urls(raw: Any) -> list[str]:
+    """줄바꿈/쉼표/세미콜론으로 구분된 무시 URL 패턴 목록을 정규화해 반환합니다."""
+    if not raw:
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        items = [str(x) for x in raw]
+    else:
+        items = re.split(r"[\r\n,;]+", str(raw))
+    patterns: list[str] = []
+    for item in items:
+        s = item.strip()
+        if not s or s.startswith("#"):
+            continue
+        s = re.sub(r"^https?://", "", s, flags=re.I)
+        s = re.sub(r"^www\.", "", s, flags=re.I)
+        s = s.rstrip("/").lower()
+        if s and s not in patterns:
+            patterns.append(s)
+    return patterns
+
+
+def is_ignored_url(url: str, ignored_urls: Any = None) -> bool:
+    """주어진 URL이 사용자의 자동 추출 무시 목록(ignored_urls)에 해당하는지 판별합니다."""
+    if not url or not isinstance(url, str):
+        return False
+    if ignored_urls is None:
+        try:
+            import config
+
+            ignored_urls = config.load_settings().get("ignored_urls", "")
+        except Exception:
+            return False
+    patterns = parse_ignored_urls(ignored_urls)
+    if not patterns:
+        return False
+
+    cleaned = clean_url(url) or url.strip()
+    norm = re.sub(r"^https?://", "", cleaned, flags=re.I)
+    norm = re.sub(r"^www\.", "", norm, flags=re.I)
+    norm_lower = norm.rstrip("/").lower()
+    try:
+        host = (urlparse(cleaned).hostname or "").lower().removeprefix("www.")
+    except Exception:
+        host = norm_lower.split("/", 1)[0].split("?", 1)[0]
+
+    for pat in patterns:
+        if "/" not in pat:
+            if host == pat or host.endswith("." + pat):
+                return True
+        else:
+            if (
+                norm_lower == pat
+                or norm_lower.startswith(pat + "/")
+                or norm_lower.startswith(pat + "?")
+                or norm_lower.startswith(pat + "#")
+            ):
+                return True
+    return False

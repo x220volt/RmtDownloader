@@ -296,6 +296,11 @@ def _extract_links_from_text_blob(
         if u in seen_urls:
             continue
 
+        from downloader.url_helper import is_ignored_url
+
+        if is_ignored_url(u):
+            continue
+
         u_lower = u.lower()
         host = (urlparse(u).hostname or "").lower()
         # 게시글 자체 도메인(네비게이션/사이드바/카테고리/페이지네이션 링크)은 다운로드 대상에서 제외

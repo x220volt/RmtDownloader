@@ -5650,6 +5650,23 @@ class WatcherBrowserScanTests(unittest.TestCase):
             self.assertEqual(scan_res2["new_posts"], [])
             self.assertEqual(scan_res2["seen_count"], 2)
 
+    def test_ignored_urls_filters_font_repos_and_domains(self):
+        """ignored_urls 설정에 등록된 저장소/도메인은 is_ignored_url 및 자동 추출에서 제외되어야 함."""
+        from downloader.url_helper import is_ignored_url
+
+        rules = """
+        # 폰트 라이선스 저장소 무시
+        github.com/orioncactus/pretendard
+        https://github.com/notofonts/noto-cjk/
+        fonts.google.com
+        """
+        self.assertTrue(is_ignored_url("https://github.com/orioncactus/pretendard", rules))
+        self.assertTrue(is_ignored_url("https://github.com/orioncactus/pretendard/releases/tag/v1.3.9", rules))
+        self.assertTrue(is_ignored_url("https://www.github.com/notofonts/noto-cjk/releases", rules))
+        self.assertTrue(is_ignored_url("https://fonts.google.com/specimen/Noto+Sans+KR", rules))
+        self.assertFalse(is_ignored_url("https://github.com/orioncactus/pretendard-other", rules))
+        self.assertFalse(is_ignored_url("https://github.com/someone/game-kr-patch/releases", rules))
+
 
 if __name__ == "__main__":
     unittest.main()

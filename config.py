@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
-APP_VERSION = "0.4.22"
+APP_VERSION = "0.4.23"
 APP_VERSION_TAG = f"v{APP_VERSION}"
 
 _env_config = os.environ.get("CONFIG_DIR")
@@ -61,6 +61,7 @@ DEFAULT_SETTINGS = {
     "terabox_cookie": "",
     "terabox_password": "",
     "auto_passwords": "",
+    "ignored_urls": "",
     "terabox_mode": "download",
     "terabox_save_path": "/",
     "naver_cafe_cookie": "",
@@ -471,6 +472,7 @@ def serialize_public_settings(
         "auto_passwords": settings.get(
             "auto_passwords", settings.get("terabox_password", "")
         ),
+        "ignored_urls": settings.get("ignored_urls", ""),
         "terabox_mode": settings.get("terabox_mode", "download"),
         "terabox_save_path": settings.get("terabox_save_path", "/"),
         "auth_enabled": settings.get("auth_enabled", True),

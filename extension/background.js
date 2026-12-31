@@ -595,8 +595,47 @@ if (chrome.notifications && chrome.notifications.onClosed) {
   });
 }
 
-async function getValidRetroDbContext() {
+const RETRODB_QUEUE_SESSION_KEY = "rdRetroDbQueue";
+const RETRODB_TABMAP_SESSION_KEY = "rdRetroDbTabMap";
+let _retroDbQueueMem = [];
+let _retroDbTabMapMem = {};
+
+async function _loadRetroDbStore() {
   try {
+    const q = await getSessionValue(RETRODB_QUEUE_SESSION_KEY);
+    const m = await getSessionValue(RETRODB_TABMAP_SESSION_KEY);
+    if (Array.isArray(q)) _retroDbQueueMem = q;
+    if (m && typeof m === "object") _retroDbTabMapMem = m;
+  } catch (e) {}
+  const now = Date.now();
+  _retroDbQueueMem = _retroDbQueueMem.filter(
+    (x) => x && typeof x.clickedAt === "number" && now - x.clickedAt <= RETRODB_CONTEXT_TTL_MS
+  ).slice(-30);
+  const cleanedMap = {};
+  for (const [k, v] of Object.entries(_retroDbTabMapMem)) {
+    if (v && typeof v.clickedAt === "number" && now - v.clickedAt <= RETRODB_CONTEXT_TTL_MS) {
+      cleanedMap[k] = v;
+    }
+  }
+  _retroDbTabMapMem = cleanedMap;
+  return { queue: _retroDbQueueMem, tabMap: _retroDbTabMapMem };
+}
+
+async function _saveRetroDbStore() {
+  try {
+    await setSessionValue({
+      [RETRODB_QUEUE_SESSION_KEY]: _retroDbQueueMem,
+      [RETRODB_TABMAP_SESSION_KEY]: _retroDbTabMapMem,
+    });
+  } catch (e) {}
+}
+
+async function getValidRetroDbContext(tabId = null) {
+  try {
+    const { tabMap } = await _loadRetroDbStore();
+    if (typeof tabId === "number" && tabMap[String(tabId)]) {
+      return tabMap[String(tabId)];
+    }
     if (!chrome.storage || !chrome.storage.local) return null;
     const items = await new Promise((res) =>
       chrome.storage.local.get(["pendingRetroDbContext"], (data) => {
@@ -617,21 +656,93 @@ async function getValidRetroDbContext() {
 
 async function saveRetroDbContext(ctx) {
   try {
-    if (!chrome.storage || !chrome.storage.local || !ctx || typeof ctx !== "object") return false;
-    await new Promise((res) =>
-      chrome.storage.local.set({ pendingRetroDbContext: ctx }, () => {
-        void chrome.runtime.lastError;
-        res(true);
-      })
-    );
+    if (!ctx || typeof ctx !== "object" || !ctx.subfolder) return false;
+    const normalized = Object.assign({ clickedAt: Date.now() }, ctx);
+    await _loadRetroDbStore();
+    if (!normalized.manualOnly) {
+      _retroDbQueueMem.push(normalized);
+      if (_retroDbQueueMem.length > 30) {
+        _retroDbQueueMem = _retroDbQueueMem.slice(-30);
+      }
+      await _saveRetroDbStore();
+    }
+    if (chrome.storage && chrome.storage.local) {
+      await new Promise((res) =>
+        chrome.storage.local.set({ pendingRetroDbContext: normalized }, () => {
+          void chrome.runtime.lastError;
+          res(true);
+        })
+      );
+    }
     return true;
   } catch (e) {
     return false;
   }
 }
 
-async function clearRetroDbContext() {
+async function bindRetroDbContextForNewTab(newTabId, openerTabId) {
+  if (typeof newTabId !== "number" || typeof openerTabId !== "number") return;
   try {
+    await _loadRetroDbStore();
+    const idx = _retroDbQueueMem.findIndex(
+      (item) => item && !item.manualOnly && item.sourceTabId === openerTabId
+    );
+    if (idx < 0) return;
+    const [matched] = _retroDbQueueMem.splice(idx, 1);
+    _retroDbTabMapMem[String(newTabId)] = matched;
+    await _saveRetroDbStore();
+  } catch (e) {}
+}
+
+async function consumeRetroDbContextForTab(tabId, openerTabId, referrer) {
+  await _loadRetroDbStore();
+  const key = typeof tabId === "number" ? String(tabId) : "";
+
+  // 1. 이미 해당 tabId에 1:1 바인딩된 컨텍스트가 있으면 즉시 반환 (백그라운드 탭 지연 시에도 5분 TTL 보장)
+  if (key && _retroDbTabMapMem[key]) {
+    const bound = _retroDbTabMapMem[key];
+    return { valid: true, ctx: bound, allowAutoSend: !bound.manualOnly };
+  }
+
+  // 2. 아직 바인딩 전이면 큐에서 출처 탭(openerTabId / 동일 탭 / retrodb referrer)과 일치하는 가장 오래된 항목을 꺼내 바인딩
+  const ref = String(referrer || "").toLowerCase();
+  const isRetroRef = ref.includes("retrodb.info");
+  const now = Date.now();
+  const idx = _retroDbQueueMem.findIndex((item) => {
+    if (!item || !item.subfolder) return false;
+    const ageMs = now - (item.clickedAt || 0);
+    if (ageMs < 0 || ageMs > 90 * 1000) return false;
+    const hasSource = typeof item.sourceTabId === "number";
+    const fromSource = hasSource && (tabId === item.sourceTabId || openerTabId === item.sourceTabId);
+    return isRetroRef || fromSource;
+  });
+  if (idx >= 0) {
+    const [matched] = _retroDbQueueMem.splice(idx, 1);
+    if (key) {
+      _retroDbTabMapMem[key] = matched;
+    }
+    await _saveRetroDbStore();
+    return { valid: true, ctx: matched, allowAutoSend: !matched.manualOnly };
+  }
+
+  return { valid: false, ctx: null, allowAutoSend: false };
+}
+
+async function clearRetroDbContext(tabId = null) {
+  try {
+    await _loadRetroDbStore();
+    if (typeof tabId === "number") {
+      delete _retroDbTabMapMem[String(tabId)];
+      await _saveRetroDbStore();
+      // 다른 탭의 대기 큐/바인딩이 남아있으면 전역 키는 유지해 경쟁 조건 방지
+      if (_retroDbQueueMem.length > 0 || Object.keys(_retroDbTabMapMem).length > 0) {
+        return true;
+      }
+    } else {
+      _retroDbQueueMem = [];
+      _retroDbTabMapMem = {};
+      await _saveRetroDbStore();
+    }
     if (!chrome.storage || !chrome.storage.local) return false;
     await new Promise((res) =>
       chrome.storage.local.remove(["pendingRetroDbContext"], () => {
@@ -644,6 +755,23 @@ async function clearRetroDbContext() {
     return false;
   }
 }
+
+try {
+  if (chrome.tabs && chrome.tabs.onCreated) {
+    chrome.tabs.onCreated.addListener((tab) => {
+      if (tab && typeof tab.id === "number" && typeof tab.openerTabId === "number") {
+        bindRetroDbContextForNewTab(tab.id, tab.openerTabId).catch(() => {});
+      }
+    });
+  }
+  if (chrome.tabs && chrome.tabs.onRemoved) {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      if (typeof tabId === "number") {
+        clearRetroDbContext(tabId).catch(() => {});
+      }
+    });
+  }
+} catch (e) {}
 
 async function openSettingsPopupWindow() {
   try {
@@ -767,7 +895,7 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
       }
 
       if (res.ok && data.success) {
-        clearRetroDbContext().catch(() => {});
+        clearRetroDbContext(typeof extraOptions.sourceTabId === "number" ? extraOptions.sourceTabId : null).catch(() => {});
         const count = data.added_count || 1;
         if (extraOptions.rawClipboardText) {
           const sentText = String(extraOptions.rawClipboardText).trim();
@@ -791,24 +919,49 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
         const createdJobIds = Array.isArray(data.jobs)
           ? data.jobs.map((j) => j && j.id).filter(Boolean)
           : [];
-        if (extraOptions.sourceTabId && createdJobIds.length > 0) {
-          watchJobsAndAutoCloseTab(
-            extraOptions.sourceTabId,
-            createdJobIds,
-            targetUrl,
-            config,
-            targetSubfolder || ""
-          );
+        if (extraOptions.sourceTabId) {
+          if (createdJobIds.length > 0) {
+            watchJobsAndAutoCloseTab(
+              extraOptions.sourceTabId,
+              createdJobIds,
+              targetUrl,
+              config,
+              targetSubfolder || ""
+            );
+          } else if (config && config.autoCloseTabOnSuccess === true) {
+            // 이미 다운로드된 중복 링크 등으로 jobIds가 비어 있어도 성공 응답이면 탭 정리
+            const tabToClose = extraOptions.sourceTabId;
+            setTimeout(() => {
+              try {
+                if (chrome.tabs && chrome.tabs.remove) {
+                  chrome.tabs.remove(tabToClose, () => { void chrome.runtime.lastError; });
+                }
+              } catch (e) {}
+            }, 800);
+          }
         }
         return { ok: true, count: count, jobIds: createdJobIds };
       } else {
         const errMsg = data.error || "서버에서 오류를 반환했습니다.";
         flashActionBadge("!", "#ef4444");
         showNotification("전송 실패", errMsg);
+        if (typeof extraOptions.sourceTabId === "number") {
+          try {
+            chrome.tabs.sendMessage(
+              extraOptions.sourceTabId,
+              { action: "rdAutoSendFailed", error: errMsg },
+              () => { void chrome.runtime.lastError; }
+            );
+          } catch (e) {}
+        }
         return { ok: false, error: errMsg };
       }
     } catch (err) {
-      // 다음 URL(localhost <-> 127.0.0.1)로 재시도
+      // 일시적 네트워크 오류 시 1초 후 1회 자동 재시도 후 다음 URL 시도
+      if (!extraOptions._retriedNetwork) {
+        await new Promise((r) => setTimeout(r, 1000));
+        return sendUrlToServer(url, Object.assign({}, extraOptions, { _retriedNetwork: true }));
+      }
     }
   }
 
@@ -817,6 +970,15 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
     "서버 연결 실패",
     `서버(${serverUrl})에 접속할 수 없습니다. PC 서버 주소와 연결 상태를 확인하세요.`
   );
+  if (typeof extraOptions.sourceTabId === "number") {
+    try {
+      chrome.tabs.sendMessage(
+        extraOptions.sourceTabId,
+        { action: "rdAutoSendFailed", error: `서버(${serverUrl}) 연결 실패` },
+        () => { void chrome.runtime.lastError; }
+      );
+    } catch (e) {}
+  }
   await openSettingsPopupWindow();
   return { ok: false, error: "서버 연결 실패" };
 }
@@ -848,9 +1010,9 @@ async function watchJobsAndAutoCloseTab(tabId, jobIds, serverUrl, configOverride
   baseUrl = baseUrl.replace(/\/+$/, "");
 
   const idSet = new Set(jobIds.map(String));
-  const maxAttempts = 12; // 약 18초간 확인
+  const maxAttempts = 300; // 최대 10분간 확인 (대용량·다중 파일 전체 완료까지 대기)
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 2000));
     try {
       const res = await fetch(`${baseUrl}/api/jobs`, {
         method: "GET",
@@ -858,16 +1020,32 @@ async function watchJobsAndAutoCloseTab(tabId, jobIds, serverUrl, configOverride
           "X-Auth-User": cfg.username || "admin",
           "X-Auth-Password": cfg.password || "",
         },
-        signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined,
+        signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(4000) : undefined,
       });
       if (!res.ok) continue;
       const data = await res.json().catch(() => null);
       const jobs = data && Array.isArray(data.jobs) ? data.jobs : [];
-      const matched = jobs.filter((j) => j && idSet.has(String(j.id)));
+      // 부모 작업(id)뿐 아니라 같은 게시글에서 파생된 다중 첨부파일/extra_jobs(group_id)까지 모두 추적
+      const matched = jobs.filter(
+        (j) => j && (idSet.has(String(j.id)) || (j.group_id && idSet.has(String(j.group_id))))
+      );
       if (matched.length === 0) continue;
 
-      const hasSuccess = matched.some((j) => j.status === "downloading" || j.status === "completed");
-      if (hasSuccess) {
+      // 아직 대기/분석/다운로드 중인 파일이 하나라도 있으면 계속 대기
+      const hasInProgress = matched.some(
+        (j) =>
+          j.status === "queued" ||
+          j.status === "resolving" ||
+          j.status === "downloading" ||
+          j.status === "paused"
+      );
+      if (hasInProgress) {
+        continue;
+      }
+
+      // 모든 파일이 완료되었을 때만 탭 닫기
+      const allCompleted = matched.every((j) => j.status === "completed");
+      if (allCompleted) {
         try {
           if (chrome.tabs && chrome.tabs.remove) {
             chrome.tabs.remove(tabId, () => { void chrome.runtime.lastError; });
@@ -876,29 +1054,33 @@ async function watchJobsAndAutoCloseTab(tabId, jobIds, serverUrl, configOverride
         return;
       }
 
-      const allFailed = matched.every((j) => j.status === "failed" || j.status === "cancelled");
-      if (allFailed) {
-        const errMsg = (matched[0] && matched[0].error_message) || "다운로드 링크를 찾지 못했습니다.";
-        // 실패 시 사용자가 페이지 내 2차 링크를 수동으로 눌러도 폴더명만 유지되도록 복원 (자동 전송은 절대 재실행 안 함)
-        if (fallbackSubfolder) {
-          saveRetroDbContext({
-            subfolder: fallbackSubfolder,
-            clickedAt: Date.now(),
-            sourceTabId: tabId,
-            manualOnly: true,
-          }).catch(() => {});
-        }
-        try {
-          if (chrome.tabs && chrome.tabs.sendMessage) {
-            chrome.tabs.sendMessage(
-              tabId,
-              { action: "rdAutoSendFailed", error: errMsg },
-              () => { void chrome.runtime.lastError; }
-            );
-          }
-        } catch (e) {}
-        return;
+      // 일부 또는 전체가 실패/취소된 경우 탭 유지 + 경고 알림
+      const failedJobs = matched.filter((j) => j.status === "failed");
+      const completedCount = matched.filter((j) => j.status === "completed").length;
+      const errMsg =
+        failedJobs.length > 0
+          ? (completedCount > 0
+              ? `일부 파일 실패 (${completedCount}/${matched.length} 완료): ${failedJobs[0].error_message || "다운로드 실패"}`
+              : (failedJobs[0].error_message || "다운로드 링크를 찾지 못했습니다."))
+          : "다운로드가 취소되었습니다.";
+      if (fallbackSubfolder) {
+        saveRetroDbContext({
+          subfolder: fallbackSubfolder,
+          clickedAt: Date.now(),
+          sourceTabId: tabId,
+          manualOnly: true,
+        }).catch(() => {});
       }
+      try {
+        if (chrome.tabs && chrome.tabs.sendMessage) {
+          chrome.tabs.sendMessage(
+            tabId,
+            { action: "rdAutoSendFailed", error: errMsg },
+            () => { void chrome.runtime.lastError; }
+          );
+        }
+      } catch (e) {}
+      return;
     } catch (e) {
       // 일시적 통신 오류는 다음 폴링에서 재시도
     }
@@ -1158,41 +1340,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === "checkRetroDbArrivalTab") {
-    getValidRetroDbContext()
-      .then((ctx) => {
-        if (!ctx || !ctx.subfolder) {
-          sendResponse({ ok: true, valid: false });
-          return;
-        }
-        // 자동 도착 토스트/전송은 클릭 후 60초 이내 + 실제 출처 탭(openerTabId/동일 탭) 또는 retrodb referrer인 경우에만 허용
-        const ageMs = Date.now() - (ctx.clickedAt || 0);
-        if (ageMs < 0 || ageMs > 60 * 1000) {
-          sendResponse({ ok: true, valid: false });
-          return;
-        }
-        const ref = String(request.referrer || "").toLowerCase();
-        const isRetroRef = ref.includes("retrodb.info");
-        const tabId = sender && sender.tab ? sender.tab.id : null;
-        const openerTabId = sender && sender.tab ? sender.tab.openerTabId : null;
-        const hasSourceTab = typeof ctx.sourceTabId === "number";
-        const isFromSourceTab = hasSourceTab && (tabId === ctx.sourceTabId || openerTabId === ctx.sourceTabId);
-        if (!isRetroRef && !isFromSourceTab) {
-          sendResponse({ ok: true, valid: false });
-          return;
-        }
-        sendResponse({
-          ok: true,
-          valid: true,
-          ctx,
-          allowAutoSend: !ctx.manualOnly,
-        });
+    const tabId = sender && sender.tab ? sender.tab.id : null;
+    const openerTabId = sender && sender.tab ? sender.tab.openerTabId : null;
+    consumeRetroDbContextForTab(tabId, openerTabId, request.referrer || "")
+      .then((res) => {
+        sendResponse(Object.assign({ ok: true }, res));
       })
       .catch(() => sendResponse({ ok: false, valid: false }));
     return true;
   }
 
   if (request.action === "clearRetroDbContext") {
-    clearRetroDbContext()
+    const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+    clearRetroDbContext(tabId)
       .then((ok) => sendResponse({ ok: ok }))
       .catch(() => sendResponse({ ok: false }));
     return true;

@@ -2414,6 +2414,8 @@ async function openSettings() {
       const autoPwdVal = data.auto_passwords || data.terabox_password || '';
       const settingAutoPasswords = document.getElementById('settingAutoPasswords');
       if (settingAutoPasswords) settingAutoPasswords.value = autoPwdVal;
+      const settingIgnoredUrls = document.getElementById('settingIgnoredUrls');
+      if (settingIgnoredUrls) settingIgnoredUrls.value = data.ignored_urls || '';
       const settingTeraboxPassword = document.getElementById('settingTeraboxPassword');
       if (settingTeraboxPassword) settingTeraboxPassword.value = data.terabox_password || autoPwdVal;
 
@@ -2526,6 +2528,7 @@ async function saveSettings(e) {
     naver_cafe_cookie: settingNaverCafeCookie ? settingNaverCafeCookie.value.trim() : '',
     auto_passwords: document.getElementById('settingAutoPasswords') ? document.getElementById('settingAutoPasswords').value.trim() : (document.getElementById('settingTeraboxPassword') ? document.getElementById('settingTeraboxPassword').value.trim() : ''),
     terabox_password: document.getElementById('settingAutoPasswords') ? document.getElementById('settingAutoPasswords').value.trim() : (document.getElementById('settingTeraboxPassword') ? document.getElementById('settingTeraboxPassword').value.trim() : ''),
+    ignored_urls: document.getElementById('settingIgnoredUrls') ? document.getElementById('settingIgnoredUrls').value.trim() : '',
     terabox_mode: settingTeraboxMode ? settingTeraboxMode.value : 'download',
     terabox_save_path: settingTeraboxSavePath ? (settingTeraboxSavePath.value.trim() || '/') : '/',
     auto_subfolder: settingAutoSubfolder ? settingAutoSubfolder.checked : true,

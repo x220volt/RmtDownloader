@@ -4,6 +4,17 @@
 
 ---
 
+## [v0.4.23] - 2026-12-31
+- **🚫 자동 추출 무시 주소(`ignored_urls`) 설정 추가 (`config.py`, `app.py`, `downloader/url_helper.py`, `downloader/resolvers/webpage.py`, `downloader/watcher_plugins.py`, `templates/index.html`, `static/js/app.js`)**:
+  - 웹 대시보드 **⚙️ 설정 → 다운로드 설정**에 무시할 URL/도메인/저장소 경로 목록(줄바꿈 구분, `#` 주석 지원)을 등록할 수 있는 입력란 추가.
+  - 블로그/게시글 본문 분석 및 자동 감시 플러그인에서 폰트 라이선스 저장소(`github.com/orioncactus/pretendard`, `github.com/notofonts/noto-cjk` 등)처럼 불필요한 링크가 자동으로 다운로드되는 것을 방지.
+- **⚡ 크롬 확장 다중 새 창 빠른 전송 및 전체 파일 완료 후 탭 자동 닫기 강화 (`extension/background.js`)**:
+  - 새 창으로 여러 배포처 링크를 빠르게 열 때 전역 컨텍스트 덮어쓰기·조기 삭제로 전송이 누락되던 문제를 해결하기 위해 `chrome.tabs.onCreated` 기반 **탭별 1:1 컨텍스트 바인딩(FIFO 큐 + `tabId` 맵)** 구조로 개편.
+  - 일시적 네트워크 오류 시 1초 후 1회 자동 재시도 및 최종 실패 시 해당 탭에 경고 토스트 표시.
+  - 자동 탭 닫기가 단일 파일 시작 시점이 아니라 **같은 게시글에서 파생된 모든 파일(`group_id`)이 `completed`될 때까지 대기**한 뒤 닫히도록 개선하고, 일부 파일이라도 실패하면 탭을 유지하며 실패 요약 알림 표시.
+
+---
+
 ## [v0.4.22] - 2026-12-31
 - **🎨 자동화 감시 탭 마스터-디테일 UI 전면 개편 (`templates/index.html`, `static/css/style.css`, `static/js/app.js`)**:
   - 기존 접이식 아코디언 구조를 제거하고, 상단에 **플러그인 선택 바(상태 점 + 바로 켜고 끄는 토글 스위치)**를 배치해 활성 플러그인이 항상 펼쳐진 상태로 보이도록 개편.
