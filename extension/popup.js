@@ -4376,8 +4376,11 @@ async function checkMatchedWatcherBoardForActiveTab() {
       return;
     }
     const data = await res.json().catch(() => null);
-    if (data && data.matched && Array.isArray(data.plugins) && data.plugins.length > 0) {
-      const chosen = data.plugins.find((p) => p.enabled) || data.plugins[0];
+    const enabledPlugins = (data && data.matched && Array.isArray(data.plugins))
+      ? data.plugins.filter((p) => p && p.enabled)
+      : [];
+    if (enabledPlugins.length > 0) {
+      const chosen = enabledPlugins[0];
       matchedWatcherPlugin = chosen;
       if (watcherBoardScanLabel) {
         watcherBoardScanLabel.textContent = `[${chosen.name}] 새 글 스캔`;

@@ -2095,7 +2095,7 @@ class WatcherPluginManager:
             return None
         return copy.deepcopy(inst.manifest)
 
-    def find_matching_board_plugins(self, url: str) -> list[dict[str, Any]]:
+    def find_matching_board_plugins(self, url: str, enabled_only: bool = True) -> list[dict[str, Any]]:
         """주어진 URL이 등록된 감시 플러그인의 게시판 목록(board_url)과 일치하는 목록을 반환합니다."""
         if not url:
             return []
@@ -2104,8 +2104,10 @@ class WatcherPluginManager:
             instances = list(self._instances.values())
         for inst in instances:
             try:
+                cfg = inst.config_getter()
+                if enabled_only and not bool(cfg.get("enabled", False)):
+                    continue
                 if inst.matches_board_url(url):
-                    cfg = inst.config_getter()
                     matched.append(
                         {
                             "id": inst.plugin_id,

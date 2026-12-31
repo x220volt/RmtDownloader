@@ -1215,6 +1215,220 @@
 
   checkPendingRetroDbArrival();
 
+  // 자동화 감시에 등록된 게시판 방문 시 자동으로 새 글 스캔 플로팅 팝업 표시
+  async function checkAndShowWatcherBoardPopup() {
+    if (isRemoteDownloaderDashboard() || !/^https?:\/\//i.test(location.href || "")) {
+      return;
+    }
+    if (!chrome.runtime || !chrome.runtime.sendMessage) return;
+
+    const matchRes = await new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          { action: "matchWatcherBoard", url: location.href },
+          (res) => {
+            void chrome.runtime.lastError;
+            resolve(res || null);
+          }
+        );
+      } catch (e) {
+        resolve(null);
+      }
+    });
+
+    if (!matchRes || !matchRes.matched || !matchRes.plugin) return;
+    const plugin = matchRes.plugin;
+
+    let boardHtml = "";
+    try {
+      const clone = document.body ? document.body.cloneNode(true) : null;
+      if (clone) {
+        clone.querySelectorAll("style, svg, script, noscript, iframe, #rd-toast-container").forEach((el) => el.remove());
+        boardHtml = `<!doctype html><html><head><title>${(document.title || "").replace(/</g, "&lt;")}</title></head><body>${clone.innerHTML.slice(0, 780000)}</body></html>`;
+      }
+    } catch (e) {}
+    if (!boardHtml) return;
+
+    const scanRes = await new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          {
+            action: "scanWatcherBoardPage",
+            url: location.href,
+            pageHtml: boardHtml,
+            pluginId: plugin.id,
+          },
+          (res) => {
+            void chrome.runtime.lastError;
+            resolve(res || null);
+          }
+        );
+      } catch (e) {
+        resolve(null);
+      }
+    });
+
+    if (!scanRes || !scanRes.ok) return;
+    const posts = Array.isArray(scanRes.new_posts) ? scanRes.new_posts : [];
+    const container = getToastContainer();
+    if (!container) return;
+
+    const host = document.createElement("div");
+    const shadow = host.attachShadow({ mode: "open" });
+
+    if (posts.length === 0) {
+      const mini = document.createElement("div");
+      mini.style.cssText =
+        "pointer-events:auto;background:#0f172a;color:#94a3b8;border:1px solid #334155;border-radius:10px;padding:10px 14px;font-family:sans-serif;font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,0.4);max-width:340px;";
+      mini.textContent = `✅ [${plugin.name}] 새 글 없음 (기존 ${scanRes.seen_count || 0} · 제외 ${scanRes.filtered_count || 0})`;
+      shadow.appendChild(mini);
+      container.appendChild(host);
+      setTimeout(() => { if (host.isConnected) host.remove(); }, 2500);
+      return;
+    }
+
+    const card = document.createElement("div");
+    card.style.cssText =
+      "pointer-events:auto;background:#0f172a;color:#f1f5f9;border:1px solid #38bdf8;border-radius:12px;padding:13px 14px;font-family:sans-serif;font-size:12.5px;box-shadow:0 12px 32px rgba(0,0,0,0.55);width:360px;max-width:92vw;";
+
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;";
+    const titleSpan = document.createElement("div");
+    titleSpan.style.cssText = "font-weight:700;color:#7dd3fc;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+    titleSpan.textContent = `📋 ${plugin.name}`;
+    const countBadge = document.createElement("span");
+    countBadge.style.cssText = "background:rgba(56,189,248,0.18);color:#7dd3fc;border:1px solid rgba(56,189,248,0.4);border-radius:999px;padding:1px 8px;font-size:11px;font-weight:700;flex-shrink:0;";
+    countBadge.textContent = `새 글 ${posts.length}건`;
+    head.appendChild(titleSpan);
+    head.appendChild(countBadge);
+
+    const sub = document.createElement("div");
+    sub.style.cssText = "font-size:11px;color:#94a3b8;margin-bottom:8px;";
+    sub.textContent = `기존 ${scanRes.seen_count || 0}건 · 필터 제외 ${scanRes.filtered_count || 0}건`;
+
+    const listBox = document.createElement("div");
+    listBox.style.cssText =
+      "max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;margin-bottom:10px;padding-right:2px;";
+
+    const checkboxes = [];
+    posts.forEach((p, idx) => {
+      const row = document.createElement("label");
+      row.style.cssText =
+        "display:flex;align-items:flex-start;gap:7px;padding:6px 8px;background:rgba(30,41,59,0.75);border:1px solid rgba(51,65,85,0.8);border-radius:7px;cursor:pointer;line-height:1.35;";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = true;
+      cb.dataset.idx = String(idx);
+      cb.style.cssText = "margin-top:2px;accent-color:#38bdf8;flex-shrink:0;";
+      const txt = document.createElement("span");
+      txt.style.cssText = "font-size:12px;color:#e2e8f0;word-break:break-word;";
+      const catPrefix = p.category ? `[${p.category}] ` : "";
+      txt.textContent = `${catPrefix}${p.title || p.url}`;
+      row.appendChild(cb);
+      row.appendChild(txt);
+      listBox.appendChild(row);
+      checkboxes.push(cb);
+    });
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:8px;";
+
+    const dlBtn = document.createElement("button");
+    dlBtn.type = "button";
+    dlBtn.style.cssText =
+      "flex:1;background:#0284c7;color:#fff;border:none;border-radius:8px;padding:8px 10px;font-size:12.5px;font-weight:700;cursor:pointer;";
+
+    const updateBtnLabel = () => {
+      const cnt = checkboxes.filter((c) => c.checked).length;
+      dlBtn.textContent = `📥 선택한 ${cnt}건 다운로드`;
+      dlBtn.disabled = cnt === 0;
+      dlBtn.style.opacity = cnt === 0 ? "0.5" : "1";
+    };
+    checkboxes.forEach((cb) => cb.addEventListener("change", updateBtnLabel));
+    updateBtnLabel();
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "닫기";
+    closeBtn.style.cssText =
+      "background:#334155;color:#e2e8f0;border:none;border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;";
+    closeBtn.addEventListener("click", () => host.remove());
+
+    dlBtn.addEventListener("click", async () => {
+      const selected = checkboxes
+        .filter((c) => c.checked)
+        .map((c) => posts[parseInt(c.dataset.idx, 10)])
+        .filter(Boolean);
+      if (selected.length === 0) return;
+
+      dlBtn.disabled = true;
+      closeBtn.disabled = true;
+      const baseSub = (scanRes.base_subfolder || "").trim();
+      const usePostSub = scanRes.subfolder !== false;
+      let okCount = 0;
+
+      for (let i = 0; i < selected.length; i++) {
+        const p = selected[i];
+        dlBtn.textContent = `⏳ 전송 중 (${i + 1}/${selected.length})...`;
+        if (i > 0) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        let postHtml = "";
+        try {
+          const resp = await fetch(p.url, { credentials: "include" });
+          if (resp.ok) {
+            postHtml = (await resp.text()).slice(0, 500000);
+          }
+        } catch (e) {}
+
+        const safeTitle = String(p.title || "").replace(/[\\/:*?"<>|]/g, "_").trim();
+        const subParts = [];
+        if (baseSub) subParts.push(baseSub);
+        if (usePostSub && safeTitle) subParts.push(safeTitle);
+
+        const sendRes = await new Promise((resolve) => {
+          try {
+            chrome.runtime.sendMessage(
+              {
+                action: "sendUrl",
+                url: p.url,
+                referer: location.href,
+                subfolder: subParts.join("/"),
+                sourceTitle: p.title || p.url,
+                sourceUrl: p.url,
+                pageHtml: postHtml,
+              },
+              (r) => {
+                void chrome.runtime.lastError;
+                resolve(r || null);
+              }
+            );
+          } catch (e) {
+            resolve(null);
+          }
+        });
+        if (sendRes && sendRes.ok) okCount++;
+      }
+
+      dlBtn.style.background = "#059669";
+      dlBtn.textContent = `✓ ${okCount}/${selected.length}건 전송 완료!`;
+      setTimeout(() => { if (host.isConnected) host.remove(); }, 800);
+    });
+
+    actions.appendChild(dlBtn);
+    actions.appendChild(closeBtn);
+    card.appendChild(head);
+    card.appendChild(sub);
+    card.appendChild(listBox);
+    card.appendChild(actions);
+    shadow.appendChild(card);
+    container.appendChild(host);
+  }
+
+  setTimeout(() => {
+    checkAndShowWatcherBoardPopup().catch(() => {});
+  }, 700);
+
   // 백그라운드에서 자동 전송된 작업이 실패해 탭이 유지된 경우 경고 토스트 표시
   try {
     if (chrome.runtime && chrome.runtime.onMessage) {

@@ -901,6 +901,89 @@ async function watchJobsAndAutoCloseTab(tabId, jobIds, serverUrl, configOverride
 }
 
 // 4. 확장 아이콘 배지 피드백
+async function getServerConnectionConfig() {
+  let config = {};
+  try {
+    if (chrome.storage && chrome.storage.local) {
+      config = await new Promise((res) =>
+        chrome.storage.local.get(
+          ["serverUrl", "username", "password", "watcherListScanEnabled"],
+          (items) => {
+            void chrome.runtime.lastError;
+            res(items || {});
+          }
+        )
+      );
+    }
+  } catch (e) {}
+  let serverUrl = (config && config.serverUrl ? config.serverUrl : "").trim();
+  if (!serverUrl) serverUrl = "http://127.0.0.1:7971";
+  if (!/^https?:\/\//i.test(serverUrl)) serverUrl = "http://" + serverUrl;
+  serverUrl = serverUrl.replace(/\/+$/, "");
+  return {
+    serverUrl,
+    username: config.username || "admin",
+    password: config.password || "",
+    watcherListScanEnabled: config.watcherListScanEnabled !== false,
+  };
+}
+
+async function handleMatchWatcherBoard(url) {
+  if (!url || !/^https?:\/\//i.test(url)) return { ok: false, matched: false };
+  const cfg = await getServerConnectionConfig();
+  if (!cfg.watcherListScanEnabled) return { ok: true, matched: false, disabled: true };
+  try {
+    const res = await fetch(`${cfg.serverUrl}/api/watcher-plugins/match?url=${encodeURIComponent(url)}`, {
+      method: "GET",
+      headers: {
+        "X-Auth-User": cfg.username,
+        "X-Auth-Password": cfg.password,
+      },
+      signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined,
+    });
+    if (!res.ok) return { ok: false, matched: false };
+    const data = await res.json().catch(() => null);
+    if (data && data.matched && Array.isArray(data.plugins) && data.plugins.length > 0) {
+      const enabledPlugins = data.plugins.filter((p) => p && p.enabled);
+      if (enabledPlugins.length > 0) {
+        return { ok: true, matched: true, plugin: enabledPlugins[0] };
+      }
+    }
+    return { ok: true, matched: false };
+  } catch (e) {
+    return { ok: false, matched: false };
+  }
+}
+
+async function handleScanWatcherBoardPage(url, pageHtml, pluginId) {
+  if (!url || !pageHtml) return { ok: false, error: "missing url or html" };
+  const cfg = await getServerConnectionConfig();
+  if (!cfg.watcherListScanEnabled) return { ok: false, error: "disabled" };
+  try {
+    const res = await fetch(`${cfg.serverUrl}/api/watcher-plugins/scan-page`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Auth-User": cfg.username,
+        "X-Auth-Password": cfg.password,
+      },
+      body: JSON.stringify({
+        url,
+        page_html: String(pageHtml).slice(0, 800000),
+        plugin_id: pluginId || "",
+      }),
+      signal: (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(8000) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    return Object.assign({ ok: true }, data);
+  } catch (e) {
+    return { ok: false, error: e ? e.message : "network error" };
+  }
+}
+
 function flashActionBadge(text, color) {
   try {
     if (!chrome.action) return;
@@ -977,6 +1060,20 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
     sendResponse({ ok: true });
     return false;
+  }
+
+  if (request.action === "matchWatcherBoard") {
+    handleMatchWatcherBoard(request.url || "")
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false, matched: false }));
+    return true;
+  }
+
+  if (request.action === "scanWatcherBoardPage") {
+    handleScanWatcherBoardPage(request.url || "", request.pageHtml || "", request.pluginId || "")
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err ? err.message : "unknown" }));
+    return true;
   }
 
   if (request.action === "checkClipboardNow") {
