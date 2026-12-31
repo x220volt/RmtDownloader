@@ -747,7 +747,7 @@
             dlBtn.textContent = `✓ ${count}개 작업 전송 완료!`;
             setTimeout(() => {
               removeToast();
-            }, 1800);
+            }, 500);
           }
         );
       } catch (err) {
@@ -1032,7 +1032,7 @@
             dlBtn.textContent = `✓ ${count}개 작업 전송 완료!`;
             setTimeout(() => {
               removeToast();
-            }, 1800);
+            }, 500);
           }
         );
       } catch (err) {

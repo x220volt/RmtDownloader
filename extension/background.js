@@ -787,7 +787,7 @@ async function sendToServer(url, referer = "", extraOptions = {}) {
           } catch (e) {}
         }
         flashActionBadge("✓", "#10b981");
-        showNotification("다운로드 추가 완료", `${count}개의 다운로드 작업이 원격 PC로 전송되었습니다!`);
+        showNotification("다운로드 추가 완료", `${count}개의 다운로드 작업이 원격 PC로 전송되었습니다!`, 2000);
         const createdJobIds = Array.isArray(data.jobs)
           ? data.jobs.map((j) => j && j.id).filter(Boolean)
           : [];
@@ -912,21 +912,42 @@ function flashActionBadge(text, color) {
   } catch (e) {}
 }
 
-// 5. 알림 헬퍼 함수
-function showNotification(title, message) {
+// 5. 알림 헬퍼 함수 (연속 알림 쌓임 방지 + 지정 시간 후 자동 닫기)
+let _notifyClearTimer = null;
+function showNotification(title, message, autoClearMs = 4000) {
   try {
-    chrome.notifications.create(
-      `rd-notify-${Date.now()}`,
-      {
-        type: "basic",
-        iconUrl: "icons/icon128.png",
-        title: `[원격 다운로더] ${title}`,
-        message: message,
-      },
-      () => {
-        void chrome.runtime.lastError;
-      }
-    );
+    const notifId = "rd-notify-latest";
+    if (_notifyClearTimer) {
+      clearTimeout(_notifyClearTimer);
+      _notifyClearTimer = null;
+    }
+    chrome.notifications.clear(notifId, () => {
+      void chrome.runtime.lastError;
+      try {
+        chrome.notifications.create(
+          notifId,
+          {
+            type: "basic",
+            iconUrl: "icons/icon128.png",
+            title: `[원격 다운로더] ${title}`,
+            message: message,
+          },
+          () => {
+            void chrome.runtime.lastError;
+            if (autoClearMs > 0) {
+              _notifyClearTimer = setTimeout(() => {
+                _notifyClearTimer = null;
+                try {
+                  chrome.notifications.clear(notifId, () => {
+                    void chrome.runtime.lastError;
+                  });
+                } catch (e) {}
+              }, autoClearMs);
+            }
+          }
+        );
+      } catch (e) {}
+    });
   } catch (e) {}
 }
 

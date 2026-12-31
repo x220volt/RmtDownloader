@@ -612,6 +612,71 @@ class WatcherPluginTests(unittest.TestCase):
         self.assertEqual(st["recent_logs"][0]["status"], "failed")
         self.assertIn("다운로드 실패", st["recent_logs"][0]["message"])
 
+    def test_browser_board_match_and_scan_page_html_filters_seen_and_keywords(self):
+        td = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        dm = MagicMock()
+        mgr = WatcherPluginManager(
+            settings_getter=lambda: {},
+            download_manager=dm,
+            plugins_dir=root / "plugins",
+            state_dir=root / "state",
+            config_file=root / "cfg.json",
+        )
+        manifest = {
+            "id": "browser_scan_board",
+            "name": "브라우저 스캔 게시판",
+            "version": "1.0.0",
+            "fetch": {"url": "{{board_url}}"},
+            "list": {
+                "parser": "html",
+                "item_selector": "tr.row",
+                "id_attr": "data-no",
+                "link_selector": "a.tit",
+                "title_selector": "a.tit",
+                "category_selector": "td.cat",
+                "notice_categories": ["공지"],
+            },
+            "detail": {"parser": "html"},
+            "settings_schema": [
+                {"key": "board_url", "type": "url", "default": "https://gall.example.com/board/lists/?id=retro&mode=rec"},
+                {"key": "base_subfolder", "type": "text", "default": "BoardFolder"},
+                {"key": "exclude_keywords", "type": "text", "default": "질문"},
+            ],
+        }
+        self.assertTrue(mgr.install_plugin(manifest)["success"])
+
+        # 페이지 번호(page=2)가 붙어도 일치해야 함
+        matches = mgr.find_matching_board_plugins("https://gall.example.com/board/lists/?id=retro&mode=rec&page=2")
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["id"], "browser_scan_board")
+        self.assertEqual(mgr.find_matching_board_plugins("https://other.example.com/board"), [])
+
+        # 기존 확인 글(101) 미리 등록
+        inst = mgr.get_instance("browser_scan_board")
+        assert inst is not None
+        inst._seen_posts["101"] = None
+
+        sample_html = """
+        <table>
+          <tr class="row" data-no="1"><td class="cat">공지</td><td><a class="tit" href="/board/view/?id=retro&no=1">필독 공지</a></td></tr>
+          <tr class="row" data-no="103"><td class="cat">자료</td><td><a class="tit" href="/board/view/?id=retro&no=103">신규 한글패치 v1.0</a></td></tr>
+          <tr class="row" data-no="102"><td class="cat">일반</td><td><a class="tit" href="/board/view/?id=retro&no=102">실행 질문드립니다</a></td></tr>
+          <tr class="row" data-no="101"><td class="cat">자료</td><td><a class="tit" href="/board/view/?id=retro&no=101">이미 받은 패치</a></td></tr>
+        </table>
+        """
+        scan_res = mgr.scan_board_page_html(
+            "https://gall.example.com/board/lists/?id=retro&mode=rec&page=2",
+            sample_html,
+        )
+        self.assertTrue(scan_res["success"])
+        self.assertEqual(scan_res["seen_count"], 1)
+        self.assertEqual(scan_res["filtered_count"], 1)
+        self.assertEqual(len(scan_res["new_posts"]), 1)
+        self.assertEqual(scan_res["new_posts"][0]["id"], "103")
+        self.assertEqual(scan_res["base_subfolder"], "BoardFolder")
+
 
 if __name__ == "__main__":
     unittest.main()

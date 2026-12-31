@@ -53,6 +53,11 @@ const clipboardAutoFillCheck = document.getElementById("clipboardAutoFillCheck")
 const clipboardCopyPromptCheck = document.getElementById("clipboardCopyPromptCheck");
 const autoSendOnArrivalCheck = document.getElementById("autoSendOnArrivalCheck");
 const autoCloseTabOnSuccessCheck = document.getElementById("autoCloseTabOnSuccessCheck");
+const watcherListScanCheck = document.getElementById("watcherListScanCheck");
+const watcherBoardScanWrap = document.getElementById("watcherBoardScanWrap");
+const watcherBoardScanBtn = document.getElementById("watcherBoardScanBtn");
+const watcherBoardScanLabel = document.getElementById("watcherBoardScanLabel");
+let matchedWatcherPlugin = null;
 const interceptDownloadsCheck = document.getElementById("interceptDownloadsCheck");
 const interceptDownloadsMode = document.getElementById("interceptDownloadsMode");
 const interceptDownloadsScope = document.getElementById("interceptDownloadsScope");
@@ -199,6 +204,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     await fetchJobs();
     startPolling();
+    checkMatchedWatcherBoardForActiveTab();
   }
 });
 
@@ -462,6 +468,19 @@ function setupEventListeners() {
       setStorageConfig({ autoCloseTabOnSuccess: autoCloseTabOnSuccessCheck.checked });
     });
   }
+  if (watcherListScanCheck) {
+    watcherListScanCheck.addEventListener("change", () => {
+      setStorageConfig({ watcherListScanEnabled: watcherListScanCheck.checked });
+      if (!watcherListScanCheck.checked && watcherBoardScanWrap) {
+        watcherBoardScanWrap.classList.add("hidden");
+      } else if (watcherListScanCheck.checked) {
+        checkMatchedWatcherBoardForActiveTab();
+      }
+    });
+  }
+  if (watcherBoardScanBtn) {
+    watcherBoardScanBtn.addEventListener("click", scanMatchedWatcherBoard);
+  }
   if (interceptDownloadsCheck) {
     interceptDownloadsCheck.addEventListener("change", () => {
       if (interceptScopeGroup) {
@@ -594,6 +613,7 @@ async function getStorageConfig() {
     "clipboardCopyPrompt",
     "autoSendOnArrival",
     "autoCloseTabOnSuccess",
+    "watcherListScanEnabled",
     "interceptDownloads",
     "interceptDownloadsMode",
     "interceptDownloadsScope",
@@ -656,6 +676,9 @@ async function loadSettings() {
   if (autoCloseTabOnSuccessCheck) {
     autoCloseTabOnSuccessCheck.checked = config.autoCloseTabOnSuccess === true;
   }
+  if (watcherListScanCheck) {
+    watcherListScanCheck.checked = config.watcherListScanEnabled !== false;
+  }
   if (interceptDownloadsCheck) {
     interceptDownloadsCheck.checked = config.interceptDownloads !== false;
   }
@@ -694,6 +717,7 @@ async function saveSettings() {
       clipboardCopyPrompt: clipboardCopyPromptCheck ? clipboardCopyPromptCheck.checked : true,
       autoSendOnArrival: autoSendOnArrivalCheck ? autoSendOnArrivalCheck.checked : false,
       autoCloseTabOnSuccess: autoCloseTabOnSuccessCheck ? autoCloseTabOnSuccessCheck.checked : false,
+      watcherListScanEnabled: watcherListScanCheck ? watcherListScanCheck.checked : true,
       interceptDownloads: interceptDownloadsCheck ? interceptDownloadsCheck.checked : true,
       interceptDownloadsMode: interceptDownloadsMode ? (interceptDownloadsMode.value || "confirm") : "confirm",
       interceptDownloadsScope: interceptDownloadsScope ? (interceptDownloadsScope.value || "hosting") : "hosting",
@@ -897,6 +921,7 @@ async function runConnectionTest() {
             clipboardCopyPrompt: clipboardCopyPromptCheck ? clipboardCopyPromptCheck.checked : true,
       autoSendOnArrival: autoSendOnArrivalCheck ? autoSendOnArrivalCheck.checked : false,
       autoCloseTabOnSuccess: autoCloseTabOnSuccessCheck ? autoCloseTabOnSuccessCheck.checked : false,
+      watcherListScanEnabled: watcherListScanCheck ? watcherListScanCheck.checked : true,
           });
 
           isServerConnected = true;
@@ -3415,14 +3440,17 @@ async function sendSelectedScannedLinks() {
 
   let referer = "";
   let sourceTitle = "";
+  let activeTabId = null;
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab && tab.url && /^https?:\/\//i.test(tab.url)) {
       referer = tab.url;
       sourceTitle = tab.title || "";
+      activeTabId = tab.id || null;
     }
   } catch (e) {}
 
+  let sentWatcherIdx = 0;
   for (const cb of checkedBoxes) {
     const idx = parseInt(cb.getAttribute("data-idx"), 10);
     const item = scannedLinks[idx];
@@ -3432,15 +3460,45 @@ async function sendSelectedScannedLinks() {
     const password = pwdInput ? pwdInput.value.trim() : (item.password || "");
 
     try {
+      let itemPageHtml = "";
+      if (item._fromWatcherBoard && activeTabId && chrome.scripting && chrome.scripting.executeScript) {
+        if (sentWatcherIdx > 0) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        sentWatcherIdx++;
+        try {
+          const fetchRes = await chrome.scripting.executeScript({
+            target: { tabId: activeTabId },
+            args: [item.url],
+            func: async (targetPostUrl) => {
+              try {
+                const r = await fetch(targetPostUrl, { credentials: "include" });
+                if (!r.ok) return "";
+                const raw = await r.text();
+                return raw.slice(0, 500000);
+              } catch (e) {
+                return "";
+              }
+            },
+          });
+          if (fetchRes && fetchRes[0] && typeof fetchRes[0].result === "string") {
+            itemPageHtml = fetchRes[0].result;
+          }
+        } catch (e) {}
+      }
+
+      const itemSubfolder = subfolder || item.subfolder || "";
       await sendUrl(
         item.url,
-        subfolder || item.subfolder || "",
+        itemSubfolder,
         password,
         "",
         referer,
-        sourceTitle || item.title,
-        referer,
-        item.filename || ""
+        item._fromWatcherBoard ? (item.title || sourceTitle) : (sourceTitle || item.title),
+        item._fromWatcherBoard ? item.url : referer,
+        item.filename || "",
+        "",
+        itemPageHtml
       );
       successCount++;
     } catch (e) {
@@ -4284,5 +4342,145 @@ async function applyExtensionUpdate() {
   } finally {
     applyUpdateBtn.disabled = false;
     applyUpdateBtn.innerHTML = originalHtml;
+  }
+}
+
+// ==========================================
+// 자동화 감시 등록 게시판 자동 감지 & 열린 탭 목록 스캔
+// ==========================================
+
+async function checkMatchedWatcherBoardForActiveTab() {
+  if (!watcherBoardScanWrap) return;
+  if (watcherListScanCheck && !watcherListScanCheck.checked) {
+    watcherBoardScanWrap.classList.add("hidden");
+    matchedWatcherPlugin = null;
+    return;
+  }
+  const serverUrl = normalizeServerUrl(serverUrlInput ? serverUrlInput.value : "");
+  if (!serverUrl) return;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+      watcherBoardScanWrap.classList.add("hidden");
+      matchedWatcherPlugin = null;
+      return;
+    }
+    const res = await fetchWithTimeout(
+      `${serverUrl}/api/watcher-plugins/match?url=${encodeURIComponent(tab.url)}`,
+      { headers: getAuthHeaders() },
+      4000
+    );
+    if (!res.ok) {
+      watcherBoardScanWrap.classList.add("hidden");
+      matchedWatcherPlugin = null;
+      return;
+    }
+    const data = await res.json().catch(() => null);
+    if (data && data.matched && Array.isArray(data.plugins) && data.plugins.length > 0) {
+      const chosen = data.plugins.find((p) => p.enabled) || data.plugins[0];
+      matchedWatcherPlugin = chosen;
+      if (watcherBoardScanLabel) {
+        watcherBoardScanLabel.textContent = `[${chosen.name}] 새 글 스캔`;
+      }
+      watcherBoardScanWrap.classList.remove("hidden");
+    } else {
+      matchedWatcherPlugin = null;
+      watcherBoardScanWrap.classList.add("hidden");
+    }
+  } catch (e) {
+    matchedWatcherPlugin = null;
+    watcherBoardScanWrap.classList.add("hidden");
+  }
+}
+
+async function scanMatchedWatcherBoard() {
+  if (!matchedWatcherPlugin || !watcherBoardScanBtn) return;
+  const serverUrl = normalizeServerUrl(serverUrlInput ? serverUrlInput.value : "");
+  if (!serverUrl) {
+    showPopupToast("서버 주소를 먼저 설정해 주세요.", true);
+    return;
+  }
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !tab.id || !tab.url) {
+    showPopupToast("현재 탭 정보를 가져올 수 없습니다.", true);
+    return;
+  }
+
+  watcherBoardScanBtn.disabled = true;
+  const origHtml = watcherBoardScanBtn.innerHTML;
+  watcherBoardScanBtn.innerHTML = `<span>⏳ 게시판 목록 분석 중...</span>`;
+
+  try {
+    const htmlRes = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        try {
+          const clone = document.body ? document.body.cloneNode(true) : null;
+          if (!clone) return document.documentElement.outerHTML.slice(0, 800000);
+          clone.querySelectorAll("style, svg, script, noscript, iframe").forEach((el) => el.remove());
+          return `<!doctype html><html><head><title>${(document.title || "").replace(/</g, "&lt;")}</title></head><body>${clone.innerHTML.slice(0, 800000)}</body></html>`;
+        } catch (e) {
+          return "";
+        }
+      },
+    });
+    const pageHtml = htmlRes && htmlRes[0] && typeof htmlRes[0].result === "string" ? htmlRes[0].result : "";
+    if (!pageHtml) {
+      showPopupToast("현재 탭의 HTML을 읽어오지 못했습니다.", true);
+      return;
+    }
+
+    const res = await fetchWithTimeout(
+      `${serverUrl}/api/watcher-plugins/scan-page`,
+      {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          url: tab.url,
+          page_html: pageHtml,
+          plugin_id: matchedWatcherPlugin.id,
+        }),
+      },
+      10000
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      showPopupToast(data.error || "감시 목록 스캔에 실패했습니다.", true);
+      return;
+    }
+
+    const posts = Array.isArray(data.new_posts) ? data.new_posts : [];
+    if (posts.length === 0) {
+      showPopupToast(`✅ 새 글 없음 (기존 ${data.seen_count || 0}건 · 필터 제외 ${data.filtered_count || 0}건)`);
+      return;
+    }
+
+    const baseSub = (data.base_subfolder || "").trim();
+    const usePostSub = data.subfolder !== false;
+    scannedLinks = posts.map((p) => {
+      const safeTitle = String(p.title || "").replace(/[\\/:*?"<>|]/g, "_").trim();
+      const subParts = [];
+      if (baseSub) subParts.push(baseSub);
+      if (usePostSub && safeTitle) subParts.push(safeTitle);
+      return {
+        url: p.url,
+        service: p.category ? `[${p.category}]` : "감시새글",
+        title: p.title || p.url,
+        password: "",
+        subfolder: subParts.join("/"),
+        _fromWatcherBoard: true,
+      };
+    });
+    renderScannedLinks();
+    if (scanSection) {
+      scanSection.classList.remove("hidden");
+      scanSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    showPopupToast(`📋 새 글 ${posts.length}건 발견! (기존 ${data.seen_count || 0}건 · 제외 ${data.filtered_count || 0}건)`);
+  } catch (err) {
+    showPopupToast(`목록 스캔 오류: ${err && err.message ? err.message : "알 수 없는 오류"}`, true);
+  } finally {
+    watcherBoardScanBtn.disabled = false;
+    watcherBoardScanBtn.innerHTML = origHtml;
   }
 }

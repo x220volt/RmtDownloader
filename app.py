@@ -2499,6 +2499,33 @@ def download_watcher_plugin_post(plugin_id: str):
     return jsonify(res), (200 if res.get("success") else 400)
 
 
+@app.route("/api/watcher-plugins/match", methods=["GET"])
+@login_required
+def match_watcher_plugins_for_url():
+    """현재 브라우저 탭 URL과 일치하는 설치된 감시 플러그인 목록을 반환합니다."""
+    target_url = (request.args.get("url") or "").strip()
+    plugins = watcher_plugin_manager.find_matching_board_plugins(target_url)
+    return jsonify({"success": True, "matched": bool(plugins), "plugins": plugins})
+
+
+@app.route("/api/watcher-plugins/scan-page", methods=["POST"])
+@login_required
+def scan_watcher_plugin_page():
+    """크롬 확장이 전달한 열린 게시판 목록 HTML을 감시 플러그인 규칙으로 스캔합니다."""
+    data = request.get_json(silent=True) or {}
+    target_url = str(data.get("url") or "").strip()
+    page_html = data.get("page_html")
+    plugin_id = str(data.get("plugin_id") or "").strip()
+    if not target_url or not isinstance(page_html, str) or not page_html.strip():
+        return jsonify({"success": False, "error": "게시판 URL과 페이지 HTML이 필요합니다."}), 400
+    res = watcher_plugin_manager.scan_board_page_html(
+        url=target_url,
+        page_html=page_html[:900000],
+        plugin_id=plugin_id,
+    )
+    return jsonify(res), (200 if res.get("success") else 400)
+
+
 @app.route("/api/watcher-plugins/test", methods=["POST"])
 @login_required
 def test_watcher_plugin():

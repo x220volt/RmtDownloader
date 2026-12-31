@@ -16,7 +16,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -1522,6 +1522,87 @@ class PluginWatcherInstance:
         except Exception as e:
             return {"success": False, "error": f"게시글 다운로드 처리 오류: {e}"}
 
+    def matches_board_url(self, url: str) -> bool:
+        """현재 브라우저 탭 URL이 이 플러그인의 감시 대상 게시판(board_url)과 일치하는지 판별합니다."""
+        if not url:
+            return False
+        cfg = self.config_getter()
+        board_url = str(cfg.get("board_url") or "").strip()
+        if not board_url:
+            return False
+        try:
+            pb = urlparse(board_url)
+            pu = urlparse(url.strip())
+            hb = (pb.hostname or "").lower().removeprefix("www.")
+            hu = (pu.hostname or "").lower().removeprefix("www.")
+            if not hb or hb != hu:
+                return False
+            path_b = (pb.path or "/").rstrip("/") or "/"
+            path_u = (pu.path or "/").rstrip("/") or "/"
+            if path_b != path_u:
+                return False
+            qs_b = parse_qs(pb.query)
+            qs_u = parse_qs(pu.query)
+            for k, vals in qs_b.items():
+                if k.lower() in ("page", "p"):
+                    continue
+                if k not in qs_u:
+                    return False
+                if vals and vals[0] not in qs_u[k]:
+                    return False
+            return True
+        except Exception:
+            return False
+
+    def scan_list_from_html(self, page_html: str, page_url: str) -> dict[str, Any]:
+        """브라우저에서 전달받은 게시판 목록 HTML을 플러그인 규칙(공지/기준점/키워드 필터)으로 분석합니다."""
+        cfg = self.config_getter()
+        list_cfg = self.manifest.get("list") or {}
+        list_parser = str(list_cfg.get("parser") or "html").strip().lower()
+        if list_parser != "html":
+            return {
+                "success": False,
+                "error": f"HTML 목록 파서만 브라우저 스캔을 지원합니다 (현재: {list_parser}).",
+            }
+        posts = self._parse_list_html(page_html or "", page_url, list_cfg)
+        if not posts:
+            return {
+                "success": False,
+                "error": "열린 페이지에서 플러그인 규칙과 일치하는 게시글 목록을 찾지 못했습니다.",
+            }
+
+        non_notice = [p for p in posts if not p.get("is_notice")]
+        new_posts: list[dict[str, Any]] = []
+        seen_count = 0
+        filtered_count = 0
+        with self._lock:
+            seen_snapshot = set(self._seen_posts.keys())
+
+        for p in non_notice:
+            pid = str(p.get("id") or "")
+            if pid in seen_snapshot:
+                seen_count += 1
+                continue
+            kw_ok, _kw_reason = self._check_keyword_filter(
+                str(p.get("title") or ""), cfg, category=str(p.get("category") or "")
+            )
+            if not kw_ok:
+                filtered_count += 1
+                continue
+            new_posts.append(p)
+
+        return {
+            "success": True,
+            "plugin_id": self.plugin_id,
+            "plugin_name": str(self.manifest.get("name") or self.plugin_id),
+            "base_subfolder": sanitize_folder_name(str(cfg.get("base_subfolder") or "").strip()),
+            "subfolder": bool(cfg.get("subfolder", True)),
+            "total_posts": len(non_notice),
+            "seen_count": seen_count,
+            "filtered_count": filtered_count,
+            "new_posts": new_posts,
+        }
+
     def mark_post_seen(self, post_id_or_url: str) -> None:
         if not post_id_or_url:
             return
@@ -2013,6 +2094,51 @@ class WatcherPluginManager:
         if not inst:
             return None
         return copy.deepcopy(inst.manifest)
+
+    def find_matching_board_plugins(self, url: str) -> list[dict[str, Any]]:
+        """주어진 URL이 등록된 감시 플러그인의 게시판 목록(board_url)과 일치하는 목록을 반환합니다."""
+        if not url:
+            return []
+        matched: list[dict[str, Any]] = []
+        with self._lock:
+            instances = list(self._instances.values())
+        for inst in instances:
+            try:
+                if inst.matches_board_url(url):
+                    cfg = inst.config_getter()
+                    matched.append(
+                        {
+                            "id": inst.plugin_id,
+                            "name": str(inst.manifest.get("name") or inst.plugin_id),
+                            "enabled": bool(cfg.get("enabled", False)),
+                            "base_subfolder": sanitize_folder_name(
+                                str(cfg.get("base_subfolder") or "").strip()
+                            ),
+                            "subfolder": bool(cfg.get("subfolder", True)),
+                        }
+                    )
+            except Exception:
+                continue
+        return matched
+
+    def scan_board_page_html(
+        self, url: str, page_html: str, plugin_id: str = ""
+    ) -> dict[str, Any]:
+        """브라우저에서 전달받은 게시판 목록 HTML을 일치하는 감시 플러그인으로 스캔합니다."""
+        inst = self.get_instance(plugin_id) if plugin_id else None
+        if inst is None:
+            matches = self.find_matching_board_plugins(url)
+            if not matches:
+                return {
+                    "success": False,
+                    "error": "현재 페이지 주소와 일치하는 감시 플러그인이 등록되어 있지 않습니다.",
+                }
+            # 활성 플러그인 우선, 없으면 첫 번째 일치 플러그인 사용
+            chosen = next((m for m in matches if m.get("enabled")), matches[0])
+            inst = self.get_instance(chosen["id"])
+        if inst is None:
+            return {"success": False, "error": "감시 플러그인 인스턴스를 찾을 수 없습니다."}
+        return inst.scan_list_from_html(page_html=page_html, page_url=url)
 
     def mark_url_seen_across_plugins(self, url: str) -> None:
         if not url:

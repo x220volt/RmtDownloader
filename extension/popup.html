@@ -13,7 +13,7 @@
         <img src="icons/icon48.png" alt="Logo" class="logo-img">
         <div class="brand-text">
           <h1 class="brand-title">원격 다운로더</h1>
-          <span class="brand-sub">Chrome Companion v0.4.20</span>
+          <span class="brand-sub">Chrome Companion v0.4.21</span>
         </div>
       </div>
       <div class="header-right">
@@ -77,6 +77,13 @@
           <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
         </svg>
         <span>현재 페이지 다운로드</span>
+      </button>
+    </div>
+
+    <!-- 1-0. 자동화 감시 등록 게시판 자동 감지 배너 (일치 시 자동 표시) -->
+    <div class="quick-action-grid single hidden" id="watcherBoardScanWrap">
+      <button type="button" class="btn-secondary" id="watcherBoardScanBtn" title="현재 열린 게시판 목록을 서버 감시 플러그인 규칙(기준점·키워드 필터)으로 스캔합니다">
+        <span>📋 <span id="watcherBoardScanLabel">감시 목록 새 글 스캔</span></span>
       </button>
     </div>
 
@@ -230,6 +237,10 @@
             <label class="settings-check-label" for="autoCloseTabOnSuccessCheck">
               <input type="checkbox" id="autoCloseTabOnSuccessCheck">
               <span>다운로드 시작/완료 확인 후 전송 탭 자동 닫기 (실패 시 유지)</span>
+            </label>
+            <label class="settings-check-label" for="watcherListScanCheck">
+              <input type="checkbox" id="watcherListScanCheck" checked>
+              <span>자동화 감시 등록 게시판에서 목록 스캔 버튼 자동 표시</span>
             </label>
             <label class="settings-check-label" for="interceptDownloadsCheck">
               <input type="checkbox" id="interceptDownloadsCheck" checked>

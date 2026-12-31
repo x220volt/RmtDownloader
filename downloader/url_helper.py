@@ -12,6 +12,11 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import requests
 
+from .text_codec import (
+    decode_encoded_blocks_in_text,
+    try_smart_decrypt_token,
+)
+
 logger = logging.getLogger(__name__)
 
 URL_REGEX = re.compile(r"https?://[^\s<>\"']+|magnet:\?[^\s<>\"']+")
@@ -297,6 +302,16 @@ def decode_base64_string(raw: str) -> str:
         if unwrapped and unwrapped != cleaned:
             return unwrapped
         return cleaned
+
+    # 인코딩된 암호화 블록(KC1 / AES-CBC) 선행 복호화 시도 (2차 Base64 중첩 시 아래 루프에서 자동 해제)
+    smart_dec = try_smart_decrypt_token(cleaned)
+    if smart_dec:
+        smart_clean = smart_dec.strip()
+        if any(
+            sch in smart_clean for sch in ("http://", "https://", "magnet:")
+        ) or _contains_known_cloud_url(smart_clean):
+            return smart_clean
+        cleaned = smart_clean
 
     # 문자열 내부에 Base64 토큰이 포함되어 있는 경우 (예: "다운로드: aHR0cHM6Ly94Z2YubnUvM2NNOG8= 비번:1234")
     # 토큰 부분만 안전하게 디코딩하여 원본 문맥을 유지한 채 치환
@@ -963,7 +978,8 @@ def parse_download_candidates(
 
     # 2. raw_text (문자열 라인들 또는 통째로 인코딩된 Base64)
     if raw_text:
-        trimmed = raw_text.strip()
+        predecoded_raw = decode_encoded_blocks_in_text(raw_text)
+        trimmed = predecoded_raw.strip()
         # 텍스트 전체가 Base64 블록으로 인코딩되어 있는지 검사
         decoded_entire = decode_base64_string(trimmed)
         text_to_process = (
@@ -976,7 +992,7 @@ def parse_download_candidates(
                     or "magnet:" in decoded_entire
                 )
             )
-            else raw_text
+            else predecoded_raw
         )
 
         pending_pwd = ""
